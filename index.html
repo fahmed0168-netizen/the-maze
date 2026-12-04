@@ -5,77 +5,239 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>THE MAZE - Horror Survival</title>
 <style>
+  @import url('data:text/css,');
   * { margin:0; padding:0; box-sizing:border-box; }
-  html,body { width:100%; height:100%; overflow:hidden; background:#000; font-family:'Courier New',monospace; color:#c8c8c8; user-select:none; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#000; font-family:'Trebuchet MS','Segoe UI',system-ui,sans-serif; color:#cfc9c2; user-select:none; }
   #game { position:absolute; top:0; left:0; width:100%; height:100%; display:block; }
   .hidden { display:none !important; }
+  button { font-family:inherit; }
 
-  /* ---------- HUD ---------- */
+  /* ================= shared chrome ================= */
+  .screen { position:absolute; top:0; left:0; width:100%; height:100%; z-index:20; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:radial-gradient(120% 90% at 50% 0%, #1b1720 0%, #0b0a0e 45%, #030304 100%); overflow:hidden; }
+  .screen::before { content:''; position:absolute; inset:-20%; pointer-events:none;
+    background:radial-gradient(circle at 30% 20%, rgba(150,20,20,.20), transparent 45%), radial-gradient(circle at 75% 70%, rgba(60,40,90,.18), transparent 50%);
+    animation:drift 22s ease-in-out infinite alternate; }
+  .screen::after { content:''; position:absolute; inset:0; pointer-events:none; opacity:.5;
+    background:repeating-linear-gradient(0deg, rgba(255,255,255,.028) 0 1px, transparent 1px 3px); mix-blend-mode:overlay; }
+  @keyframes drift { from{transform:translate3d(-3%,-2%,0) scale(1.05)} to{transform:translate3d(3%,2%,0) scale(1.12)} }
+  .screen > * { position:relative; z-index:2; }
+
+  .brand { text-align:center; margin-bottom:6px; }
+  .title { font-size:clamp(44px,7.4vw,86px); letter-spacing:.16em; font-weight:800; line-height:.98;
+    color:#efe6dd; text-shadow:0 0 34px rgba(190,30,30,.55), 0 2px 0 #2a0a0a;
+    background:linear-gradient(180deg,#fff6ee 0%,#d8c9bd 45%,#8e1a1a 130%); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; }
+  .subtitle { font-size:12px; letter-spacing:.42em; color:#8a8078; margin:10px 0 0; text-transform:uppercase; }
+  .rule { width:190px; height:1px; margin:16px auto 26px; background:linear-gradient(90deg,transparent,#7d2020,transparent); position:relative; }
+  .rule::after { content:''; position:absolute; left:50%; top:-2px; width:5px; height:5px; margin-left:-2.5px; background:#c0392b; transform:rotate(45deg); box-shadow:0 0 10px #c0392b; }
+
+  /* ================= buttons ================= */
+  .btn { position:relative; display:block; width:300px; margin:6px 0; padding:15px 0; text-align:center; font-size:14px; letter-spacing:.26em;
+    color:#cfc6bd; background:linear-gradient(180deg, rgba(38,34,40,.92), rgba(16,14,18,.92)); border:1px solid #3b343c; cursor:pointer;
+    transition:transform .16s cubic-bezier(.2,.9,.3,1.2), color .16s, border-color .16s, box-shadow .2s; overflow:hidden; text-transform:uppercase; }
+  .btn::before { content:''; position:absolute; top:0; left:-60%; width:45%; height:100%; transform:skewX(-18deg);
+    background:linear-gradient(90deg,transparent,rgba(255,255,255,.13),transparent); transition:left .45s ease; }
+  .btn:hover { color:#fff; border-color:#8f2a24; box-shadow:0 0 26px rgba(170,35,30,.28), inset 0 0 18px rgba(170,35,30,.12); transform:translateY(-1px); }
+  .btn:hover::before { left:120%; }
+  .btn:active { transform:translateY(1px) scale(.995); }
+  .btn.ghost { width:220px; padding:11px 0; font-size:12px; letter-spacing:.22em; color:#8e857c; }
+  .btn.primary { border-color:#7d2a22; color:#f3e7dd; background:linear-gradient(180deg, rgba(76,22,18,.95), rgba(28,12,12,.95)); }
+  .btn.primary:hover { box-shadow:0 0 34px rgba(190,45,35,.45); }
+  .btn small { display:block; font-size:9px; letter-spacing:.18em; color:#7c736b; margin-top:5px; }
+
+  /* ================= main menu ================= */
+  #menu .menuCol { display:flex; flex-direction:column; align-items:center; }
+  #menuBest { margin-top:22px; font-size:10.5px; letter-spacing:.18em; color:#6d645c; text-align:center; line-height:1.9; }
+  #menuBest b { color:#c9a24a; font-weight:600; }
+  .verTag { position:absolute; bottom:14px; right:18px; font-size:9.5px; letter-spacing:.24em; color:#4d4740; z-index:3; }
+  .hintTag { position:absolute; bottom:14px; left:18px; font-size:9.5px; letter-spacing:.2em; color:#4d4740; z-index:3; }
+
+  /* ================= difficulty screen ================= */
+  #diffScreen { justify-content:flex-start; padding-top:0; }
+  .diffTop { width:100%; text-align:center; padding-top:5.5vh; }
+  .diffKicker { font-size:10px; letter-spacing:.44em; color:#7a7168; text-transform:uppercase; }
+  #diffNameWrap { position:relative; height:clamp(64px,9vw,104px); margin-top:6px; display:flex; align-items:center; justify-content:center; }
+  #diffName { font-size:clamp(40px,6.6vw,78px); letter-spacing:.2em; font-weight:800; color:#f2e9e0; transition:opacity .22s, transform .28s cubic-bezier(.2,.9,.3,1.1); }
+  #diffName.swapL { opacity:0; transform:translateX(-70px); }
+  #diffName.swapR { opacity:0; transform:translateX(70px); }
+  #diffTag { font-size:11px; letter-spacing:.3em; color:#9b9188; margin-top:2px; height:16px; }
+  .diffStage { position:relative; width:min(660px,88vw); height:min(330px,34vh); margin:2.2vh auto 0; display:flex; align-items:center; justify-content:center; }
+  #diffCanvas { width:100%; height:100%; display:block; }
+  .diffStage::after { content:''; position:absolute; inset:auto 12% -10px 12%; height:26px; border-radius:50%;
+    background:radial-gradient(ellipse at center, rgba(180,40,30,.30), transparent 70%); filter:blur(6px); }
+  .arrowBtn { position:absolute; top:50%; transform:translateY(-50%); width:54px; height:54px; display:grid; place-items:center;
+    background:rgba(22,18,22,.75); border:1px solid #3d353d; color:#b7ada4; cursor:pointer; transition:.16s; }
+  .arrowBtn:hover { color:#fff; border-color:#8f2a24; background:rgba(70,22,20,.7); box-shadow:0 0 20px rgba(170,35,30,.3); }
+  .arrowBtn.l { left:-4px; } .arrowBtn.r { right:-4px; }
+  .arrowBtn svg { width:22px; height:22px; }
+  .diffMeta { display:flex; gap:26px; justify-content:center; margin-top:2vh; flex-wrap:wrap; }
+  .statChip { min-width:96px; padding:9px 14px; text-align:center; background:rgba(20,17,21,.7); border:1px solid #322b32; }
+  .statChip b { display:block; font-size:17px; color:#e6d9cc; letter-spacing:.06em; }
+  .statChip span { font-size:9px; letter-spacing:.24em; color:#7d746b; text-transform:uppercase; }
+  .diffActions { display:flex; gap:12px; margin-top:2.6vh; }
+  .diffActions .btn { width:190px; margin:0; }
+
+  /* slide transitions between menu and difficulty */
+  .slideOutUp { animation:slideOutUp .42s cubic-bezier(.55,0,.7,.4) forwards; }
+  .slideInUp { animation:slideInUp .48s cubic-bezier(.2,.9,.3,1) forwards; }
+  .slideOutDown { animation:slideOutDown .42s cubic-bezier(.55,0,.7,.4) forwards; }
+  .slideInDown { animation:slideInDown .48s cubic-bezier(.2,.9,.3,1) forwards; }
+  @keyframes slideOutUp { from{transform:translateY(0);opacity:1} to{transform:translateY(-105%);opacity:0} }
+  @keyframes slideInUp { from{transform:translateY(105%);opacity:0} to{transform:translateY(0);opacity:1} }
+  @keyframes slideOutDown { from{transform:translateY(0);opacity:1} to{transform:translateY(105%);opacity:0} }
+  @keyframes slideInDown { from{transform:translateY(-105%);opacity:0} to{transform:translateY(0);opacity:1} }
+
+  /* ================= settings ================= */
+  .panel { width:min(760px,92vw); max-height:80vh; display:flex; flex-direction:column;
+    background:linear-gradient(180deg, rgba(24,21,26,.96), rgba(12,11,14,.97)); border:1px solid #342d34;
+    box-shadow:0 30px 80px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.04); }
+  .panelHead { display:flex; align-items:center; justify-content:space-between; padding:18px 22px 14px; border-bottom:1px solid #2a242a; }
+  .panelHead h2 { font-size:15px; letter-spacing:.34em; color:#ded3c8; font-weight:600; }
+  .tabs { display:flex; gap:2px; padding:0 14px; border-bottom:1px solid #2a242a; background:rgba(0,0,0,.25); }
+  .tab { padding:12px 18px; font-size:10.5px; letter-spacing:.24em; color:#7b7269; cursor:pointer; border-bottom:2px solid transparent; transition:.15s; text-transform:uppercase; }
+  .tab:hover { color:#c3b8ad; }
+  .tab.on { color:#e8dccf; border-bottom-color:#a03028; }
+  .tabBody { padding:16px 22px 22px; overflow-y:auto; }
+  .tabBody::-webkit-scrollbar { width:8px; }
+  .tabBody::-webkit-scrollbar-thumb { background:#3a323a; }
+  .setRow { display:flex; align-items:center; gap:14px; padding:9px 0; border-bottom:1px dashed rgba(255,255,255,.045); }
+  .setRow:last-child { border-bottom:0; }
+  .setRow > label { flex:1; font-size:11.5px; letter-spacing:.14em; color:#a89e94; text-transform:uppercase; }
+  .setRow .val { width:52px; text-align:right; font-size:11px; color:#d8c8b6; font-variant-numeric:tabular-nums; }
+  .setRow input[type=range] { -webkit-appearance:none; width:190px; height:3px; background:#3a323a; outline:none; }
+  .setRow input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:13px; height:13px; background:#c0392b; border-radius:50%; cursor:pointer; box-shadow:0 0 10px rgba(192,57,43,.6); }
+  .tog { width:64px; text-align:center; padding:5px 0; font-size:10px; letter-spacing:.16em; border:1px solid #3d353d; color:#7b7269; cursor:pointer; transition:.15s; }
+  .tog.on { color:#ffd9a0; border-color:#8a5a26; background:rgba(90,55,20,.35); }
+  .seg { display:flex; border:1px solid #3d353d; }
+  .seg div { padding:5px 11px; font-size:10px; letter-spacing:.14em; color:#7b7269; cursor:pointer; border-right:1px solid #2e282e; }
+  .seg div:last-child { border-right:0; }
+  .seg div.on { color:#ffd9a0; background:rgba(90,55,20,.4); }
+  .keyCell { min-width:74px; text-align:center; padding:5px 9px; font-size:10.5px; letter-spacing:.1em; border:1px solid #3d353d; color:#cfc4b8; cursor:pointer; background:rgba(0,0,0,.35); }
+  .keyCell.listen { border-color:#c0392b; color:#ffd0c8; animation:pulse .8s infinite alternate; }
+  @keyframes pulse { from{box-shadow:0 0 0 rgba(192,57,43,0)} to{box-shadow:0 0 16px rgba(192,57,43,.55)} }
+  .panelFoot { display:flex; justify-content:flex-end; gap:10px; padding:14px 22px; border-top:1px solid #2a242a; }
+  .note { font-size:10px; letter-spacing:.1em; color:#6b6259; line-height:1.8; padding:6px 0 2px; }
+
+  /* ================= HUD ================= */
   #hud { position:absolute; top:0; left:0; width:100%; height:100%; pointer-events:none; z-index:10; }
-  #crosshair { position:absolute; top:50%; left:50%; width:6px; height:6px; margin:-3px 0 0 -3px; border-radius:50%; background:rgba(255,255,255,.55); box-shadow:0 0 4px rgba(0,0,0,.8); }
-  #vignette { position:absolute; top:0; left:0; width:100%; height:100%; box-shadow:inset 0 0 180px rgba(0,0,0,.9); transition:box-shadow .3s; }
+  #vignette { position:absolute; top:0; left:0; width:100%; height:100%; box-shadow:inset 0 0 180px rgba(0,0,0,.92); transition:box-shadow .3s; }
   #dangerVignette { position:absolute; top:0; left:0; width:100%; height:100%; box-shadow:inset 0 0 220px rgba(120,0,0,0); }
-  #keysHud { position:absolute; top:16px; left:16px; font-size:20px; color:#d8c25a; text-shadow:0 0 6px #000; letter-spacing:2px; }
-  #batteryHud { position:absolute; top:16px; right:16px; font-size:18px; text-align:right; text-shadow:0 0 6px #000; }
-  #batteryBarOuter { width:120px; height:10px; border:1px solid #666; margin-top:4px; background:#111; }
-  #batteryBar { height:100%; width:50%; background:#7db35c; }
-  #prompt { position:absolute; bottom:18%; left:50%; transform:translateX(-50%); font-size:16px; color:#e8e8e8; text-shadow:0 0 6px #000; background:rgba(0,0,0,.45); padding:6px 14px; border:1px solid #444; border-radius:3px; }
-  #objective { position:absolute; top:52px; left:16px; font-size:13px; color:#8a8a8a; max-width:260px; line-height:1.5; text-shadow:0 0 4px #000; }
-  #warnIcon { position:absolute; top:14px; left:50%; transform:translateX(-50%); font-size:26px; color:#ff3030; text-shadow:0 0 10px #f00; animation:blink .5s infinite alternate; }
+  #crosshair { position:absolute; top:50%; left:50%; width:5px; height:5px; margin:-2.5px 0 0 -2.5px; border-radius:50%;
+    background:rgba(255,255,255,.6); box-shadow:0 0 6px rgba(0,0,0,.9), 0 0 0 1px rgba(0,0,0,.45); transition:transform .15s; }
+  #crosshair.hot { transform:scale(1.9); background:rgba(255,214,150,.95); }
+  .hudCard { background:linear-gradient(180deg, rgba(18,15,18,.72), rgba(10,9,11,.62)); border:1px solid rgba(255,255,255,.07);
+    box-shadow:0 8px 26px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05); backdrop-filter:blur(3px); }
+  #keysHud { position:absolute; top:16px; left:16px; padding:9px 14px 10px; min-width:132px; }
+  #keysHud .lab { font-size:9px; letter-spacing:.28em; color:#8b8178; }
+  #keySlots { display:flex; gap:5px; margin-top:7px; }
+  .keySlot { width:15px; height:20px; border:1px solid #4a4038; border-radius:2px; background:rgba(0,0,0,.4); position:relative; }
+  .keySlot.got { border-color:#c9a24a; background:linear-gradient(180deg,#d8b45c,#8a6a1e); box-shadow:0 0 12px rgba(201,162,74,.55); }
+  .keySlot.got::after { content:''; position:absolute; left:4px; top:6px; width:5px; height:5px; border:1px solid #4a3408; border-radius:50%; }
+  #keysCount { font-size:10px; letter-spacing:.16em; color:#b9a06a; margin-top:6px; }
+  #batteryHud { position:absolute; top:16px; right:16px; padding:9px 14px 11px; min-width:150px; text-align:right; }
+  #batteryHud .lab { font-size:9px; letter-spacing:.28em; color:#8b8178; display:flex; justify-content:flex-end; align-items:center; gap:7px; }
+  #battPct { font-size:17px; color:#e4d9cd; letter-spacing:.04em; font-variant-numeric:tabular-nums; }
+  #batteryBarOuter { width:100%; height:4px; margin-top:8px; background:rgba(0,0,0,.6); border:1px solid #332c33; }
+  #batteryBar { height:100%; width:50%; background:#7db35c; transition:width .2s, background .3s; }
+  #objective { position:absolute; top:112px; left:16px; padding:10px 13px; max-width:250px; font-size:10.5px; line-height:1.85; letter-spacing:.08em; color:#a9a096; }
+  #objective b { color:#d9c9b6; font-weight:600; }
+  #warnIcon { position:absolute; top:14px; left:50%; transform:translateX(-50%); font-size:24px; color:#ff3b30; text-shadow:0 0 14px #f00; animation:blink .5s infinite alternate; }
   @keyframes blink { from{opacity:.35} to{opacity:1} }
-  #noiseIndicator { position:absolute; bottom:16px; left:16px; font-size:13px; color:#9aa; text-shadow:0 0 4px #000; }
-  #piecesHud { position:absolute; bottom:16px; right:16px; font-size:14px; color:#b9a86a; text-shadow:0 0 4px #000; }
-  #toast { position:absolute; top:24%; left:50%; transform:translateX(-50%); font-size:17px; color:#eee; background:rgba(10,10,10,.75); border:1px solid #555; padding:10px 22px; border-radius:4px; text-align:center; max-width:70%; }
+  #noiseIndicator { position:absolute; bottom:16px; left:16px; padding:7px 12px; font-size:9.5px; letter-spacing:.2em; color:#8e857c; display:flex; align-items:center; gap:8px; }
+  #noiseBars { display:flex; gap:2px; align-items:flex-end; height:12px; }
+  #noiseBars i { width:3px; background:#4a423a; display:block; }
+  #noiseBars i.on { background:#c9a24a; }
+  #piecesHud { position:absolute; bottom:16px; right:16px; padding:7px 12px; font-size:9.5px; letter-spacing:.2em; color:#b9a86a; }
+  #peekHud { position:absolute; bottom:16px; left:50%; transform:translateX(-50%); font-size:9px; letter-spacing:.3em; color:#6d645c; }
+  #prompt { position:absolute; bottom:19%; left:50%; transform:translateX(-50%); font-size:12.5px; letter-spacing:.16em; color:#f0e7dc;
+    background:rgba(12,10,12,.8); padding:9px 18px; border:1px solid rgba(255,255,255,.12); border-left:2px solid #a03028; box-shadow:0 8px 30px rgba(0,0,0,.6); }
+  #prompt b { color:#ffd9a0; }
+  #toast { position:absolute; top:22%; left:50%; transform:translateX(-50%); font-size:12.5px; letter-spacing:.1em; color:#f2e9de;
+    background:rgba(10,9,11,.88); border:1px solid rgba(255,255,255,.1); border-top:2px solid #a03028; padding:11px 22px; text-align:center; max-width:72%; box-shadow:0 14px 40px rgba(0,0,0,.65); }
 
-  /* ---------- Screens ---------- */
-  .screen { position:absolute; top:0; left:0; width:100%; height:100%; z-index:20; background:radial-gradient(ellipse at center, #14141c 0%, #050507 100%); display:flex; flex-direction:column; align-items:center; justify-content:center; }
-  .title { font-size:64px; letter-spacing:14px; color:#a01818; text-shadow:0 0 24px rgba(160,20,20,.6), 0 0 4px #000; margin-bottom:8px; font-weight:bold; }
-  .subtitle { font-size:15px; color:#666; letter-spacing:4px; margin-bottom:44px; }
-  .btn { display:block; width:280px; margin:7px 0; padding:12px 0; text-align:center; font-family:inherit; font-size:18px; letter-spacing:3px; color:#bbb; background:rgba(20,20,26,.85); border:1px solid #3a3a44; cursor:pointer; transition:all .15s; }
-  .btn:hover { color:#fff; border-color:#a01818; background:rgba(60,14,14,.5); box-shadow:0 0 14px rgba(160,20,20,.35); }
-  .btn.small { width:200px; font-size:15px; padding:9px 0; }
-  .diffRow { display:flex; gap:10px; margin-bottom:18px; }
-  .diffBtn { width:110px; padding:10px 0; text-align:center; font-size:15px; letter-spacing:2px; border:1px solid #3a3a44; background:rgba(20,20,26,.85); color:#999; cursor:pointer; }
-  .diffBtn.sel { color:#ffd24a; border-color:#d8b83a; background:rgba(70,58,14,.45); }
-  .screen h2 { font-size:26px; letter-spacing:6px; color:#9a9090; margin-bottom:26px; }
-  .setRow { display:flex; align-items:center; width:380px; margin:10px 0; font-size:15px; }
-  .setRow label { flex:1; color:#aaa; letter-spacing:1px; }
-  .setRow input[type=range] { width:150px; accent-color:#a01818; }
-  .setRow .tog { width:60px; text-align:center; padding:4px 0; border:1px solid #444; cursor:pointer; color:#888; }
-  .setRow .tog.on { color:#ffd24a; border-color:#d8b83a; }
-  .ctrlTable { font-size:15px; line-height:2.1; color:#aaa; letter-spacing:1px; }
-  .ctrlTable b { color:#ddd; display:inline-block; width:110px; }
-  .bigRed { font-size:52px; color:#a01818; letter-spacing:10px; text-shadow:0 0 20px rgba(160,20,20,.7); margin-bottom:14px; }
-  .winGreen { color:#3f9b4f; text-shadow:0 0 20px rgba(60,160,80,.6); }
-  .statLine { font-size:17px; color:#999; margin:5px 0; letter-spacing:2px; }
-  .statLine span { color:#ddd; }
+  /* ================= puzzle / note ================= */
+  #puzzleOverlay { position:absolute; top:0; left:0; width:100%; height:100%; z-index:30; background:rgba(4,3,5,.55); display:flex; align-items:center; justify-content:center; }
+  #puzzleBox { position:relative; background:linear-gradient(180deg, rgba(26,23,28,.97), rgba(14,12,16,.98)); border:1px solid #3a323a;
+    padding:24px 28px; min-width:440px; max-width:88%; max-height:86%; overflow:auto; box-shadow:0 30px 90px #000, inset 0 1px 0 rgba(255,255,255,.05); }
+  #puzzleBox h3 { color:#e2cfa8; letter-spacing:.22em; margin-bottom:6px; font-size:14px; text-transform:uppercase; }
+  #puzzleBox .pdesc { color:#8d847a; font-size:11px; margin-bottom:16px; line-height:1.7; letter-spacing:.04em; }
+  #puzzleClose { position:absolute; top:12px; right:12px; background:none; border:1px solid #4a424a; color:#9b9188; padding:2px 9px; cursor:pointer; font-size:12px; }
+  #puzzleClose:hover { color:#fff; border-color:#a03028; }
+  .pBtn { font-family:inherit; background:linear-gradient(180deg,#26222a,#171419); border:1px solid #4a424a; color:#cfc4b8; padding:9px 15px; cursor:pointer; font-size:13px; margin:4px; letter-spacing:.08em; transition:.14s; }
+  .pBtn:hover { border-color:#c9a24a; color:#fff; }
+  .pBtn:disabled { opacity:.32; cursor:default; }
+  #handLayer { position:absolute; top:0; left:0; width:100%; height:100%; z-index:33; pointer-events:none; }
+  #noteOverlay { position:absolute; top:0; left:0; width:100%; height:100%; z-index:32; background:rgba(0,0,0,.72); display:flex; align-items:center; justify-content:center; }
+  #notePaper { background:linear-gradient(170deg,#d9d0b6,#bcb29a); color:#2a2419; padding:32px 38px; max-width:460px; font-size:14px; line-height:1.85;
+    box-shadow:0 10px 50px #000; transform:rotate(-.8deg); white-space:pre-line; font-family:'Courier New',monospace; }
+  #notePaper .noteHint { margin-top:18px; font-size:10.5px; color:#6a6050; letter-spacing:.1em; }
 
-  /* ---------- Puzzle overlay ---------- */
-  #puzzleOverlay { position:absolute; top:0; left:0; width:100%; height:100%; z-index:30; background:rgba(0,0,0,.82); display:flex; align-items:center; justify-content:center; }
-  #puzzleBox { background:#16161c; border:2px solid #3a3a44; padding:26px 30px; min-width:420px; max-width:86%; max-height:88%; overflow:auto; box-shadow:0 0 40px #000; }
-  #puzzleBox h3 { color:#c8b060; letter-spacing:3px; margin-bottom:6px; font-size:19px; }
-  #puzzleBox .pdesc { color:#888; font-size:13px; margin-bottom:16px; line-height:1.5; }
-  #puzzleClose { float:right; background:none; border:1px solid #555; color:#999; font-family:inherit; padding:2px 10px; cursor:pointer; font-size:14px; }
-  #puzzleClose:hover { color:#fff; border-color:#a01818; }
-  .pBtn { font-family:inherit; background:#22222a; border:1px solid #555; color:#ccc; padding:8px 14px; cursor:pointer; font-size:15px; margin:4px; }
-  .pBtn:hover { border-color:#c8b060; color:#fff; }
-  .pBtn:disabled { opacity:.35; cursor:default; }
+  /* ================= breathing ================= */
+  #breathOverlay { position:absolute; left:50%; bottom:11%; transform:translateX(-50%); z-index:15; width:400px; pointer-events:none; text-align:center; }
+  #breathPhase { font-size:15px; letter-spacing:.3em; margin-bottom:12px; text-shadow:0 0 10px #000; }
+  .bMeterOuter { height:9px; border:1px solid #3a323a; background:rgba(0,0,0,.75); margin:5px 0 9px; }
+  .bMeter { height:100%; width:100%; transition:width .08s linear; }
+  #breathMeter { background:linear-gradient(90deg,#3f7fa8,#6fb3d8); }
+  #suspMeter { background:linear-gradient(90deg,#8e1f1f,#d94a3a); width:0%; }
+  .bLabel { font-size:8.5px; color:#7d746b; letter-spacing:.26em; text-align:left; }
+  #breathHint { font-size:9.5px; color:#6d645c; margin-top:10px; letter-spacing:.1em; }
 
-  /* note popup */
-  #noteOverlay { position:absolute; top:0; left:0; width:100%; height:100%; z-index:32; background:rgba(0,0,0,.7); display:flex; align-items:center; justify-content:center; }
-  #notePaper { background:linear-gradient(170deg,#d6cdb4,#bfb69c); color:#2a2419; padding:30px 36px; max-width:440px; font-size:16px; line-height:1.7; box-shadow:0 8px 40px #000; transform:rotate(-1deg); white-space:pre-line; }
-  #notePaper .noteHint { margin-top:18px; font-size:12px; color:#6a6050; }
+  /* ================= end screens ================= */
+  .bigRed { font-size:clamp(34px,5.4vw,60px); letter-spacing:.18em; font-weight:800; color:#b32020; text-shadow:0 0 30px rgba(180,30,30,.65); margin-bottom:16px; }
+  .winGreen { color:#4aa564; text-shadow:0 0 30px rgba(60,170,90,.6); }
+  .statLine { font-size:12px; color:#8d847a; margin:6px 0; letter-spacing:.24em; }
+  .statLine span { color:#e2d6c8; }
+  .statGrid { display:flex; gap:14px; margin:8px 0 4px; flex-wrap:wrap; justify-content:center; }
+  #fader { position:absolute; top:0; left:0; width:100%; height:100%; background:#000; z-index:40; pointer-events:none; opacity:1; transition:opacity 1.1s; }
 
-  /* breathing encounter */
-  #breathOverlay { position:absolute; left:50%; bottom:12%; transform:translateX(-50%); z-index:15; width:380px; pointer-events:none; text-align:center; }
-  #breathPhase { font-size:20px; letter-spacing:4px; margin-bottom:10px; text-shadow:0 0 8px #000; }
-  .bMeterOuter { height:14px; border:1px solid #666; background:#0a0a0a; margin:6px 0; }
-  .bMeter { height:100%; width:100%; }
-  #breathMeter { background:#4a90c2; }
-  #suspMeter { background:#b03030; width:0%; }
-  .bLabel { font-size:11px; color:#888; letter-spacing:2px; text-align:left; }
+  /* ================= mobile / touch ================= */
+  #mobileUI { position:absolute; inset:0; z-index:16; pointer-events:none; }
+  #stickBase { position:absolute; left:22px; bottom:22px; width:118px; height:118px; border-radius:50%;
+    background:radial-gradient(circle at 50% 50%, rgba(255,255,255,.07), rgba(0,0,0,.35)); border:1px solid rgba(255,255,255,.16);
+    pointer-events:auto; touch-action:none; }
+  #stickKnob { position:absolute; left:50%; top:50%; width:52px; height:52px; margin:-26px 0 0 -26px; border-radius:50%;
+    background:radial-gradient(circle at 40% 35%, #cfc3b6, #6d6259); box-shadow:0 4px 14px rgba(0,0,0,.6); }
+  .mBtn { position:absolute; pointer-events:auto; display:grid; place-items:center; border-radius:50%;
+    background:rgba(20,17,21,.62); border:1px solid rgba(255,255,255,.18); color:#d9cfc4; font-size:10px; letter-spacing:.1em;
+    touch-action:none; user-select:none; }
+  .mBtn:active, .mBtn.on { background:rgba(140,40,32,.7); border-color:#c0392b; color:#fff; }
+  .mBtn svg { width:20px; height:20px; }
+  #mInteract { right:24px; bottom:96px; width:76px; height:76px; }
+  #mFlash { right:108px; bottom:44px; width:62px; height:62px; }
+  #mJump { right:24px; bottom:22px; width:62px; height:62px; }
+  #mPeekL { right:186px; bottom:78px; width:52px; height:52px; }
+  #mPeekR { right:186px; bottom:16px; width:52px; height:52px; }
+  #mFull { right:14px; top:14px; width:42px; height:42px; border-radius:8px; }
+  #rotateOverlay { position:absolute; inset:0; z-index:60; background:#05050a; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:18px; color:#d9cfc4; text-align:center; }
+  #rotateOverlay .ph { width:64px; height:104px; border:2px solid #b8aca0; border-radius:10px; position:relative; animation:tilt 2.4s ease-in-out infinite; }
+  #rotateOverlay .ph::after { content:''; position:absolute; left:50%; bottom:6px; width:18px; height:2px; margin-left:-9px; background:#b8aca0; }
+  @keyframes tilt { 0%,40%{transform:rotate(0)} 70%,100%{transform:rotate(-90deg)} }
+  #rotateOverlay b { font-size:15px; letter-spacing:.3em; }
+  #rotateOverlay span { font-size:11px; letter-spacing:.16em; color:#7d746b; max-width:260px; line-height:1.9; }
+  body.touch #peekHud { display:none; }
+  body.touch #prompt { bottom:27%; font-size:11px; padding:7px 13px; max-width:64%; text-align:center; }
+  /* touch HUD reflow: keep the four corners free for thumbs, stack the readouts in the middle band */
+  body.touch #keysHud { top:10px; left:10px; padding:6px 10px 8px; min-width:0; }
+  body.touch #keysHud .lab { font-size:8px; letter-spacing:.22em; }
+  body.touch #keySlots { margin-top:5px; gap:4px; }
+  body.touch .keySlot { width:12px; height:16px; }
+  body.touch #keysCount { font-size:8.5px; margin-top:4px; }
+  body.touch #batteryHud { top:10px; right:60px; padding:6px 9px 8px; min-width:0; }
+  body.touch #batteryHud .lab { font-size:8px; letter-spacing:.2em; gap:5px; }
+  body.touch #battPct { font-size:12px; }
+  body.touch #batteryBarOuter { margin-top:5px; height:3px; }
+  body.touch #objective { top:78px; left:10px; max-width:176px; font-size:9px; line-height:1.7; padding:7px 9px; }
+  body.touch #noiseIndicator { left:20px; bottom:152px; padding:5px 9px; font-size:8.5px; letter-spacing:.16em; gap:6px; }
+  body.touch #noiseBars { height:10px; }
+  body.touch #piecesHud { left:auto; right:10px; bottom:auto; top:52px; transform:none; font-size:8.5px; padding:5px 10px; }
+  body.touch #breathOverlay { width:232px; bottom:13%; }
+  body.touch #breathPhase { font-size:12px; margin-bottom:7px; }
+  body.touch #breathHint { font-size:8px; margin-top:6px; }
+  body.touch #toast { top:16%; font-size:11px; padding:8px 15px; max-width:70%; }
+  body.touch #warnIcon { font-size:18px; top:52px; }
+  body.touch #mFull { right:10px; top:10px; width:40px; height:40px; }
 
-  #fader { position:absolute; top:0; left:0; width:100%; height:100%; background:#000; z-index:40; pointer-events:none; opacity:1; transition:opacity 1.2s; }
   #clickBlocker { position:absolute; top:0; left:0; width:100%; height:100%; z-index:5; }
 </style>
 </head>
@@ -87,12 +249,20 @@
   <div id="vignette"></div>
   <div id="dangerVignette"></div>
   <div id="crosshair"></div>
-  <div id="keysHud">KEYS 0/4</div>
-  <div id="batteryHud"><span id="battPct">50%</span><div id="batteryBarOuter"><div id="batteryBar"></div></div></div>
-  <div id="objective"></div>
+  <div id="keysHud" class="hudCard">
+    <div class="lab">KEYS</div>
+    <div id="keySlots"></div>
+    <div id="keysCount">0 / 4</div>
+  </div>
+  <div id="batteryHud" class="hudCard">
+    <div class="lab">FLASHLIGHT <span id="battPct">50%</span></div>
+    <div id="batteryBarOuter"><div id="batteryBar"></div></div>
+  </div>
+  <div id="objective" class="hudCard"></div>
   <div id="warnIcon" class="hidden">&#9760;</div>
-  <div id="noiseIndicator"></div>
-  <div id="piecesHud" class="hidden"></div>
+  <div id="noiseIndicator" class="hudCard">NOISE <div id="noiseBars"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+  <div id="piecesHud" class="hidden hudCard"></div>
+  <div id="peekHud">Q PEEK LEFT &nbsp;·&nbsp; E PEEK RIGHT</div>
   <div id="prompt" class="hidden"></div>
   <div id="toast" class="hidden"></div>
 </div>
@@ -103,70 +273,99 @@
   <div class="bMeterOuter"><div id="breathMeter" class="bMeter"></div></div>
   <div class="bLabel">IT IS LISTENING</div>
   <div class="bMeterOuter"><div id="suspMeter" class="bMeter"></div></div>
-  <div style="font-size:12px;color:#777;margin-top:8px;">Hold <b>SPACE</b> to hold breath. Breathe only when it is distracted.</div>
+  <div id="breathHint">Hold <b>SPACE</b> to hold breath. Breathe only when it is distracted.</div>
 </div>
 
 <div id="menu" class="screen">
-  <div class="title">THE MAZE</div>
-  <div class="subtitle">IT HEARS YOU. IT HUNTS YOU. ESCAPE.</div>
-  <div class="diffRow">
-    <div class="diffBtn sel" data-diff="easy">EASY</div>
-    <div class="diffBtn" data-diff="medium">MEDIUM</div>
-    <div class="diffBtn" data-diff="hard">HARD</div>
+  <div class="menuCol">
+    <div class="brand">
+      <div class="title">THE MAZE</div>
+      <div class="subtitle">It hears you · It hunts you · Escape</div>
+      <div class="rule"></div>
+    </div>
+    <button class="btn primary" id="btnPlay">PLAY<small>choose your difficulty</small></button>
+    <button class="btn" id="btnSettings">SETTINGS</button>
+    <button class="btn" id="btnControls">CONTROLS</button>
+    <button class="btn ghost" id="btnQuit">QUIT</button>
+    <div id="menuBest"></div>
   </div>
-  <button class="btn" id="btnPlay">PLAY</button>
-  <button class="btn" id="btnSettings">SETTINGS</button>
-  <button class="btn" id="btnControls">CONTROLS</button>
-  <button class="btn" id="btnQuit">QUIT</button>
-  <div style="margin-top:26px;font-size:11px;color:#555;" id="menuBest"></div>
+  <div class="hintTag">ESC PAUSES</div>
+  <div class="verTag">THE MAZE · v2.0</div>
+</div>
+
+<div id="diffScreen" class="screen hidden">
+  <div class="diffTop">
+    <div class="diffKicker">Select difficulty</div>
+    <div id="diffNameWrap"><div id="diffName">MEDIUM</div></div>
+    <div id="diffTag">The house is listening</div>
+  </div>
+  <div class="diffStage">
+    <button class="arrowBtn l" id="diffPrev" aria-label="previous difficulty">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M15 5 L8 12 L15 19"/></svg>
+    </button>
+    <canvas id="diffCanvas"></canvas>
+    <button class="arrowBtn r" id="diffNext" aria-label="next difficulty">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 5 L16 12 L9 19"/></svg>
+    </button>
+  </div>
+  <div class="diffMeta">
+    <div class="statChip"><b id="dmPuzzles">5</b><span>Puzzles</span></div>
+    <div class="statChip"><b id="dmClosets">7</b><span>Closets</span></div>
+    <div class="statChip"><b id="dmVision">12m</b><span>Its sight</span></div>
+    <div class="statChip"><b id="dmBreath">26s</b><span>Hold breath</span></div>
+  </div>
+  <div class="diffActions">
+    <button class="btn ghost" id="diffBack">BACK</button>
+    <button class="btn primary" id="diffStart">ENTER THE MAZE</button>
+  </div>
 </div>
 
 <div id="settingsMenu" class="screen hidden">
-  <h2>SETTINGS</h2>
-  <div class="setRow"><label>MASTER VOLUME</label><input type="range" id="setVolume" min="0" max="100" value="70"></div>
-  <div class="setRow"><label>MOUSE SENSITIVITY</label><input type="range" id="setSens" min="20" max="200" value="100"></div>
-  <div class="setRow"><label>HEAD BOBBING</label><div class="tog on" id="setBob">ON</div></div>
-  <div class="setRow"><label>RENDER QUALITY</label><div class="tog" id="setQuality">LOW</div></div>
-  <button class="btn small" id="btnSettingsBack" style="margin-top:26px;">BACK</button>
+  <div class="panel">
+    <div class="panelHead"><h2>SETTINGS</h2><div class="verTag" style="position:static" id="setFps"></div></div>
+    <div class="tabs" id="setTabs">
+      <div class="tab on" data-tab="gfx">GRAPHICS</div>
+      <div class="tab" data-tab="aud">AUDIO</div>
+      <div class="tab" data-tab="ctl">CONTROLS</div>
+      <div class="tab" data-tab="game">GAMEPLAY</div>
+    </div>
+    <div class="tabBody" id="setBody"></div>
+    <div class="panelFoot">
+      <button class="btn ghost" id="setReset">RESET DEFAULTS</button>
+      <button class="btn ghost" id="btnSettingsBack">BACK</button>
+    </div>
+  </div>
 </div>
 
 <div id="controlsMenu" class="screen hidden">
-  <h2>CONTROLS</h2>
-  <div class="ctrlTable">
-    <b>W A S D</b> Move<br>
-    <b>MOUSE</b> Look<br>
-    <b>SHIFT</b> Run (loud)<br>
-    <b>CTRL</b> Crouch (quiet)<br>
-    <b>SPACE</b> Jump / hold breath<br>
-    <b>E</b> Interact / hide<br>
-    <b>F</b> Flashlight<br>
-    <b>G</b> Throw a can (distraction)<br>
-    <b>ESC</b> Pause
+  <div class="panel">
+    <div class="panelHead"><h2>CONTROLS</h2></div>
+    <div class="tabBody" id="controlsBody"></div>
+    <div class="panelFoot"><button class="btn ghost" id="btnControlsBack">BACK</button></div>
   </div>
-  <button class="btn small" id="btnControlsBack" style="margin-top:26px;">BACK</button>
 </div>
 
 <div id="pauseMenu" class="screen hidden">
-  <h2>PAUSED</h2>
-  <button class="btn" id="btnResume">RESUME</button>
+  <div class="brand"><div class="title" style="font-size:clamp(30px,4.4vw,52px)">PAUSED</div><div class="rule"></div></div>
+  <button class="btn primary" id="btnResume">RESUME</button>
   <button class="btn" id="btnPauseSettings">SETTINGS</button>
   <button class="btn" id="btnRestart">RESTART</button>
-  <button class="btn" id="btnMainMenu">MAIN MENU</button>
+  <button class="btn ghost" id="btnMainMenu">MAIN MENU</button>
 </div>
 
 <div id="gameOverScreen" class="screen hidden">
   <div class="bigRed">IT FOUND YOU</div>
-  <div class="statLine" id="deathStats"></div>
-  <button class="btn" id="btnRetry" style="margin-top:30px;">RESTART</button>
-  <button class="btn" id="btnDeathMenu">MAIN MENU</button>
+  <div class="statGrid"><div class="statLine" id="deathStats"></div></div>
+  <button class="btn primary" id="btnRetry" style="margin-top:24px;">RESTART</button>
+  <button class="btn ghost" id="btnDeathMenu">MAIN MENU</button>
 </div>
 
 <div id="victoryScreen" class="screen hidden">
   <div class="bigRed winGreen">YOU ESCAPED</div>
   <div class="statLine">TIME <span id="winTime"></span></div>
   <div class="statLine">DIFFICULTY <span id="winDiff"></span></div>
-  <button class="btn" id="btnWinRetry" style="margin-top:30px;">PLAY AGAIN</button>
-  <button class="btn" id="btnWinMenu">MAIN MENU</button>
+  <button class="btn primary" id="btnWinRetry" style="margin-top:24px;">PLAY AGAIN</button>
+  <button class="btn ghost" id="btnWinMenu">MAIN MENU</button>
 </div>
 
 <div id="puzzleOverlay" class="hidden">
@@ -175,9 +374,28 @@
     <div id="puzzleContent"></div>
   </div>
 </div>
+<canvas id="handLayer" class="hidden"></canvas>
 
 <div id="noteOverlay" class="hidden">
   <div id="notePaper"></div>
+</div>
+
+
+<div id="mobileUI" class="hidden">
+  <div id="stickBase"><div id="stickKnob"></div></div>
+  <div class="mBtn" id="mInteract">USE</div>
+  <div class="mBtn" id="mFlash">LAMP</div>
+  <div class="mBtn" id="mJump">JUMP</div>
+  <div class="mBtn" id="mPeekL">&#8592;</div>
+  <div class="mBtn" id="mPeekR">&#8594;</div>
+  <div class="mBtn" id="mFull">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 9V4h5M20 15v5h-5M20 9V4h-5M4 15v5h5"/></svg>
+  </div>
+</div>
+<div id="rotateOverlay" class="hidden">
+  <div class="ph"></div>
+  <b>ROTATE YOUR PHONE</b>
+  <span>THE MAZE runs in landscape. Turn your phone sideways to play.</span>
 </div>
 
 <div id="fader"></div>
@@ -231,7 +449,8 @@ const G = {
   exitDoor:null,
   keys:0, keysNeeded:4,
   time:0, startTime:0,
-  settings: { volume: store.get('volume',70), sens: store.get('sens',100), bob: store.get('bob',true), quality: store.get('quality',false) },
+  settings: {},
+  gfx:{}, ambient:null, sun:null, dust:null,
   paused:false, puzzleOpen:false, noteOpen:false, inCloset:null, encounter:null,
   flickerLights:[], ambientTimer:0,
   debug:false
@@ -260,13 +479,17 @@ const AudioSys = {
     try{
       this.ctx = new (window.AudioContext||window.webkitAudioContext)();
       this.master = this.ctx.createGain();
-      this.master.gain.value = G.settings.volume/100;
+      this.master.gain.value = (G.settings&&G.settings.volume||70)/100;
       this.master.connect(this.ctx.destination);
+      this.sfxBus = this.ctx.createGain(); this.sfxBus.gain.value=(G.settings&&G.settings.sfxVol||85)/100; this.sfxBus.connect(this.master);
+      this.monBus = this.ctx.createGain(); this.monBus.gain.value=(G.settings&&G.settings.monVol||100)/100; this.monBus.connect(this.master);
       this.started = true;
       this.startDrone();
     }catch(e){ console.warn('audio unavailable', e); }
   },
   setVolume(v){ if(this.master) this.master.gain.value = v/100; },
+  setBus(name,v){ const b=name==='mon'?this.monBus:this.sfxBus; if(b) b.gain.value=v/100; },
+  out(){ return this.bus || this.sfxBus || this.master; },
   resume(){ if(this.ctx && this.ctx.state==='suspended') this.ctx.resume(); },
 
   now(){ return this.ctx?this.ctx.currentTime:0; },
@@ -287,7 +510,7 @@ const AudioSys = {
     if(slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(1,slideTo), t+dur);
     g.gain.setValueAtTime(vol||0.2, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
-    o.connect(g); g.connect(this.master);
+    o.connect(g); g.connect(this.out());
     o.start(t); o.stop(t+dur+0.05);
   },
 
@@ -301,7 +524,7 @@ const AudioSys = {
     const g=this.ctx.createGain();
     g.gain.setValueAtTime(vol||0.2,t);
     g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
-    src.connect(f); f.connect(g); g.connect(this.master);
+    src.connect(f); f.connect(g); g.connect(this.out());
     src.start(t); src.stop(t+dur+0.05);
   },
 
@@ -334,7 +557,7 @@ const AudioSys = {
     g.gain.setValueAtTime(0.0001,t);
     g.gain.exponentialRampToValueAtTime(vol||0.3,t+0.15);
     g.gain.exponentialRampToValueAtTime(0.0001,t+1.4);
-    o.connect(f); f.connect(g); g.connect(this.master);
+    o.connect(f); f.connect(g); g.connect(this.out());
     o.start(t); o.stop(t+1.6);
     this.noise(1.2,(vol||0.3)*0.5,150,0.8);
   },
@@ -349,7 +572,7 @@ const AudioSys = {
     g.gain.setValueAtTime(0.0001,t);
     g.gain.exponentialRampToValueAtTime(0.5,t+0.08);
     g.gain.exponentialRampToValueAtTime(0.0001,t+1.2);
-    o.connect(g); g.connect(this.master);
+    o.connect(g); g.connect(this.out());
     o.start(t); o.stop(t+1.3);
     this.noise(1.1,0.4,2500,0.5,400);
   },
@@ -364,7 +587,7 @@ const AudioSys = {
     const lfo=this.ctx.createOscillator(), lg=this.ctx.createGain();
     lfo.frequency.value=0.07; lg.gain.value=0.02;
     lfo.connect(lg); lg.connect(g.gain);
-    o.connect(f); f.connect(g); g.connect(this.master);
+    o.connect(f); f.connect(g); g.connect(this.out());
     o.start(); lfo.start();
     this.droneOsc=o; this.droneGain=g; this.droneLfo=lfo;
   },
@@ -404,6 +627,11 @@ const AudioSys = {
     } else if(!on && this._breathIv){ clearInterval(this._breathIv); this._breathIv=null; }
   }
 };
+
+['growl','scream','sniff','monsterBreath','startHeartbeat','startDrone'].forEach(k=>{
+  const orig=AudioSys[k];
+  AudioSys[k]=function(){ const prev=this.bus; this.bus=this.monBus; try{ return orig.apply(this,arguments); } finally { this.bus=prev; } };
+});
 /* ================= MAZE GENERATION ================= */
 /* grid: 1 = wall, 0 = floor. World coords: x = cx*CELL, z = cz*CELL */
 
@@ -801,7 +1029,12 @@ function buildWorld(){
   scene.background=new THREE.Color(0x020204);
   scene.fog=new THREE.Fog(0x020204, 1.5, 17);
 
-  scene.add(new THREE.AmbientLight(0x191b26, 1.05));
+  G.ambient=new THREE.AmbientLight(0x191b26, 1.05); scene.add(G.ambient);
+  if(!G.dust){ const dg=new THREE.BufferGeometry(); const dp=new Float32Array(160*3);
+    for(let i=0;i<160;i++){ dp[i*3]=rand(-30,30); dp[i*3+1]=rand(0.2,3.2); dp[i*3+2]=rand(-30,30); }
+    dg.setAttribute('position',new THREE.BufferAttribute(dp,3));
+    G.dust=new THREE.Points(dg,new THREE.PointsMaterial({color:0x9aa0b0,size:0.035,transparent:true,opacity:0.35,depthWrite:false}));
+    scene.add(G.dust); }
 
   // --- floor & ceiling ---
   const ftex=floorTexture(m.W,m.H);
@@ -1077,19 +1310,92 @@ function updateWorld(dt){
     if(!b.taken){ b.mesh.rotation.y+=dt*1.5; b.mesh.position.y=0.16+Math.sin(G.time*2+i)*0.04; }
   }
 }
+/* ================= SETTINGS MODEL / GRAPHICS ================= */
+const GFX_PRESETS={
+  low:    {scale:0.55, fov:72, fogFar:24, detail:0, particles:0, aa:false, blob:false},
+  medium: {scale:0.75, fov:74, fogFar:32, detail:1, particles:1, aa:false, blob:false},
+  high:   {scale:1.00, fov:76, fogFar:42, detail:2, particles:2, aa:true,  blob:true},
+  ultra:  {scale:1.00, fov:78, fogFar:52, detail:3, particles:3, aa:true,  blob:true}
+};
+const KEY_ACTIONS=[
+  ['fwd','MOVE FORWARD'],['back','MOVE BACK'],['left','STRAFE LEFT'],['right','STRAFE RIGHT'],
+  ['run','RUN'],['crouch','CROUCH'],['jump','JUMP / HOLD BREATH'],
+  ['interact','INTERACT / HIDE'],['flash','FLASHLIGHT'],['throwCan','THROW CAN'],
+  ['peekL','PEEK LEFT'],['peekR','PEEK RIGHT'],['pause','PAUSE']
+];
+const DEFAULT_SETTINGS={
+  gfxPreset:'medium', scale:0.75, fov:74, brightness:1.0, fogFar:32, detail:1, particles:1, aa:false, blob:false,
+  volume:70, sfxVol:85, monVol:100, sens:100, bob:true, invertY:false, crosshair:true, showFps:false,
+  keys:{fwd:'KeyW',back:'KeyS',left:'KeyA',right:'KeyD',run:'ShiftLeft',crouch:'ControlLeft',jump:'Space',
+        interact:'KeyF',flash:'KeyT',throwCan:'KeyG',peekL:'KeyQ',peekR:'KeyE',pause:'Escape'}
+};
+function loadSettings(){
+  const saved=store.get('settings2',null);
+  const s=JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  if(saved&&typeof saved==='object'){
+    for(const k in saved){ if(k==='keys'&&saved.keys) Object.assign(s.keys,saved.keys); else if(k in s) s[k]=saved[k]; }
+  }
+  s.volume = store.get('volume', s.volume);
+  s.sens   = store.get('sens', s.sens);
+  s.bob    = store.get('bob', s.bob);
+  if(store.get('quality',false)) s.gfxPreset='high';
+  G.settings=s;
+  G.gfx={scale:s.scale,fov:s.fov,fogFar:s.fogFar,detail:s.detail,particles:s.particles,aa:s.aa,blob:s.blob};
+  return s;
+}
+function saveSettings(){ store.set('settings2',G.settings); }
+function applyPreset(name){
+  const p=GFX_PRESETS[name]; if(!p) return;
+  const s=G.settings;
+  s.gfxPreset=name; s.scale=p.scale; s.fov=p.fov; s.fogFar=p.fogFar; s.detail=p.detail; s.particles=p.particles; s.aa=p.aa; s.blob=p.blob;
+  saveSettings(); applyGfx();
+}
+function applyGfx(){
+  const s=G.settings; if(!s) return;
+  G.gfx={scale:s.scale,fov:s.fov,fogFar:s.fogFar,detail:s.detail,particles:s.particles,aa:s.aa,blob:s.blob};
+  if(G.renderer){
+    const dpr=Math.min(window.devicePixelRatio||1,2);
+    G.renderer.setPixelRatio(clamp(s.scale*dpr,0.4,2));
+    G.renderer.setSize(innerWidth,innerHeight);
+  }
+  if(G.camera){ G.camera.fov=s.fov; G.camera.updateProjectionMatrix(); }
+  if(G.scene&&G.scene.fog) G.scene.fog.far=s.fogFar;
+  if(G.ambient) G.ambient.intensity=1.05*s.brightness;
+  applyParticles();
+  if(typeof applyAudioSettings==='function') applyAudioSettings();
+}
+function applyParticles(){
+  if(!G.dust) return;
+  const n=[0,40,90,160][clamp(G.settings.particles,0,3)];
+  G.dust.visible=n>0;
+  if(G.dust.geometry.setDrawRange) G.dust.geometry.setDrawRange(0,n);
+}
+function applyAudioSettings(){
+  const s=G.settings; if(!s||typeof AudioSys==="undefined") return;
+  AudioSys.setVolume(s.volume);
+  AudioSys.setBus('sfx',s.sfxVol);
+  AudioSys.setBus('mon',s.monVol);
+}
+function keyLabel(code){
+  if(!code) return '--';
+  return String(code).replace('Key','').replace('Digit','').replace('Arrow','')
+    .replace('Left',' L').replace('Right',' R').replace('Control','CTRL').replace('Shift','SHIFT')
+    .replace('Space','SPACE').replace('Escape','ESC').replace('Alt','ALT').toUpperCase();
+}
 /* ================= PLAYER ================= */
 const KEYMAP={};
+function down(action){ const s=G.settings&&G.settings.keys; const c=s?s[action]:null; return !!(c&&KEYMAP[c]); }
+function keyIs(e,action){ const s=G.settings&&G.settings.keys; return !!(s&&s[action]===e.code); }
 addEventListener('keydown',e=>{ KEYMAP[e.code]=true;
   if(G.state==='playing' && !G.puzzleOpen && !G.noteOpen){
-    if(e.code==='KeyF') G.player && G.player.toggleFlash();
-    if(e.code==='KeyG') G.player && G.player.throwCan();
-    if(e.code==='KeyE') tryInteract();
-    if(e.code==='Space' && G.encounter){ e.preventDefault(); }
+    if(keyIs(e,'flash')) G.player && G.player.toggleFlash();
+    if(keyIs(e,'throwCan')) G.player && G.player.throwCan();
+    if(keyIs(e,'interact')) tryInteract();
   }
-  if(G.encounter && e.code==='Space'){ e.preventDefault(); G.encounter.holding=true; }
+  if(G.encounter && keyIs(e,'jump')){ e.preventDefault(); G.encounter.holding=true; }
 });
 addEventListener('keyup',e=>{ KEYMAP[e.code]=false;
-  if(G.encounter && e.code==='Space'){ G.encounter.holding=false; }
+  if(G.encounter && keyIs(e,'jump')){ G.encounter.holding=false; }
 });
 
 class Player {
@@ -1102,7 +1408,7 @@ class Player {
     this.eyeStand=1.62; this.eyeCrouch=0.95; this.eye=this.eyeStand;
     this.crouching=false; this.running=false; this.moving=false;
     this.bobT=0; this.bobAmt=0;
-    this.stepT=0;
+    this.stepT=0; this.peekAmt=0; this.peekTarget=0; this.puzzleCrouchT=0;
     this.battery=50; this.flashOn=false;
     this.pieces=[];       // collected puzzle pieces (puzzle 3)
     this.dead=false;
@@ -1146,17 +1452,18 @@ class Player {
     if(this.dead) return;
     if(this.canCooldown>0) this.canCooldown-=dt;
     const inCloset=!!G.inCloset;
-    if(inCloset){ this.updateFlashlight(dt); updateCamera(dt); return; }
+    if(inCloset){ this.updateFlashlight(dt); this.updatePeek(dt); updateCamera(dt); return; }
 
     // --- look ---
     // (mouse handled by pointer lock events -> this.yaw/pitch)
 
     // --- move ---
-    const crouch=!!(KEYMAP['ControlLeft']||KEYMAP['ControlRight']);
-    const run=!!(KEYMAP['ShiftLeft']||KEYMAP['ShiftRight']) && !crouch;
+    const crouch=down('crouch');
+    const run=down('run') && !crouch;
     let mx=0,mz=0;
-    if(KEYMAP['KeyW'])mz+=1; if(KEYMAP['KeyS'])mz-=1;
-    if(KEYMAP['KeyA'])mx-=1; if(KEYMAP['KeyD'])mx+=1;
+    if(down('fwd'))mz+=1; if(down('back'))mz-=1;
+    if(typeof TOUCH!=='undefined'&&TOUCH.active){ mx+=TOUCH.ax; mz+=TOUCH.ay; }
+    if(down('left'))mx-=1; if(down('right'))mx+=1;
     const wasMoving=this.moving;
     this.moving=(mx!==0||mz!==0);
     this.crouching=crouch;
@@ -1174,7 +1481,7 @@ class Player {
     }
 
     // --- jump / gravity ---
-    if(KEYMAP['Space'] && this.grounded && !G.encounter){
+    if((down('jump')||(typeof TOUCH!=='undefined'&&TOUCH.jump)) && this.grounded && !G.encounter){
       this.vy=4.6; this.grounded=false;
       AudioSys.jumpSound(); emitNoise(this.x,this.z,NOISE.jump,'jump');
     }
@@ -1188,7 +1495,7 @@ class Player {
     }
 
     // --- eye height / crouch ---
-    const targetEye=this.crouching?this.eyeCrouch:this.eyeStand;
+    const targetEye=lerp(this.eyeStand,this.eyeCrouch,Math.max(this.crouching?1:0,this.puzzleCrouchT));
     this.eye=lerp(this.eye,targetEye,clamp(dt*10,0,1));
 
     // --- head bob & footsteps ---
@@ -1208,9 +1515,19 @@ class Player {
     if(G.settings.bob) this.bobT+=dt*(this.running?11:(this.crouching?5:8));
 
     this.updateFlashlight(dt);
+    this.updatePeek(dt);
     updateCamera(dt);
   }
 
+  updatePeek(dt){
+    const l=down('peekL')||(typeof TOUCH!=='undefined'&&TOUCH.peekL), r=down('peekR')||(typeof TOUCH!=='undefined'&&TOUCH.peekR);
+    this.peekTarget = (l&&!r)?-1:((r&&!l)?1:0);
+    this.peekAmt = lerp(this.peekAmt, this.peekTarget, clamp(dt*6,0,1));
+    HANDS.peek = this.peekAmt;
+    const want=(G.puzzleOpen&&G.state==='playing')?1:0;
+    this.puzzleCrouchT = lerp(this.puzzleCrouchT, want, clamp(dt*4,0,1));
+  }
+  applyBindings(){ /* keybinds are read live from G.settings.keys */ }
   updateFlashlight(dt){
     if(this.flashOn){
       this.battery=Math.max(0,this.battery - dt*(100/260));
@@ -1278,19 +1595,24 @@ function cameraDir(){
 
 function updateCamera(dt){
   const p=G.player, cam=G.camera;
+  const peek=(p.peekAmt||0)*0.55;
+  const rx=Math.cos(p.yaw), rz=-Math.sin(p.yaw);   // camera right vector
   if(G.inCloset){
     const c=G.inCloset;
-    cam.position.set(c.x, 1.5, c.z);
+    cam.position.set(c.x+rx*peek*0.6, 1.5, c.z+rz*peek*0.6);
     cam.rotation.set(0,0,0,'YXZ');
-    cam.rotation.y=p.yaw; cam.rotation.x=p.pitch*0.4;
+    cam.rotation.y=p.yaw - (p.peekAmt||0)*0.22;
+    cam.rotation.x=p.pitch*0.4;
+    cam.rotation.z=(p.peekAmt||0)*0.09;
     return;
   }
   const bobY=Math.sin(p.bobT*2)*0.035*p.bobAmt;
   const bobX=Math.sin(p.bobT)*0.02*p.bobAmt;
-  cam.position.set(p.x+Math.cos(p.yaw)*bobX, p.eyeY()+bobY, p.z+Math.sin(p.yaw)*bobX);
+  cam.position.set(p.x+Math.cos(p.yaw)*bobX+rx*peek, p.eyeY()+bobY, p.z+Math.sin(p.yaw)*bobX+rz*peek);
   cam.rotation.set(0,0,0,'YXZ');
-  cam.rotation.y=p.yaw;
+  cam.rotation.y=p.yaw-(p.peekAmt||0)*0.16;
   cam.rotation.x=p.pitch;
+  cam.rotation.z=(p.peekAmt||0)*0.10;
 }
 
 /* ---------- mouse look (pointer lock) ---------- */
@@ -1433,16 +1755,58 @@ class Monster {
 
   buildMesh(){
     const grp=new THREE.Group();
-    const skin=new THREE.MeshLambertMaterial({color:0x1a1a1e});
-    const body=new THREE.Mesh(new THREE.BoxGeometry(0.7,1.25,0.42),skin); body.position.y=1.15; grp.add(body);
-    const head=new THREE.Mesh(new THREE.BoxGeometry(0.42,0.5,0.42),skin); head.position.y=2.05; grp.add(head);
+    const skin=new THREE.MeshLambertMaterial({color:0x14141a});
+    const skin2=new THREE.MeshLambertMaterial({color:0x26262f});
+    // hunched torso
+    const torso=new THREE.Mesh(new THREE.BoxGeometry(0.6,0.92,0.4),skin);
+    torso.position.set(0,1.34,0.02); torso.rotation.x=0.16; grp.add(torso);
+    const chest=new THREE.Mesh(new THREE.BoxGeometry(0.72,0.28,0.46),skin2);
+    chest.position.set(0,1.66,0.0); chest.rotation.x=0.12; grp.add(chest);
+    const belly=new THREE.Mesh(new THREE.BoxGeometry(0.44,0.34,0.34),skin2);
+    belly.position.set(0,1.02,0.05); grp.add(belly);
+    // neck + head, face on local -Z
+    const neck=new THREE.Mesh(new THREE.BoxGeometry(0.16,0.16,0.16),skin2);
+    neck.position.set(0,1.83,-0.04); grp.add(neck);
+    const head=new THREE.Mesh(new THREE.BoxGeometry(0.34,0.38,0.36),skin);
+    head.position.set(0,2.02,-0.08); head.rotation.x=-0.1; grp.add(head);
+    const jaw=new THREE.Mesh(new THREE.BoxGeometry(0.28,0.11,0.28),skin2);
+    jaw.position.set(0,1.85,-0.12); grp.add(jaw);
+    const brow=new THREE.Mesh(new THREE.BoxGeometry(0.36,0.07,0.1),skin2);
+    brow.position.set(0,2.14,-0.22); grp.add(brow);
     const eyeMat=new THREE.MeshBasicMaterial({color:0xff2222});
-    const eL=new THREE.Mesh(new THREE.SphereGeometry(0.05,6,6),eyeMat); eL.position.set(-0.11,2.1,0.21); grp.add(eL);
-    const eR=eL.clone(); eR.position.x=0.11; grp.add(eR);
-    this.armL=new THREE.Mesh(new THREE.BoxGeometry(0.16,1.35,0.16),skin); this.armL.position.set(-0.48,1.25,0); grp.add(this.armL);
-    this.armR=this.armL.clone(); this.armR.position.x=0.48; grp.add(this.armR);
-    const legL=new THREE.Mesh(new THREE.BoxGeometry(0.2,0.62,0.2),skin); legL.position.set(-0.18,0.31,0); grp.add(legL);
-    const legR=legL.clone(); legR.position.x=0.18; grp.add(legR);
+    const eL=new THREE.Mesh(new THREE.SphereGeometry(0.045,7,6),eyeMat);
+    eL.position.set(-0.095,2.06,-0.245); grp.add(eL);
+    const eR=eL.clone(); eR.position.x=0.095; grp.add(eR);
+    const glowL=new THREE.Mesh(new THREE.SphereGeometry(0.085,6,5),new THREE.MeshBasicMaterial({color:0x8a1010,transparent:true,opacity:0.35}));
+    glowL.position.copy(eL.position); grp.add(glowL);
+    const glowR=glowL.clone(); glowR.position.copy(eR.position); grp.add(glowR);
+    // long arms with elbow joints
+    const mkArm=(side)=>{
+      const a=new THREE.Group();
+      const upper=new THREE.Mesh(new THREE.BoxGeometry(0.13,0.6,0.14),skin);
+      upper.position.set(0,-0.28,0); a.add(upper);
+      const fore=new THREE.Mesh(new THREE.BoxGeometry(0.11,0.62,0.12),skin2);
+      fore.position.set(0,-0.9,0.02); a.add(fore);
+      const hand=new THREE.Mesh(new THREE.BoxGeometry(0.14,0.16,0.1),skin);
+      hand.position.set(0,-1.24,0.03); a.add(hand);
+      a.position.set(side*0.44,1.66,0);
+      return a;
+    };
+    this.armL=mkArm(-1); this.armR=mkArm(1);
+    grp.add(this.armL); grp.add(this.armR);
+    // thin legs
+    const mkLeg=(side)=>{
+      const l=new THREE.Group();
+      const thigh=new THREE.Mesh(new THREE.BoxGeometry(0.17,0.5,0.18),skin);
+      thigh.position.set(0,-0.25,0); l.add(thigh);
+      const shin=new THREE.Mesh(new THREE.BoxGeometry(0.14,0.5,0.15),skin2);
+      shin.position.set(0,-0.72,0.01); l.add(shin);
+      const foot=new THREE.Mesh(new THREE.BoxGeometry(0.16,0.09,0.28),skin2);
+      foot.position.set(0,-0.98,-0.06); l.add(foot);
+      l.position.set(side*0.17,1.0,0);
+      return l;
+    };
+    grp.add(mkLeg(-1)); grp.add(mkLeg(1));
     grp.position.set(this.x,0,this.z);
     G.scene.add(grp);
     this.mesh=grp;
@@ -1826,6 +2190,145 @@ function updateEncounter(dt){
     endEncounter(false);
   }
 }
+/* ================= FIRST-PERSON HANDS / VIEWMODEL ================= */
+const HANDS={ mode:'down', rig:null, peek:0 };
+function buildHandModel(withFlash,armLen){
+  const g=new THREE.Group();
+  const skin=new THREE.MeshBasicMaterial({color:0x8d6a52});
+  const skinDark=new THREE.MeshBasicMaterial({color:0x6d503c});
+  const sleeve=new THREE.MeshBasicMaterial({color:0x24242b});
+  const metal=new THREE.MeshBasicMaterial({color:0x33363c});
+  const metal2=new THREE.MeshBasicMaterial({color:0x1d1f24});
+  const L=armLen||0.34;
+  const forearm=new THREE.Mesh(new THREE.BoxGeometry(0.125,0.125,L),sleeve);
+  forearm.position.set(0,0,L/2-0.05); g.add(forearm);
+  const cuff=new THREE.Mesh(new THREE.BoxGeometry(0.13,0.13,0.06),skinDark);
+  cuff.position.set(0,0,-0.05); g.add(cuff);
+  const wrist=new THREE.Mesh(new THREE.BoxGeometry(0.095,0.09,0.09),skin);
+  wrist.position.set(0,0,-0.11); g.add(wrist);
+  const palm=new THREE.Mesh(new THREE.BoxGeometry(0.135,0.075,0.16),skin);
+  palm.position.set(0,0.005,-0.22); g.add(palm);
+  const fingers=[];
+  for(let i=0;i<4;i++){
+    const f=new THREE.Mesh(new THREE.BoxGeometry(0.024,0.026,0.13),skin);
+    f.position.set(-0.048+i*0.032,0.012,-0.35); g.add(f); fingers.push(f);
+  }
+  const thumb=new THREE.Mesh(new THREE.BoxGeometry(0.032,0.032,0.095),skin);
+  thumb.position.set(0.075,-0.005,-0.27); thumb.rotation.y=0.5; g.add(thumb);
+  let lamp=null;
+  if(withFlash){
+    const body=new THREE.Mesh(new THREE.CylinderGeometry(0.03,0.035,0.18,8),metal);
+    body.rotation.x=Math.PI/2; body.position.set(0,0.06,-0.24); g.add(body);
+    const head=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.032,0.07,8),metal2);
+    head.rotation.x=Math.PI/2; head.position.set(0,0.06,-0.35); g.add(head);
+    lamp=new THREE.Mesh(new THREE.CircleGeometry(0.038,10),new THREE.MeshBasicMaterial({color:0xfff0cf}));
+    lamp.position.set(0,0.06,-0.385); lamp.rotation.y=Math.PI; g.add(lamp);
+  }
+  g.userData={fingers:fingers,lamp:lamp};
+  return g;
+}
+function initHands(){
+  if(!G.camera||HANDS.rig) return;
+  HANDS.rig=buildHandModel(true);
+  HANDS.rig.scale.setScalar(0.82);
+  HANDS.rig.position.set(0.34,-0.44,-0.5);
+  HANDS.rig.rotation.set(0.14,0.2,-0.05);
+  HANDS.rig.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; o.renderOrder=999; } });
+  G.camera.add(HANDS.rig);
+  if(G.scene && G.scene.children.indexOf(G.camera)<0) G.scene.add(G.camera);
+}
+function handTargets(){
+  const p=G.player, up=p&&p.flashOn;
+  const lean=HANDS.peek*0.09;
+  const crouch=(p&&p.puzzleCrouchT>0)?1:0;
+  const m=HANDS.mob||{dx:0,dy:0};
+  if(up) return {pos:[0.30+lean+m.dx,-0.30-0.05*crouch+m.dy,-0.52], rot:[0.10,0.16,-0.04]};
+  return {pos:[0.36+lean+m.dx,-0.78+m.dy,-0.48], rot:[0.85,0.2,0.06]};
+}
+function updateHands(dt){
+  const p=G.player;
+  if(!HANDS.rig||!p) return;
+  if(HANDS.mob && !HANDS.mobApplied){ HANDS.rig.scale.setScalar(0.74); HANDS.mobApplied=true; }
+  const tgt=handTargets();
+  const k=clamp(dt*7,0,1);
+  const sway=Math.sin(p.bobT*2)*0.012*(p.bobAmt||0);
+  const sway2=Math.cos(p.bobT)*0.01*(p.bobAmt||0);
+  HANDS.rig.position.x=lerp(HANDS.rig.position.x,tgt.pos[0]+sway,k);
+  HANDS.rig.position.y=lerp(HANDS.rig.position.y,tgt.pos[1]+sway2,k);
+  HANDS.rig.position.z=lerp(HANDS.rig.position.z,tgt.pos[2],k);
+  HANDS.rig.rotation.x=lerp(HANDS.rig.rotation.x,tgt.rot[0],k);
+  HANDS.rig.rotation.y=lerp(HANDS.rig.rotation.y,tgt.rot[1],k);
+  HANDS.rig.rotation.z=lerp(HANDS.rig.rotation.z,tgt.rot[2]+HANDS.peek*0.25,k);
+  const lamp=HANDS.rig.userData.lamp;
+  if(lamp) lamp.material.color.setHex(p.flashOn?0xfff0cf:0x1a1a1a);
+  const fing=HANDS.rig.userData.fingers;
+  if(fing){ const grip=p.flashOn?0.5:0.06; fing.forEach(f=>{ f.rotation.x=lerp(f.rotation.x,grip,dt*8); }); }
+}
+/* ---- puzzle-screen hand: transparent overlay above the panel ---- */
+const PuzzleHand={
+  ready:false, renderer:null, scene:null, camera:null, rig:null,
+  pressAnim:0, target:null, rest:null,
+  init(){
+    if(this.ready) return;
+    const cv=document.getElementById('handLayer');
+    if(!cv) return;
+    this.renderer=new THREE.WebGLRenderer({canvas:cv,antialias:false,alpha:true,powerPreference:'low-power'});
+    this.renderer.setClearAlpha(0);
+    this.scene=new THREE.Scene();
+    this.camera=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,0.01,10);
+    this.scene.add(new THREE.AmbientLight(0xffffff,0.9));
+    const l=new THREE.PointLight(0xffe6c0,1.1,6); l.position.set(0.4,0.6,0.4); this.scene.add(l);
+    this.rig=buildHandModel(false,1.2);
+    this.rig.scale.setScalar(0.6);
+    this.rig.rotation.order='YXZ';
+    this.rest=new THREE.Vector3(0.30,-0.36,-0.64);
+    this.rig.position.copy(this.rest);
+    this.rig.rotation.set(0,-0.6,-0.35);
+    this.scene.add(this.rig);
+    this.ready=true;
+    this.resize();
+  },
+  resize(){
+    if(!this.renderer) return;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
+    this.renderer.setSize(innerWidth,innerHeight,false);
+    this.camera.aspect=innerWidth/innerHeight; this.camera.updateProjectionMatrix();
+  },
+  show(){
+    this.init(); if(!this.ready) return;
+    show('handLayer'); this.pressAnim=0; this.target=null;
+    this.rig.position.copy(this.rest); this.rig.rotation.set(0,-0.6,-0.35);
+    this.renderer.render(this.scene,this.camera);
+  },
+  hide(){ if(this.ready) hide('handLayer'); },
+  pressAt(px,py){
+    if(!this.ready) return;
+    const nx=(px/innerWidth)*2-1, ny=-(py/innerHeight)*2+1;
+    const v=new THREE.Vector3(nx,ny,0.5).unproject(this.camera).sub(this.camera.position).normalize();
+    const P=v.clone().multiplyScalar(0.95);
+    const anchor=new THREE.Vector3(0.55,-0.78,-0.5);   // where the arm leaves the frame
+    const aim=P.clone().sub(anchor).normalize();
+    this.target=P.clone().addScaledVector(aim,-0.34);   // fingers land on the click
+    this.aimYaw=Math.atan2(-aim.x,-aim.z);
+    this.aimPitch=Math.asin(clamp(aim.y,-1,1));
+    this.pressAnim=1;
+    this.pressDir=aim.clone();
+  },
+  update(dt){
+    if(!this.ready||!this.target) return;
+    const k=clamp(dt*12,0,1);
+    this.rig.position.lerp(this.target,k);
+    this.rig.rotation.y=angleLerp(this.rig.rotation.y,this.aimYaw,k);
+    this.rig.rotation.x=lerp(this.rig.rotation.x,this.aimPitch,k);
+    this.rig.rotation.z=lerp(this.rig.rotation.z,-0.35,k);
+    if(this.pressAnim>0){
+      this.pressAnim=Math.max(0,this.pressAnim-dt*3);
+      const dip=Math.sin((1-this.pressAnim)*Math.PI)*0.07;
+      if(this.pressDir) this.rig.position.addScaledVector(this.pressDir,dip);
+    }
+    this.renderer.render(this.scene,this.camera);
+  }
+};
 /* ================= PUZZLES ================= */
 const SYMBOLS=['☾','✦','♜','⚿','♆','☍','♇','☬','♰','⚘'];
 const COLORS=[['#c03030','RED'],['#30a030','GREEN'],['#3050c0','BLUE'],['#c0a030','YELLOW']];
@@ -1902,6 +2405,7 @@ function roomCellSpot(p, avoidCenter){
 
 function openPuzzle(p){
   G.puzzleOpen=p;
+  if(typeof PuzzleHand!=='undefined') PuzzleHand.show();
   unlockPointer();
   const box=$('puzzleContent');
   box.innerHTML='<h3>'+p.name+'</h3><div class="pdesc">'+p.desc+'</div><div id="puzzleBody"></div>';
@@ -1911,6 +2415,7 @@ function openPuzzle(p){
 }
 function closePuzzle(){
   G.puzzleOpen=null;
+  if(typeof PuzzleHand!=='undefined') PuzzleHand.hide();
   hide('puzzleOverlay');
   if(G.state==='playing' && !G.debug) lockPointer();
 }
@@ -2416,6 +2921,246 @@ function updatePiecesHud(){
   el.textContent='PIECES: '+G.player.pieces.map(n=>(SHAPES.find(s=>s[0]===n)||['','?'])[1]).join(' ');
   show(el);
 }
+/* ================= UI: SCREENS / DIFFICULTY / SETTINGS ================= */
+const UI={ current:'menu', diffIdx:1, order:['easy','medium','hard'], busy:false };
+const DIFF_TAG={ easy:'It is slow. You are not.', medium:'The house is listening', hard:'It knows the way out' };
+function screenEl(id){ return document.getElementById(id); }
+function UIgo(id){
+  ['menu','diffScreen','settingsMenu','controlsMenu','pauseMenu','gameOverScreen','victoryScreen'].forEach(s=>{
+    const el=screenEl(s); if(el) el.classList.add('hidden');
+  });
+  const el=screenEl(id); if(el){ el.classList.remove('hidden'); el.classList.remove('slideOutUp','slideInUp','slideOutDown','slideInDown'); }
+  UI.current=id;
+  if(id==='diffScreen') DiffPreview.start(); else DiffPreview.stop();
+}
+function UItoDiff(){
+  if(UI.busy) return; UI.busy=true;
+  const m=screenEl('menu'), d=screenEl('diffScreen');
+  m.classList.add('slideOutUp');
+  setTimeout(()=>{
+    m.classList.add('hidden'); m.classList.remove('slideOutUp');
+    d.classList.remove('hidden'); d.classList.add('slideInUp');
+    DiffPreview.start();
+    setTimeout(()=>{ d.classList.remove('slideInUp'); UI.busy=false; },470);
+  },420);
+  AudioSys.init(); AudioSys.click();
+}
+function UItoMenu(){
+  if(UI.busy) return; UI.busy=true;
+  const m=screenEl('menu'), d=screenEl('diffScreen');
+  d.classList.add('slideOutDown');
+  setTimeout(()=>{
+    d.classList.add('hidden'); d.classList.remove('slideOutDown');
+    DiffPreview.stop();
+    m.classList.remove('hidden'); m.classList.add('slideInDown');
+    setTimeout(()=>{ m.classList.remove('slideInDown'); UI.busy=false; },470);
+  },420);
+  AudioSys.click();
+}
+function setDiff(i, dir){
+  const n=UI.order.length;
+  UI.diffIdx=((i%n)+n)%n;
+  const key=UI.order[UI.diffIdx];
+  const nameEl=screenEl('diffName');
+  nameEl.classList.add(dir<0?'swapL':'swapR');
+  setTimeout(()=>{
+    nameEl.textContent=DIFF[key].label;
+    nameEl.classList.remove('swapL','swapR');
+    if(dir<0) nameEl.classList.add('swapR'), requestAnimationFrame(()=>nameEl.classList.remove('swapR'));
+    else nameEl.classList.add('swapL'), requestAnimationFrame(()=>nameEl.classList.remove('swapL'));
+  },180);
+  screenEl('diffTag').textContent=DIFF_TAG[key];
+  const d=DIFF[key];
+  screenEl('dmPuzzles').textContent=d.puzzles;
+  screenEl('dmClosets').textContent=d.closets;
+  screenEl('dmVision').textContent=d.visionRange+'m';
+  screenEl('dmBreath').textContent=d.breathTime+'s';
+  G.diffKey=key;
+  DiffPreview.build(key);
+  AudioSys.init(); AudioSys.click();
+}
+
+/* ---------- rotating 3D maze model on the difficulty screen ---------- */
+const DiffPreview={
+  renderer:null, scene:null, camera:null, group:null, raf:0, running:false, built:null,
+  init(){
+    if(this.renderer) return true;
+    const cv=screenEl('diffCanvas'); if(!cv) return false;
+    try{
+      this.renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true,powerPreference:'low-power'});
+    }catch(e){ return false; }
+    this.renderer.setClearAlpha(0);
+    this.scene=new THREE.Scene();
+    this.camera=new THREE.PerspectiveCamera(34,1,0.1,100);
+    this.camera.position.set(0,7.4,7.2);
+    this.camera.lookAt(0,0,0);
+    this.scene.add(new THREE.AmbientLight(0xffffff,0.55));
+    const key=new THREE.DirectionalLight(0xffd9b0,1.15); key.position.set(3,7,4); this.scene.add(key);
+    const rim=new THREE.DirectionalLight(0xb04a3a,0.75); rim.position.set(-5,3,-4); this.scene.add(rim);
+    this.group=new THREE.Group(); this.scene.add(this.group);
+    return true;
+  },
+  build(diffKey){
+    if(!this.init()) return;
+    if(this.built===diffKey) return;
+    this.built=diffKey;
+    while(this.group.children.length){ const c=this.group.children.pop(); this.group.remove(c); }
+    const m=G.maze && G.maze.grid ? G.maze : generateMaze(diffKey);
+    const W=m.W,H=m.H, sc=0.42, off=-(W*sc)/2;
+    const geo=new THREE.BoxGeometry(sc*0.92,sc*1.7,sc*0.92);
+    const wallMat=new THREE.MeshLambertMaterial({color:0x6d5f57});
+    let n=0; for(let z=0;z<H;z++)for(let x=0;x<W;x++) if(m.grid[z][x]!==0) n++;
+    const inst=new THREE.InstancedMesh(geo,wallMat,Math.max(1,n));
+    const mat=new THREE.Matrix4(); let i=0;
+    for(let z=0;z<H;z++)for(let x=0;x<W;x++){
+      if(m.grid[z][x]===0) continue;
+      mat.makeTranslation(off+x*sc, sc*0.55, off+z*sc);
+      inst.setMatrixAt(i++,mat);
+    }
+    inst.instanceMatrix.needsUpdate=true;
+    this.group.add(inst);
+    const floor=new THREE.Mesh(new THREE.BoxGeometry(W*sc,0.06,H*sc),new THREE.MeshLambertMaterial({color:0x241f22}));
+    floor.position.y=sc*0.16; this.group.add(floor);
+    // glowing exit + spawn markers
+    const ex=m.exitCell||[2,2];
+    const mk=(cx,cz,col)=>{ const s=new THREE.Mesh(new THREE.BoxGeometry(sc*0.5,sc*0.35,sc*0.5),new THREE.MeshBasicMaterial({color:col}));
+      s.position.set(off+cx*sc,sc*0.55,off+cz*sc); this.group.add(s); };
+    mk(ex[0],ex[1],0xff3b30);
+    if(m.spawn) mk(m.spawn[0],m.spawn[1],0x59d0ff);
+    const diffScale={easy:1.0,medium:1.06,hard:1.12}[diffKey]||1;
+    this.group.scale.setScalar(diffScale);
+  },
+  resize(){
+    if(!this.renderer) return;
+    const cv=screenEl('diffCanvas'); if(!cv) return;
+    const w=cv.clientWidth||600, h=cv.clientHeight||320;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
+    this.renderer.setSize(w,h,false);
+    this.camera.aspect=w/h; this.camera.updateProjectionMatrix();
+  },
+  start(){
+    if(!this.init()) return;
+    this.resize(); this.build(UI.order[UI.diffIdx]);
+    if(this.running) return;
+    this.running=true;
+    const tick=()=>{
+      if(!this.running) return;
+      this.raf=requestAnimationFrame(tick);
+      this.group.rotation.y+=0.006;
+      this.group.position.y=Math.sin(performance.now()*0.0007)*0.12;
+      this.renderer.render(this.scene,this.camera);
+    };
+    tick();
+  },
+  stop(){ this.running=false; if(this.raf) cancelAnimationFrame(this.raf); this.raf=0; }
+};
+
+/* ---------- settings panel ---------- */
+const SET_TABS={ gfx:'GRAPHICS', aud:'AUDIO', ctl:'CONTROLS', game:'GAMEPLAY' };
+function row(label, control, valEl){
+  const r=document.createElement('div'); r.className='setRow';
+  const l=document.createElement('label'); l.textContent=label; r.appendChild(l);
+  r.appendChild(control);
+  if(valEl) r.appendChild(valEl);
+  return r;
+}
+function slider(min,max,step,val,onInput,fmt){
+  const wrap=document.createElement('input'); wrap.type='range'; wrap.min=min; wrap.max=max; wrap.step=step; wrap.value=val;
+  const out=document.createElement('div'); out.className='val'; out.textContent=fmt?fmt(val):val;
+  wrap.oninput=e=>{ const v=+e.target.value; out.textContent=fmt?fmt(v):v; onInput(v); };
+  return {el:wrap,out:out};
+}
+function seg(opts,val,onPick){
+  const d=document.createElement('div'); d.className='seg';
+  opts.forEach(o=>{ const x=document.createElement('div'); x.textContent=o.label; if(o.val===val) x.classList.add('on');
+    x.onclick=()=>{ d.querySelectorAll('div').forEach(z=>z.classList.remove('on')); x.classList.add('on'); onPick(o.val); AudioSys.click(); };
+    d.appendChild(x); });
+  return d;
+}
+function toggleRow(label,key,onChange){
+  const t=document.createElement('div'); t.className='tog';
+  const paint=()=>{ t.classList.toggle('on',!!G.settings[key]); t.textContent=G.settings[key]?'ON':'OFF'; };
+  paint();
+  t.onclick=()=>{ G.settings[key]=!G.settings[key]; saveSettings(); paint(); if(onChange)onChange(); AudioSys.click(); };
+  return t;
+}
+function buildSettings(tab){
+  const body=screenEl('setBody'); if(!body) return;
+  body.innerHTML='';
+  const s=G.settings;
+  if(tab==='gfx'){
+    const segEl=seg([{label:'LOW',val:'low'},{label:'MEDIUM',val:'medium'},{label:'HIGH',val:'high'},{label:'ULTRA',val:'ultra'}],s.gfxPreset,
+      v=>{ applyPreset(v); buildSettings('gfx'); });
+    body.appendChild(row('QUALITY PRESET',segEl));
+    let a=slider(40,100,5,Math.round(s.scale*100),v=>{ s.scale=v/100; saveSettings(); applyGfx(); },v=>v+'%');
+    body.appendChild(row('RENDER SCALE',a.el,a.out));
+    let b=slider(60,100,1,s.fov,v=>{ s.fov=v; saveSettings(); applyGfx(); },v=>v+'°');
+    body.appendChild(row('FIELD OF VIEW',b.el,b.out));
+    let c=slider(50,180,5,Math.round(s.brightness*100),v=>{ s.brightness=v/100; saveSettings(); applyGfx(); },v=>v+'%');
+    body.appendChild(row('BRIGHTNESS',c.el,c.out));
+    let d=slider(16,60,2,s.fogFar,v=>{ s.fogFar=v; saveSettings(); applyGfx(); },v=>v+'m');
+    body.appendChild(row('VIEW DISTANCE',d.el,d.out));
+    let e=slider(0,3,1,s.particles,v=>{ s.particles=v; saveSettings(); applyGfx(); },v=>['OFF','LOW','MED','HIGH'][v]);
+    body.appendChild(row('DUST / PARTICLES',e.el,e.out));
+    body.appendChild(row('BLOB SHADOWS',toggleRow('BLOB SHADOWS','blob',applyGfx)));
+    const note=document.createElement('div'); note.className='note';
+    note.textContent='Low presets are for weak GPUs (GT 210 class). Render scale is the biggest speed lever.';
+    body.appendChild(note);
+  } else if(tab==='aud'){
+    let a=slider(0,100,1,s.volume,v=>{ s.volume=v; store.set('volume',v); saveSettings(); applyAudioSettings(); },v=>v+'%');
+    body.appendChild(row('MASTER',a.el,a.out));
+    let b=slider(0,100,1,s.sfxVol,v=>{ s.sfxVol=v; saveSettings(); applyAudioSettings(); },v=>v+'%');
+    body.appendChild(row('EFFECTS',b.el,b.out));
+    let c=slider(0,100,1,s.monVol,v=>{ s.monVol=v; saveSettings(); applyAudioSettings(); },v=>v+'%');
+    body.appendChild(row('MONSTER',c.el,c.out));
+    const test=document.createElement('div'); test.className='tog'; test.textContent='TEST';
+    test.onclick=()=>{ AudioSys.init(); AudioSys.resume(); AudioSys.growl(0.5); setTimeout(()=>AudioSys.doorCreak(),400); };
+    body.appendChild(row('PLAY A TEST SOUND',test));
+  } else if(tab==='ctl'){
+    body.appendChild(buildKeyTable());
+    let a=slider(20,200,5,s.sens,v=>{ s.sens=v; store.set('sens',v); saveSettings(); },v=>v+'%');
+    body.appendChild(row('MOUSE SENSITIVITY',a.el,a.out));
+    body.appendChild(row('INVERT LOOK Y',toggleRow('INVERT','invertY')));
+  } else {
+    body.appendChild(row('HEAD BOB',toggleRow('HEAD BOB','bob')));
+    body.appendChild(row('CROSSHAIR',toggleRow('CROSSHAIR','crosshair',()=>{ const c=screenEl('crosshair'); if(c) c.style.display=G.settings.crosshair?'':'none'; })));
+    body.appendChild(row('SHOW FPS',toggleRow('SHOW FPS','showFps')));
+    const note=document.createElement('div'); note.className='note';
+    note.textContent='Difficulty changes puzzles, closets, batteries, monster speed, sight and breath time.';
+    body.appendChild(note);
+  }
+}
+function buildKeyTable(){
+  const wrap=document.createElement('div');
+  const s=G.settings;
+  KEY_ACTIONS.forEach(([key,label])=>{
+    const cell=document.createElement('div'); cell.className='keyCell'; cell.textContent=keyLabel(s.keys[key]);
+    cell.onclick=()=>{
+      cell.classList.add('listen'); cell.textContent='PRESS…';
+      const grab=(ev)=>{
+        ev.preventDefault(); ev.stopPropagation();
+        if(ev.code==='Escape'){ cell.classList.remove('listen'); cell.textContent=keyLabel(s.keys[key]); removeEventListener('keydown',grab,true); return; }
+        for(const k in s.keys){ if(s.keys[k]===ev.code && k!==key) s.keys[k]=s.keys[key]; }
+        s.keys[key]=ev.code; saveSettings();
+        cell.classList.remove('listen'); cell.textContent=keyLabel(ev.code);
+        removeEventListener('keydown',grab,true);
+        if(G.player) G.player.applyBindings();
+        AudioSys.click();
+      };
+      addEventListener('keydown',grab,true);
+    };
+    wrap.appendChild(row(label,cell));
+  });
+  return wrap;
+}
+function buildControls(){
+  const body=screenEl('controlsBody'); if(!body) return;
+  body.innerHTML='';
+  body.appendChild(buildKeyTable());
+  const note=document.createElement('div'); note.className='note';
+  note.textContent='Click a key to rebind it. Peek with the peek keys to lean around corners and through the closet door.';
+  body.appendChild(note);
+}
 /* ================= GAME / MENUS / LOOP ================= */
 function initRenderer(){
   const canvas=$('game');
@@ -2444,23 +3189,27 @@ function startGame(diffKey){
   G.monster=new Monster();
   G.state='playing';
   G.startTime=performance.now();
-  hide('menu'); hide('gameOverScreen'); hide('victoryScreen'); hide('pauseMenu');
+  HANDS.rig=null; initHands();
+  applyGfx();
+  hide('menu'); hide('diffScreen'); hide('gameOverScreen'); hide('victoryScreen'); hide('pauseMenu');
   show('hud');
   updatePiecesHud();
   updateKeysHud();
   $('fader').style.opacity=0;
   if(!G.debug) lockPointer();
   AudioSys.init(); AudioSys.resume(); AudioSys.startDrone();
+  if(typeof TOUCH!=='undefined' && TOUCH.active) setTimeout(()=>toast('DRAG TO LOOK &middot; TAP LAMP FOR LIGHT',3400),1000);
 }
 
 function endToMenu(){
   G.state='menu';
   unlockPointer();
   AudioSys.stopHeartbeat(); AudioSys.monsterBreath(false);
-  hide('hud'); hide('pauseMenu'); hide('gameOverScreen'); hide('victoryScreen');
+  hide('hud'); hide('pauseMenu'); hide('gameOverScreen'); hide('victoryScreen'); hide('diffScreen');
   hide('puzzleOverlay'); hide('noteOverlay'); hide('breathOverlay');
   G.puzzleOpen=null; G.noteOpen=null; G.encounter=null;
-  show('menu');
+  if(typeof PuzzleHand!=='undefined') PuzzleHand.hide();
+  UIgo('menu');
   $('fader').style.opacity=0;
   refreshBest();
 }
@@ -2515,13 +3264,23 @@ function refreshBest(){
 }
 
 function updateKeysHud(){
-  $('keysHud').textContent='KEYS '+G.keys+'/'+G.keysNeeded;
+  const slots=$('keySlots');
+  if(slots){
+    if(slots.children.length!==G.keysNeeded){ slots.innerHTML=''; for(let i=0;i<G.keysNeeded;i++){ const d=document.createElement('div'); d.className='keySlot'; slots.appendChild(d); } }
+    for(let i=0;i<slots.children.length;i++) slots.children[i].classList.toggle('got', i<G.keys);
+  }
+  const kc=$('keysCount'); if(kc) kc.textContent=G.keys+' / '+G.keysNeeded;
   const o=$('objective');
   if(o){
     o.innerHTML = G.keys>=G.keysNeeded
-      ? 'All keys found.<br>Reach the exit door.'
-      : 'Keys: '+G.keys+'/'+G.keysNeeded+'<br>Solve puzzles to find the rest.<br>Then reach the exit. It hears you.';
+      ? '<b>All keys found.</b><br>Reach the exit door.'
+      : 'Find the keys: <b>'+G.keys+'/'+G.keysNeeded+'</b><br>Solve the puzzle machines.<br>Then reach the exit.';
   }
+}
+function updateNoiseHud(){
+  const bars=$('noiseBars'); if(!bars||!G.player) return;
+  const lvl=G.player.running?6:(G.player.crouching?1:(G.player.moving?3:0));
+  for(let i=0;i<bars.children.length;i++) bars.children[i].classList.toggle('on', i<lvl);
 }
 function updateBatteryHud(){
   const b=Math.round(G.player?G.player.battery:50);
@@ -2545,6 +3304,7 @@ function loop(t){
       G.player && G.player.update(dt);
     } else {
       G.player && G.player.updateFlashlight(dt);
+      G.player && G.player.updatePeek && G.player.updatePeek(dt);
       updateCamera(dt);
     }
     if(G.state==='playing'){
@@ -2561,50 +3321,48 @@ function loop(t){
       G.ambientTimer-=dt;
       if(G.ambientTimer<=0){ G.ambientTimer=rand(9,22); AudioSys.randomEvent(); }
     }
+    if(G.state==='playing'||G.puzzleOpen) updateHands(dt);
+    if(G.puzzleOpen) PuzzleHand.update(dt);
     updateWorld(dt);
     updatePrompt();
-    updateBatteryHud();
+    updateBatteryHud(); updateNoiseHud();
     if(G.camera&&G.scene) G.renderer.render(G.scene,G.camera);
   }
 }
 
 /* ---------- menu wiring ---------- */
+let settingsReturn='menu';
 function wireMenus(){
-  document.querySelectorAll('.diffBtn').forEach(b=>b.onclick=()=>{
-    document.querySelectorAll('.diffBtn').forEach(x=>x.classList.remove('sel'));
-    b.classList.add('sel');
-    G.diffKey=b.dataset.diff;
-    AudioSys.init(); AudioSys.click();
-  });
-  $('btnPlay').onclick=()=>{ AudioSys.init(); AudioSys.click(); startGame(G.diffKey); };
-  $('btnSettings').onclick=()=>{ hide('menu'); show('settingsMenu'); settingsReturn='menu'; AudioSys.init(); AudioSys.click(); };
-  $('btnControls').onclick=()=>{ hide('menu'); show('controlsMenu'); AudioSys.init(); AudioSys.click(); };
-  $('btnControlsBack').onclick=()=>{ hide('controlsMenu'); if(G.state==='paused')show('pauseMenu'); else show('menu'); AudioSys.click(); };
+  $('btnPlay').onclick=()=>{ AudioSys.init(); UItoDiff(); };
+  $('diffPrev').onclick=()=>setDiff(UI.diffIdx-1,-1);
+  $('diffNext').onclick=()=>setDiff(UI.diffIdx+1,1);
+  $('diffBack').onclick=()=>UItoMenu();
+  $('diffStart').onclick=()=>{ AudioSys.init(); AudioSys.click(); startGame(UI.order[UI.diffIdx]); };
+  $('btnSettings').onclick=()=>{ hide('menu'); show('settingsMenu'); settingsReturn='menu'; buildSettings('gfx'); AudioSys.init(); AudioSys.click(); };
+  $('btnControls').onclick=()=>{ hide('menu'); show('controlsMenu'); buildControls(); AudioSys.init(); AudioSys.click(); };
+  $('btnControlsBack').onclick=()=>{ hide('controlsMenu'); if(G.state==='paused') show('pauseMenu'); else show('menu'); AudioSys.click(); };
   $('btnQuit').onclick=()=>{
     AudioSys.click();
-    $('menuBest').innerHTML='Thanks for playing. You can close this tab now.';
+    $('menuBest').innerHTML='<b>Thanks for playing.</b><br>You can close this tab now.';
     try{ window.close(); }catch(e){}
     if(!document.hidden) toast('You can close this tab now.',4);
   };
-  let settingsReturn='menu';
+  document.querySelectorAll('#setTabs .tab').forEach(t=>{
+    t.onclick=()=>{ document.querySelectorAll('#setTabs .tab').forEach(x=>x.classList.remove('on')); t.classList.add('on'); buildSettings(t.dataset.tab); AudioSys.click(); };
+  });
   $('btnSettingsBack').onclick=()=>{
     hide('settingsMenu');
-    if(settingsReturn==='pause') show('pauseMenu'); else show('menu');
+    if(settingsReturn==='pause') show('pauseMenu'); else UIgo('menu');
     AudioSys.click();
   };
-  $('setVolume').value=G.settings.volume;
-  $('setVolume').oninput=e=>{ G.settings.volume=+e.target.value; store.set('volume',G.settings.volume); AudioSys.setVolume(G.settings.volume); };
-  $('setSens').value=G.settings.sens;
-  $('setSens').oninput=e=>{ G.settings.sens=+e.target.value; store.set('sens',G.settings.sens); };
-  const bobT=$('setBob');
-  bobT.classList.toggle('on',G.settings.bob); bobT.textContent=G.settings.bob?'ON':'OFF';
-  bobT.onclick=()=>{ G.settings.bob=!G.settings.bob; store.set('bob',G.settings.bob); bobT.classList.toggle('on',G.settings.bob); bobT.textContent=G.settings.bob?'ON':'OFF'; AudioSys.click(); };
-  const qT=$('setQuality');
-  qT.classList.toggle('on',G.settings.quality); qT.textContent=G.settings.quality?'HIGH':'LOW';
-  qT.onclick=()=>{ G.settings.quality=!G.settings.quality; store.set('quality',G.settings.quality); qT.classList.toggle('on',G.settings.quality); qT.textContent=G.settings.quality?'HIGH':'LOW'; applyQuality(); AudioSys.click(); };
-
+  $('setReset').onclick=()=>{
+    G.settings=JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+    saveSettings(); applyGfx(); buildSettings('gfx');
+    document.querySelectorAll('#setTabs .tab').forEach(x=>x.classList.toggle('on',x.dataset.tab==='gfx'));
+    AudioSys.click();
+  };
   $('btnResume').onclick=resumeGame;
-  $('btnPauseSettings').onclick=()=>{ hide('pauseMenu'); show('settingsMenu'); settingsReturn='pause'; AudioSys.click(); };
+  $('btnPauseSettings').onclick=()=>{ hide('pauseMenu'); show('settingsMenu'); settingsReturn='pause'; buildSettings('gfx'); AudioSys.click(); };
   $('btnRestart').onclick=()=>{ AudioSys.click(); startGame(G.diffKey); };
   $('btnMainMenu').onclick=()=>{ AudioSys.click(); endToMenu(); };
   $('btnRetry').onclick=()=>{ AudioSys.click(); startGame(G.diffKey); };
@@ -2613,20 +3371,34 @@ function wireMenus(){
   $('btnWinMenu').onclick=()=>{ AudioSys.click(); endToMenu(); };
 
   $('puzzleClose').onclick=closePuzzle;
+  const pbox=$('puzzleBox');
+  if(pbox) pbox.addEventListener('click',e=>{
+    if(e.target&&e.target.id==='puzzleClose') return;
+    if(typeof PuzzleHand!=='undefined'){ PuzzleHand.pressAt(e.clientX,e.clientY); AudioSys.switchFlip(); }
+  });
   $('noteOverlay').onclick=()=>{ G.noteOpen=null; hide('noteOverlay'); if(G.state==='playing'&&!G.debug)lockPointer(); };
   addEventListener('keydown',e=>{
-    if(e.code==='KeyE'&&G.noteOpen){ G.noteOpen=null; hide('noteOverlay'); if(G.state==='playing'&&!G.debug)lockPointer(); }
-    if(e.code==='Escape'&&G.puzzleOpen){ closePuzzle(); }
+    if(G.noteOpen && (keyIs(e,'interact')||keyIs(e,'jump'))){ G.noteOpen=null; hide('noteOverlay'); if(G.state==='playing'&&!G.debug)lockPointer(); }
+    if(e.code==='Escape'&&G.puzzleOpen){ closePuzzle(); return; }
+    if(UI.current==='diffScreen'&&!G.puzzleOpen){
+      if(e.code==='ArrowLeft'){ setDiff(UI.diffIdx-1,-1); }
+      if(e.code==='ArrowRight'){ setDiff(UI.diffIdx+1,1); }
+      if(e.code==='Enter'){ startGame(UI.order[UI.diffIdx]); }
+      if(e.code==='Escape'){ UItoMenu(); }
+    }
   });
-
-  // clicking the canvas re-locks pointer during play
+  addEventListener('resize',()=>{ if(typeof PuzzleHand!=='undefined'&&PuzzleHand.ready) PuzzleHand.resize(); DiffPreview.resize(); });
   $('game').addEventListener('click',()=>{
     if(G.state==='playing'&&!G.puzzleOpen&&!G.noteOpen&&!pointerLocked&&!G.debug) lockPointer();
   });
+  if(typeof PuzzleHand!=='undefined') PuzzleHand.init();
+  setDiff(UI.diffIdx,1);
+  const c=$('crosshair'); if(c) c.style.display=G.settings.crosshair?'':'none';
 }
 
 /* ---------- boot ---------- */
 function boot(){
+  loadSettings();
   let glOk=true;
   try{ initRenderer(); }catch(e){ glOk=false; console.warn('WebGL unavailable',e); }
   wireMenus();
@@ -2638,6 +3410,7 @@ function boot(){
     return;
   }
   refreshBest();
+  setDiff(UI.diffIdx,1);
   $('fader').style.opacity=0;
   requestAnimationFrame(loop);
 }
@@ -2679,4 +3452,121 @@ function countFloor(m){ let n=0; for(let z=0;z<m.H;z++)for(let x=0;x<m.W;x++) if
 function countReachable(m){ const d=bfsDist(m.grid,m.W,m.H,m.spawn[0],m.spawn[1]); let n=0; for(let z=0;z<m.H;z++)for(let x=0;x<m.W;x++) if(m.grid[z][x]===0&&d[z][x]>=0)n++; return n; }
 
 boot();
+/* ================= MOBILE: fullscreen, rotation lock, touch controls ================= */
+const TOUCH={ ax:0, ay:0, jump:false, peekL:false, peekR:false, active:false, lookId:null, lookX:0, lookY:0 };
+function isTouchDevice(){
+  return ('ontouchstart' in window) || (navigator.maxTouchPoints>0) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+}
+function isPortrait(){ return innerHeight>innerWidth; }
+function showRotate(showIt){
+  const el=document.getElementById('rotateOverlay'); if(!el) return;
+  el.classList.toggle('hidden',!showIt);
+}
+function requestFullAndLock(){
+  const el=document.documentElement;
+  const fs = el.requestFullscreen || el.webkitRequestFullscreen || el.msRequestFullscreen;
+  if(fs && !document.fullscreenElement){ try{ fs.call(el).catch(()=>{}); }catch(e){} }
+  const so = screen.orientation;
+  if(so && so.lock){ try{ so.lock('landscape').catch(()=>{}); }catch(e){} }
+}
+function initMobile(){
+  if(!isTouchDevice()) return;
+  TOUCH.active=true;
+  document.body.classList.add('touch');
+  show('mobileUI');
+  HANDS.mob={dx:-0.13,dy:0.02};   // keep the viewmodel clear of the thumb buttons
+  // phones get low defaults the first time only
+  if(!store.get('mobileTuned',false)){
+    const s=G.settings;
+    s.gfxPreset='low'; s.scale=0.62; s.fov=76; s.fogFar=30; s.particles=0; s.detail=0; s.brightness=1.25;
+    saveSettings(); applyGfx();
+    store.set('mobileTuned',true);
+  }
+  // fullscreen + rotation on the first real tap
+  const kick=()=>{ requestFullAndLock(); };
+  ['btnPlay','diffStart','btnResume','btnRetry','btnWinRetry'].forEach(id=>{
+    const el=document.getElementById(id); if(el) el.addEventListener('touchstart',kick,{passive:true});
+  });
+  document.getElementById('mFull').addEventListener('click',()=>{ requestFullAndLock(); AudioSys.init(); AudioSys.click(); });
+
+  // ---- movement stick ----
+  const base=document.getElementById('stickBase'), knob=document.getElementById('stickKnob');
+  let stickId=null, cx=0, cy=0;
+  const setKnob=(dx,dy)=>{ knob.style.transform='translate('+dx+'px,'+dy+'px)'; };
+  const startStick=e=>{ const t=e.changedTouches[0]; stickId=t.identifier;
+    const r=base.getBoundingClientRect(); cx=r.left+r.width/2; cy=r.top+r.height/2;
+    moveStick(e); e.preventDefault(); };
+  const moveStick=e=>{
+    if(stickId===null) return;
+    for(const t of e.touches){ if(t.identifier!==stickId) continue;
+      let dx=t.clientX-cx, dy=t.clientY-cy; const max=44, d=Math.hypot(dx,dy);
+      if(d>max){ dx=dx/d*max; dy=dy/d*max; }
+      setKnob(dx,dy);
+      TOUCH.ax=dx/max; TOUCH.ay=-dy/max;
+    }
+    e.preventDefault();
+  };
+  const endStick=e=>{ stickId=null; TOUCH.ax=0; TOUCH.ay=0; setKnob(0,0); };
+  base.addEventListener('touchstart',startStick,{passive:false});
+  base.addEventListener('touchmove',moveStick,{passive:false});
+  base.addEventListener('touchend',endStick);
+  base.addEventListener('touchcancel',endStick);
+
+  // ---- look: drag anywhere on the game view ----
+  const cv=document.getElementById('game');
+  let lookId=null, lx=0, ly=0;
+  cv.addEventListener('touchstart',e=>{
+    if(lookId!==null) return;
+    const t=e.changedTouches[0]; lookId=t.identifier; lx=t.clientX; ly=t.clientY;
+    if(G.state==='playing'&&!G.puzzleOpen&&!G.noteOpen) e.preventDefault();
+  },{passive:false});
+  cv.addEventListener('touchmove',e=>{
+    if(lookId===null) return;
+    for(const t of e.touches){ if(t.identifier!==lookId) continue;
+      const dx=t.clientX-lx, dy=t.clientY-ly; lx=t.clientX; ly=t.clientY;
+      if(G.player&&G.state==='playing'&&!G.puzzleOpen&&!G.noteOpen){
+        const s=(G.settings.sens/100)*0.0045;
+        G.player.yaw-=dx*s;
+        G.player.pitch=clamp(G.player.pitch - dy*s, -1.45, 1.45);
+      }
+    }
+    e.preventDefault();
+  },{passive:false});
+  const endLook=()=>{ lookId=null; };
+  cv.addEventListener('touchend',endLook);
+  cv.addEventListener('touchcancel',endLook);
+
+  // ---- buttons ----
+  const hold=(id,on,off)=>{
+    const el=document.getElementById(id); if(!el) return;
+    el.addEventListener('touchstart',e=>{ e.preventDefault(); on(); el.classList.add('on'); },{passive:false});
+    const up=e=>{ el.classList.remove('on'); if(off) off(); };
+    el.addEventListener('touchend',up); el.addEventListener('touchcancel',up);
+  };
+  hold('mInteract',()=>{ if(G.state==='playing') tryInteract(); });
+  hold('mFlash',()=>{ if(G.player) G.player.toggleFlash(); });
+  hold('mJump',()=>{ TOUCH.jump=true; if(G.encounter) G.encounter.holding=true; },()=>{ TOUCH.jump=false; if(G.encounter) G.encounter.holding=false; });
+  hold('mPeekL',()=>{ TOUCH.peekL=true; },()=>{ TOUCH.peekL=false; });
+  hold('mPeekR',()=>{ TOUCH.peekR=true; },()=>{ TOUCH.peekR=false; });
+
+  // ---- orientation fallback ----
+  const checkOrient=()=>{ showRotate(isPortrait()); };
+  addEventListener('resize',checkOrient);
+  addEventListener('orientationchange',()=>setTimeout(checkOrient,150));
+  checkOrient();
+  // a portrait tap on the overlay retries the lock (some browsers only allow it after a gesture)
+  document.getElementById('rotateOverlay').addEventListener('touchstart',e=>{ e.preventDefault(); requestFullAndLock(); },{passive:false});
+}
+/* keep the mobile layer in sync with the game state */
+function updateMobileHud(){
+  if(!TOUCH.active) return;
+  const ui=document.getElementById('mobileUI'); if(!ui) return;
+  ui.classList.toggle('hidden', G.state!=='playing');
+}
+const _startGameBase=startGame;
+startGame=function(d){ _startGameBase(d); updateMobileHud(); };
+const _pauseBase=pauseGame;
+pauseGame=function(){ _pauseBase(); updateMobileHud(); };
+initMobile();
+setInterval(updateMobileHud,400);
 </script></body></html>
