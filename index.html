@@ -494,12 +494,31 @@ function playSample(name,opt){
   if(opt.loop) src.loop=true;
   src.playbackRate.value=opt.rate||1;
   const g=A.ctx.createGain();
-  g.gain.value=opt.vol===undefined?0.5:opt.vol;
-  src.connect(g); g.connect(opt.monster?A.monBus:(A.bus||A.master));
+  const vol=opt.vol===undefined?0.5:opt.vol;
+  g.gain.value=vol;
+  src.connect(g);
+  let node=g;
+  if(opt.cutoff&&A.ctx.createBiquadFilter){          // distance muffle
+    const f=A.ctx.createBiquadFilter();
+    f.type='lowpass'; f.frequency.value=Math.max(120,opt.cutoff); f.Q.value=0.6;
+    g.connect(f); node=f;
+  }
+  const bus=opt.monster?A.monBus:(A.bus||A.master);
+  if(opt.pan!==undefined&&A.ctx.createStereoPanner){
+    const pn=A.ctx.createStereoPanner();
+    pn.pan.value=Math.max(-1,Math.min(1,opt.pan));
+    node.connect(pn); pn.connect(bus);
+  } else node.connect(bus);
+  if(opt.reverb&&A.rev){                              // room tail
+    const send=A.ctx.createGain();
+    send.gain.value=opt.reverb*vol;
+    node.connect(send); send.connect(A.rev);
+  }
   src.start(0);
   if(opt.hold) return src;
   return true;
 }
+
 </script><script>
 /* ================= UTIL / CONFIG ================= */
 'use strict';
@@ -560,6 +579,23 @@ function toast(msg, dur){
   if(toastTimer) clearTimeout(toastTimer);
   toastTimer=setTimeout(()=>hide(t), (dur||2.6)*1000);
 }
+
+/* the key currently bound to an action, for prompt text */
+function keyTag(action, fallback){
+  try{
+    const s=G.settings&&G.settings.keys;
+    if(s&&s[action]&&typeof keyLabel==='function') return keyLabel(s[action]);
+    if(s&&s[action]) return s[action].replace('Key','').replace('Left','').replace('Right','');
+  }catch(e){}
+  return fallback||'E';
+}
+/* stereo position of a world point relative to where the player is looking: -1 left, +1 right */
+function panFor(x,z){
+  const p=G.player; if(!p) return 0;
+  const dx=x-p.x, dz=z-p.z, d=Math.hypot(dx,dz)||1;
+  const rx=Math.cos(p.yaw), rz=-Math.sin(p.yaw);   // camera right
+  return clamp((dx*rx+dz*rz)/d,-1,1);
+}
 /* ================= AUDIO (all procedural, WebAudio) ================= */
 const AudioSys = {
   ctx:null, master:null, started:false,
@@ -577,6 +613,11 @@ const AudioSys = {
       this.master.connect(this.ctx.destination);
       this.sfxBus = this.ctx.createGain(); this.sfxBus.gain.value=(G.settings&&G.settings.sfxVol||85)/100; this.sfxBus.connect(this.master);
       this.monBus = this.ctx.createGain(); this.monBus.gain.value=(G.settings&&G.settings.monVol||100)/100; this.monBus.connect(this.master);
+      // one short convolution tail shared by everything, so sounds sit in the corridor instead of on top of it
+      this.rev = this.ctx.createConvolver();
+      this.rev.buffer = this.makeIR(1.0, 3.0);
+      const revOut = this.ctx.createGain(); revOut.gain.value = 0.5;
+      this.rev.connect(revOut); revOut.connect(this.master);
       this.started = true;
       this.startDrone();
     }catch(e){ console.warn('audio unavailable', e); }
@@ -622,19 +663,73 @@ const AudioSys = {
     src.start(t); src.stop(t+dur+0.05);
   },
 
-  footstep(running, dist){
-    if(playSample('step'+randInt(0,3),{vol:running?0.55:0.3,rate:rand(0.88,1.12)})) return;
-    // dist in meters for monster steps; undefined = player
-    let vol = dist===undefined ? (running?0.16:0.09) : clamp(1-dist/22,0,1)*0.4;
-    if(vol<0.01) return;
-    this.noise(0.09, vol, running?300:220, 1.2);
+  /* short procedural room impulse */
+  makeIR(dur, decay){
+    const sr=this.ctx.sampleRate, len=Math.max(64,Math.floor(sr*dur));
+    const buf=this.ctx.createBuffer(1,len,sr), d=buf.getChannelData(0);
+    for(let i=0;i<len;i++){ const t=i/len; d[i]=(Math.random()*2-1)*Math.pow(1-t,decay); }
+    [0.009,0.017,0.029,0.043,0.061].forEach(function(tt,k){
+      const idx=Math.floor(tt*sr);
+      if(idx<len) d[idx]+=(0.45-k*0.07)*(k%2?-1:1);
+    });
+    return buf;
+  },
+  panner(pan){
+    if(pan===undefined||!this.ctx||!this.ctx.createStereoPanner) return null;
+    const p=this.ctx.createStereoPanner(); p.pan.value=clamp(pan,-1,1); return p;
+  },
+  /* low weight under a step */
+  thump(vol, pan, monster){
+    if(!this.started||vol<0.008) return;
+    const t=this.now();
+    const o=this.ctx.createOscillator(), g=this.ctx.createGain();
+    o.type='sine'; o.frequency.setValueAtTime(rand(56,78),t);
+    o.frequency.exponentialRampToValueAtTime(36,t+0.17);
+    g.gain.setValueAtTime(0.0001,t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.002,vol),t+0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+0.24);
+    const pn=this.panner(pan), dest=monster?this.monBus:this.out();
+    o.connect(g);
+    if(pn){ g.connect(pn); pn.connect(dest); } else g.connect(dest);
+    o.start(t); o.stop(t+0.26);
+  },
+  /* grit under a boot: dry noise so steps are not just a sample */
+  grit(vol, pan){
+    if(!this.started||vol<0.01) return;
+    const t=this.now();
+    const src=this.ctx.createBufferSource(); src.buffer=this.noiseBuffer(0.07);
+    const f=this.ctx.createBiquadFilter(); f.type='bandpass'; f.frequency.value=rand(1600,3200); f.Q.value=0.9;
+    const g=this.ctx.createGain();
+    g.gain.setValueAtTime(vol,t); g.gain.exponentialRampToValueAtTime(0.0001,t+0.07);
+    const pn=this.panner(pan);
+    src.connect(f); f.connect(g);
+    if(pn){ g.connect(pn); pn.connect(this.out()); } else g.connect(this.out());
+    src.start(t); src.stop(t+0.09);
+  },
+  footstep(running, dist, pan){
+    if(!this.started) return;
+    let vol, cut, p, rev;
+    if(dist===undefined){                       // the player's own steps
+      vol=running?0.40:0.24; cut=5200; p=0; rev=0.10;
+    } else {                                    // the monster: only audible close by, panned
+      const near=clamp(1-dist/16,0,1);
+      if(near<=0.03) return;
+      vol=0.72*Math.pow(near,1.7);
+      cut=380+2400*near;
+      p=clamp(pan||0,-1,1)*0.85;
+      rev=0.28+0.34*near;
+    }
+    const played=playSample('step'+randInt(0,3),{vol:vol,rate:rand(0.86,1.14),pan:p,cutoff:cut,monster:dist!==undefined,reverb:rev});
+    if(!played) this.noise(0.09,vol*0.6,260,1.2);
+    this.thump(vol*(dist===undefined?0.45:0.95),p,dist!==undefined);
+    if(dist!==undefined) this.grit(vol*0.35,p);
   },
   jumpSound(){ this.noise(0.12,0.1,400,1); },
   landSound(){ this.noise(0.18,0.22,180,1); },
   pickup(){ this.tone(880,0.09,'square',0.12); setTimeout(()=>this.tone(1320,0.12,'square',0.12),80); },
   keyJingle(){ [0,90,180].forEach((d,i)=>setTimeout(()=>this.tone(1200+i*250,0.1,'triangle',0.14),d)); },
   click(){ this.tone(700,0.05,'square',0.08); },
-  doorCreak(){ this.noise(0.7,0.14,600,3,180); this.tone(120,0.6,'sawtooth',0.05,70); },
+  doorCreak(){ this.noise(0.7,0.14,600,3,180); this.tone(120,0.6,'sawtooth',0.05,70); this.thump(0.05,undefined,false); },
   doorUnlock(){ this.tone(180,0.2,'square',0.15); setTimeout(()=>this.tone(140,0.3,'square',0.15),220); setTimeout(()=>this.tone(90,0.5,'sine',0.2),420); },
   denied(){ this.tone(140,0.25,'sawtooth',0.12,90); },
   puzzleGood(){
@@ -643,8 +738,8 @@ const AudioSys = {
   switchFlip(){ this.tone(500,0.06,'square',0.12); this.noise(0.05,0.08,1200,2); },
   clockTick(){ this.tone(900,0.03,'square',0.06); },
 
-  growl(vol){
-    if(playSample('growl',{vol:(vol||0.5)*1.4,rate:rand(0.82,1.06),monster:true})) return;
+  growl(vol,pan){
+    if(playSample('growl',{vol:(vol||0.5)*1.4,rate:rand(0.82,1.06),monster:true,pan:pan,reverb:0.55})) return;
     if(!this.started) return;
     const t=this.now();
     const o=this.ctx.createOscillator(), g=this.ctx.createGain(), f=this.ctx.createBiquadFilter();
@@ -1136,7 +1231,7 @@ function buildWorld(){
 
   G.ambient=new THREE.AmbientLight(0x191b26, 1.05); scene.add(G.ambient);
   if(!G.dust){ const dg=new THREE.BufferGeometry(); const dp=new Float32Array(160*3);
-    for(let i=0;i<160;i++){ dp[i*3]=rand(-30,30); dp[i*3+1]=rand(0.2,3.2); dp[i*3+2]=rand(-30,30); }
+    for(let i=0;i<160;i++){ dp[i*3]=rand(0,m.W*CELL); dp[i*3+1]=rand(0.2,3.2); dp[i*3+2]=rand(0,m.H*CELL); }
     dg.setAttribute('position',new THREE.BufferAttribute(dp,3));
     G.dust=new THREE.Points(dg,new THREE.PointsMaterial({color:0x9aa0b0,size:0.035,transparent:true,opacity:0.35,depthWrite:false}));
     scene.add(G.dust); }
@@ -1144,9 +1239,9 @@ function buildWorld(){
   // --- floor & ceiling ---
   const ftex=floorTexture(m.W,m.H);
   const floor=new THREE.Mesh(new THREE.PlaneGeometry(m.W*CELL,m.H*CELL), new THREE.MeshLambertMaterial({map:ftex}));
-  floor.rotation.x=-PI/2; floor.position.set(0,0,0); scene.add(floor);
+  floor.rotation.x=-PI/2; floor.position.set(m.W*CELL/2,0,m.H*CELL/2); scene.add(floor);
   const ceil=new THREE.Mesh(new THREE.PlaneGeometry(m.W*CELL,m.H*CELL), new THREE.MeshLambertMaterial({color:0x141414}));
-  ceil.rotation.x=PI/2; ceil.position.set(0,WALL_H,0); scene.add(ceil);
+  ceil.rotation.x=PI/2; ceil.position.set(m.W*CELL/2,WALL_H,m.H*CELL/2); scene.add(ceil);
 
   // --- walls: one instanced mesh ---
   const wtex=wallTexture(1,1);
@@ -1233,7 +1328,7 @@ function buildWorld(){
     G.closets.push(closet);
     G.solids.push(closet.solid);
     addInteractable({ kind:'closet', x:wx, z:wz, radius:2.1, data:closet,
-      prompt:()=>G.inCloset===closet ? (G.encounter?'':('[E] Get out')) : '[E] Hide in closet',
+      prompt:()=>G.inCloset===closet ? (G.encounter?'':('['+keyTag('interact','F')+'] Get out')) : '['+keyTag('interact','F')+'] Hide in closet',
       onInteract:()=>toggleCloset(closet) });
   });
 
@@ -1248,7 +1343,7 @@ function buildWorld(){
     const bat={mesh:grp, x:grp.position.x, z:grp.position.z, taken:false};
     G.batteries.push(bat);
     addInteractable({ kind:'battery', x:grp.position.x, z:grp.position.z, radius:1.6, data:bat,
-      prompt:()=>'[E] Take battery',
+      prompt:()=>'['+keyTag('interact','F')+'] Take battery',
       enabled:()=>!bat.taken,
       onInteract:()=>{ bat.taken=true; grp.visible=false; AudioSys.pickup(); G.player.addBattery(40); toast('Battery +40%'); } });
   });
@@ -1332,7 +1427,7 @@ function buildExit(m){
 
   G.exitDoor={group:grp, pivL:pivL, pivR:pivR, x:wx, z:wz, opening:false, opened:0, lamp:lamp};
   addInteractable({ kind:'exit', x:wx, z:wz, radius:2.6,
-    prompt:()=> G.keys>=G.keysNeeded ? '[E] Unlock the exit' : '[E] Exit door (locked)',
+    prompt:()=> G.keys>=G.keysNeeded ? ('['+keyTag('interact','F')+'] Unlock the exit') : ('['+keyTag('interact','F')+'] Exit door (locked)'),
     onInteract:()=>tryExit() });
 }
 
@@ -1811,7 +1906,7 @@ function updatePrompt(){
   if(G.state!=='playing'||G.puzzleOpen||G.noteOpen){ hide(el); return; }
   if(G.inCloset){
     if(G.encounter){ hide(el); return; }
-    el.textContent='[E] Get out'; show(el); return;
+    el.textContent='['+keyTag('interact','F')+'] Get out'; show(el); return;
   }
   const it=currentInteractable();
   if(it){ const t=typeof it.prompt==='function'?it.prompt():it.prompt; if(t){ el.textContent=t; show(el); return; } }
@@ -2087,14 +2182,14 @@ class Monster {
       this.stepT+=dt*(this.state==='chase'?2.6:1.5);
       if(this.stepT>=1){
         this.stepT=0;
-        AudioSys.footstep(true, dist2(this.x,this.z,p.x,p.z));
+        AudioSys.footstep(true, dist2(this.x,this.z,p.x,p.z), panFor(this.x,this.z));
       }
     }
     this.vocalT-=dt;
     if(this.vocalT<=0){
       this.vocalT=rand(7,16);
       const d=dist2(this.x,this.z,p.x,p.z);
-      if(d<26) AudioSys.growl(clamp(1-d/26,0.05,0.5)*0.5);
+      if(d<18) AudioSys.growl(clamp(1-d/18,0.05,0.5)*0.5, panFor(this.x,this.z));
     }
 
     // --- mesh ---
@@ -2373,8 +2468,6 @@ function buildHandModel(withFlash,armLen){
   const forearm=cyl(0.042,0.058,L,sleeve,20);
   forearm.rotation.x=Math.PI/2; forearm.position.set(0,0,L/2-0.07); g.add(forearm);
   const elbow=ball(0.058,sleeve,1,1,0.6); elbow.position.set(0,0,L-0.07); g.add(elbow);
-  const cuffRoll=new THREE.Mesh(new THREE.TorusGeometry(0.050,0.013,10,20),sleeve);
-  cuffRoll.position.set(0,0,-0.045); g.add(cuffRoll);
   const cuff=cyl(0.054,0.048,0.050,skinDark,20);
   cuff.rotation.x=Math.PI/2; cuff.position.set(0,0,-0.078); g.add(cuff);
   /* --- wrist: rounded, slightly oval, blending into the palm --- */
@@ -2396,7 +2489,7 @@ function buildHandModel(withFlash,armLen){
     const rad=0.0430+(i===0?0.002:0)-(i===3?0.003:0);
     const prox=new THREE.Mesh(new THREE.TorusGeometry(rad,0.0180,10,22,2.05),skin);
     prox.position.set(-0.008+i*0.007,0.050,fz[i]);
-    prox.rotation.z=-2.35;
+    prox.rotation.z=-2.35; prox.userData.restZ=-2.35;
     g.add(prox); fingers.push(prox);
     const dist=new THREE.Mesh(new THREE.TorusGeometry(rad*0.92,0.0158,10,18,1.30),skin);
     dist.position.set(-0.007+i*0.007,0.050,fz[i]-0.004);
@@ -2441,7 +2534,8 @@ function initHands(){
   HANDS.rig.scale.setScalar(0.78);
   HANDS.rig.position.set(0.36,-0.40,-0.46);
   HANDS.rig.rotation.set(0.18,0.16,-0.08);
-  HANDS.rig.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; o.renderOrder=999; } });
+  HANDS.rig.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; o.renderOrder=999;
+    if(o.material){ o.material.depthTest=false; o.material.depthWrite=false; } } });
   G.camera.add(HANDS.rig);
   if(G.scene && G.scene.children.indexOf(G.camera)<0) G.scene.add(G.camera);
 }
@@ -2450,8 +2544,8 @@ function handTargets(){
   const lean=HANDS.peek*0.09;
   const crouch=(p&&p.puzzleCrouchT>0)?1:0;
   const m=HANDS.mob||{dx:0,dy:0};
-  if(up) return {pos:[0.315+lean+m.dx,-0.275-0.05*crouch+m.dy,-0.47], rot:[0.14,0.13,-0.06]};
-  return {pos:[0.38+lean+m.dx,-0.74+m.dy,-0.45], rot:[0.85,0.2,0.06]};
+  if(up) return {pos:[0.300+lean+m.dx,-0.295-0.05*crouch+m.dy,-0.47], rot:[0.15,0.26,-0.05]};
+  return {pos:[0.40+lean+m.dx,-0.60+m.dy,-0.45], rot:[0.62,0.20,0.06]};
 }
 function updateHands(dt){
   const p=G.player;
@@ -2470,7 +2564,7 @@ function updateHands(dt){
   const lamp=HANDS.rig.userData.lamp;
   if(lamp) lamp.material.color.setHex(p.flashOn?0xfff0cf:0x1a1a1a);
   const fing=HANDS.rig.userData.fingers;
-  if(fing){ const grip=p.flashOn?0.06:0.55; fing.forEach(f=>{ f.rotation.x=lerp(f.rotation.x,grip,dt*8); }); }
+  if(fing){ const squeeze=p.flashOn?0:0.11; fing.forEach(f=>{ f.rotation.z=lerp(f.rotation.z,(f.userData.restZ||0)-squeeze,dt*8); }); }
 }
 /* ---- puzzle-screen hand: transparent overlay above the panel ---- */
 const PuzzleHand={
@@ -2608,7 +2702,7 @@ function makePanel(p, tint){
   p.screenMesh=screen;
   p.machine=grp;
   addInteractable({ kind:'puzzle', x:wx, z:wz, radius:2.3, data:p,
-    prompt:()=>p.solved?'':('['+(typeof KEYLABEL!=='undefined'?(KEYLABEL.interact||'E'):'E')+'] '+p.name),
+    prompt:()=>p.solved?'':('['+keyTag('interact','F')+'] '+p.name),
     enabled:()=>!p.solved,
     onInteract:()=>openPuzzle(p) });
 }
@@ -2621,8 +2715,8 @@ function makeNote(x,z,text,promptText){
   const note={text:text};
   G.notes.push(note);
   addInteractable({ kind:'note', x:x, z:z, radius:1.9, data:note,
-    prompt:()=>promptText||'[E] Read note',
-    onInteract:()=>{ G.noteOpen=true; unlockPointer(); $('notePaper').innerHTML=text+'<div class="noteHint">[E] or click to put it down</div>'; show('noteOverlay'); AudioSys.click(); } });
+    prompt:()=>promptText||('['+keyTag('interact','F')+'] Read note'),
+    onInteract:()=>{ G.noteOpen=true; G.noteOpenedAt=(typeof performance!=='undefined'?performance.now():Date.now()); unlockPointer(); $('notePaper').innerHTML=text+'<div class="noteHint">'+keyTag('interact','F')+' or click to put it down</div>'; show('noteOverlay'); AudioSys.click(); } });
   return mesh;
 }
 
@@ -2681,7 +2775,7 @@ function puzzle1(p){
       mesh.position.set(x,1.3,z); mesh.rotation.y=rand(0,2*PI);
       G.scene.add(mesh);
       addInteractable({ kind:'tablet', x:x, z:z, radius:1.8,
-        prompt:()=>'[E] Examine tablet',
+        prompt:()=>'['+keyTag('interact','F')+'] Examine tablet',
         onInteract:()=>{ toast('Carved into the tablet: &nbsp; <b style="font-size:20px;color:#e8c860;">'+s+' = '+mapping[s]+'</b>',3.5); AudioSys.click(); } });
     });
     const nc=roomCellSpot(p,true);
@@ -2809,7 +2903,7 @@ function puzzle3(p){
       G.scene.add(mesh);
       p.pieceMeshes.push(mesh);
       addInteractable({ kind:'piece', x:x, z:z, radius:1.7,
-        prompt:()=>'[E] Take '+s[0]+' piece',
+        prompt:()=>'['+keyTag('interact','F')+'] Take '+s[0]+' piece',
         enabled:()=>!G.player.pieces.includes(s[0]),
         onInteract:()=>{
           G.player.pieces.push(s[0]);
@@ -3994,7 +4088,14 @@ function wireMenus(){
       if(e.code==='Escape'){ closePuzzle(); return; }
       if(keyIs(e,'interact')||e.code==='Enter'||e.code==='Space'){ ScreenKit.click(); e.preventDefault(); return; }
     }
-    if(G.noteOpen && (keyIs(e,'interact')||keyIs(e,'jump'))){ G.noteOpen=null; hide('noteOverlay'); if(G.state==='playing'&&!G.debug)lockPointer(); }
+    if(G.noteOpen && (keyIs(e,'interact')||keyIs(e,'jump'))){
+      // the same key press that opened the note must not close it again
+      const nowT=(typeof performance!=='undefined'?performance.now():Date.now());
+      if(nowT-(G.noteOpenedAt||0)>300){
+        G.noteOpen=null; hide('noteOverlay'); if(G.state==='playing'&&!G.debug)lockPointer();
+      }
+      e.preventDefault(); return;
+    }
     if(e.code==='Escape'&&G.puzzleOpen){ closePuzzle(); return; }
     if(UI.current==='diffScreen'&&!G.puzzleOpen){
       if(e.code==='ArrowLeft'){ setDiff(UI.diffIdx-1,-1); }
