@@ -167,6 +167,24 @@
   .pBtn:hover { border-color:#c9a24a; color:#fff; }
   .pBtn:disabled { opacity:.32; cursor:default; }
   #handLayer { position:absolute; top:0; left:0; width:100%; height:100%; z-index:33; pointer-events:none; }
+  #codeHud { position:absolute; top:132px; left:16px; padding:8px 14px 9px; min-width:132px; }
+  #codeHud .lab { font-size:9px; letter-spacing:.28em; color:#8b8178; }
+  #codeVal { font-size:19px; letter-spacing:.28em; color:#7a5a52; font-variant-numeric:tabular-nums; margin-top:4px; }
+  #codeVal.known { color:#e8c860; text-shadow:0 0 10px rgba(232,200,96,.35); }
+  #mapOverlay { position:absolute; top:0; left:0; width:100%; height:100%; z-index:32; background:rgba(0,0,0,.78); display:flex; align-items:center; justify-content:center; }
+  #mapPaper { background:linear-gradient(170deg,#d9d0b6,#bcb29a); padding:18px 22px 14px; border:1px solid #6a6050; box-shadow:0 18px 60px rgba(0,0,0,.7); text-align:center; }
+  #mapPaper .mapTitle { font-size:10.5px; letter-spacing:.34em; color:#3a3226; margin-bottom:10px; }
+  #mapCanvas { display:block; image-rendering:pixelated; max-width:62vw; max-height:60vh; }
+  #mapPaper .noteHint { margin-top:10px; font-size:10.5px; color:#6a6050; letter-spacing:.1em; }
+  #keypadOverlay { position:absolute; top:0; left:0; width:100%; height:100%; z-index:34; background:rgba(0,0,0,.8); display:flex; align-items:center; justify-content:center; }
+  #keypad { background:linear-gradient(180deg,#2a262c,#151317); border:1px solid #4a424a; padding:20px 22px 16px; box-shadow:0 18px 60px rgba(0,0,0,.8); text-align:center; }
+  #keypad .noteHint { margin-top:14px; font-size:10.5px; color:#8b8178; letter-spacing:.1em; }
+  #keypad .kpTitle { font-size:10px; letter-spacing:.34em; color:#8b8178; margin-bottom:10px; }
+  #kpDisplay { font-size:30px; letter-spacing:.34em; color:#d8b46a; background:rgba(0,0,0,.55); border:1px solid #3d353d; padding:8px 10px 6px; margin-bottom:14px; min-height:44px; font-variant-numeric:tabular-nums; }
+  #kpGrid { display:grid; grid-template-columns:repeat(3,58px); gap:8px; justify-content:center; }
+  #kpGrid button { font-family:inherit; font-size:16px; padding:12px 0; background:linear-gradient(180deg,#332e36,#1d1a20); border:1px solid #4a424a; color:#cfc4b8; cursor:pointer; letter-spacing:.1em; }
+  #kpGrid button:active { background:#3d363f; }
+  #kpGrid button.wide { font-size:11px; letter-spacing:.16em; }
   #noteOverlay { position:absolute; top:0; left:0; width:100%; height:100%; z-index:32; background:rgba(0,0,0,.72); display:flex; align-items:center; justify-content:center; }
   #notePaper { background:linear-gradient(170deg,#d9d0b6,#bcb29a); color:#2a2419; padding:32px 38px; max-width:460px; font-size:14px; line-height:1.85;
     box-shadow:0 10px 50px #000; transform:rotate(-.8deg); white-space:pre-line; font-family:'Courier New',monospace; }
@@ -253,6 +271,10 @@
     <div class="lab">KEYS</div>
     <div id="keySlots"></div>
     <div id="keysCount">0 / 4</div>
+  </div>
+  <div id="codeHud" class="hudCard">
+    <div class="lab">EXIT CODE</div>
+    <div id="codeVal">----</div>
   </div>
   <div id="batteryHud" class="hudCard">
     <div class="lab">FLASHLIGHT <span id="battPct">50%</span></div>
@@ -375,6 +397,28 @@
   </div>
 </div>
 <canvas id="handLayer" class="hidden"></canvas>
+
+<div id="mapOverlay" class="hidden">
+  <div id="mapPaper">
+    <div class="mapTitle">MAZE MAP</div>
+    <canvas id="mapCanvas" width="420" height="420"></canvas>
+    <div class="noteHint" id="mapHint">[F] or click to fold it up</div>
+  </div>
+</div>
+
+<div id="keypadOverlay" class="hidden">
+  <div id="keypad">
+    <div class="kpTitle">EXIT DOOR KEYPAD</div>
+    <div id="kpDisplay">&middot; &middot; &middot; &middot;</div>
+    <div id="kpGrid">
+      <button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button>
+      <button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button>
+      <button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button>
+      <button data-k="C" class="wide">CLEAR</button><button data-k="0">0</button><button data-k="E" class="wide">ENTER</button>
+    </div>
+    <div class="noteHint">[F] or click outside to step back</div>
+  </div>
+</div>
 
 <div id="noteOverlay" class="hidden">
   <div id="notePaper"></div>
@@ -1215,7 +1259,7 @@ function mergeGeos(geos, material){
 
 function disposeWorld(){
   G.interactables=[]; G.closets=[]; G.batteries=[]; G.puzzles=[]; G.notes=[]; G.solids=[]; G.flickerLights=[];
-  G.exitDoor=null; G.inCloset=null; G.encounter=null; G.cans=[];
+  G.exitDoor=null; G.inCloset=null; G.encounter=null; G.cans=[]; G.shelves=[];
   if(!G.scene) return;
   G.scene.traverse(o=>{ if(o.geometry) o.geometry.dispose(); if(o.material){ (Array.isArray(o.material)?o.material:[o.material]).forEach(m=>{ if(m.map)m.map.dispose(); m.dispose(); }); } });
   G.scene.clear();
@@ -1380,6 +1424,12 @@ function buildWorld(){
   // --- puzzle rooms content (panels, clues, notes) ---
   buildPuzzles();
 
+  // --- exit code / map state + wall shelves ---
+  G.exitCode = String(1000 + Math.floor(Math.random()*9000));
+  G.knownCode = false; G.codeOk = false; G.hasMap = false;
+  G.keypadOpen = false; G.keypadBuf = '';
+  if (typeof placeShelves === 'function') placeShelves(m);
+
   // camera setup
   G.camera=new THREE.PerspectiveCamera(72, innerWidth/innerHeight, 0.05, 60);
 }
@@ -1427,21 +1477,31 @@ function buildExit(m){
 
   G.exitDoor={group:grp, pivL:pivL, pivR:pivR, x:wx, z:wz, opening:false, opened:0, lamp:lamp};
   addInteractable({ kind:'exit', x:wx, z:wz, radius:2.6,
-    prompt:()=> G.keys>=G.keysNeeded ? ('['+keyTag('interact','F')+'] Unlock the exit') : ('['+keyTag('interact','F')+'] Exit door (locked)'),
-    onInteract:()=>tryExit() });
+    prompt:function(){
+      if(G.keys<G.keysNeeded) return '['+keyTag('interact','F')+'] Exit door (locked, '+G.keys+'/'+G.keysNeeded+' keys)';
+      if(!G.codeOk) return '['+keyTag('interact','F')+'] Enter the exit code';
+      return '['+keyTag('interact','F')+'] Open the exit';
+    },
+    onInteract:function(){ tryExit(); } });
 }
 
 function tryExit(){
-  if(G.exitDoor.opening) return;
-  if(G.keys>=G.keysNeeded){
-    G.exitDoor.opening=true;
-    AudioSys.doorUnlock();
-    toast('The locks release...', 2);
-  } else {
+  if(!G.exitDoor || G.exitDoor.opening) return;
+  if(G.keys<G.keysNeeded){
     AudioSys.denied();
     const missing=G.keysNeeded-G.keys;
     toast('LOCKED — you need '+missing+' more key'+(missing>1?'s':'')+' ('+G.keys+'/'+G.keysNeeded+')', 3);
+    return;
   }
+  if(!G.codeOk){
+    AudioSys.denied();
+    toast(G.knownCode?'The door wants the four-digit code.':'The door wants a four-digit code — find it.', 3);
+    if(typeof openKeypad==='function') openKeypad();
+    return;
+  }
+  G.exitDoor.opening=true;
+  AudioSys.doorUnlock();
+  toast('The locks release...', 2);
 }
 
 /* ---------- flicker + door animations, called per frame ---------- */
@@ -2449,9 +2509,8 @@ function updateEncounter(dt){
 }
 /* ================= FIRST-PERSON HANDS / VIEWMODEL ================= */
 const HANDS={ mode:'down', rig:null, peek:0 };
-function buildHandModel(withFlash,armLen){
+function buildHandModel(withFlash, armLen, torchOnly){
   const g=new THREE.Group();
-  /* lit, low-value materials: the torch spill sits ~0.5 m away, so anything bright clips to white */
   const skin=new THREE.MeshLambertMaterial({color:0x7b5a45, emissive:0x201610});
   const skinDark=new THREE.MeshLambertMaterial({color:0x5d4434, emissive:0x1a120d});
   const nail=new THREE.MeshLambertMaterial({color:0x86695a, emissive:0x201813});
@@ -2464,52 +2523,48 @@ function buildHandModel(withFlash,armLen){
     const m=new THREE.Mesh(new THREE.SphereGeometry(r,20,14),mat);
     m.scale.set(sx||1,sy||1,sz||1); return m;
   };
-  /* --- forearm + cuff: tapered, rounded end instead of a hard cylinder cap --- */
-  const forearm=cyl(0.042,0.058,L,sleeve,20);
-  forearm.rotation.x=Math.PI/2; forearm.position.set(0,0,L/2-0.07); g.add(forearm);
-  const elbow=ball(0.058,sleeve,1,1,0.6); elbow.position.set(0,0,L-0.07); g.add(elbow);
-  const cuff=cyl(0.054,0.048,0.050,skinDark,20);
-  cuff.rotation.x=Math.PI/2; cuff.position.set(0,0,-0.078); g.add(cuff);
-  /* --- wrist: rounded, slightly oval, blending into the palm --- */
-  const wrist=ball(0.050,skin,1.02,0.94,1.25); wrist.position.set(0,0.001,-0.115); g.add(wrist);
-  const wristJoin=ball(0.045,skin,1.0,0.9,1.0); wristJoin.position.set(0,0.004,-0.15); g.add(wristJoin);
-  /* --- palm: rounded block, wider at the knuckles than the wrist --- */
-  const palm=ball(0.072,skin,1.02,0.58,1.05); palm.position.set(0,0.012,-0.192); g.add(palm);
-  const handBack=ball(0.055,skin,0.95,0.42,0.95); handBack.position.set(0,0.040,-0.205); g.add(handBack);
-  const palmSide=ball(0.040,skin,0.85,0.85,1.15); palmSide.position.set(0.052,0.0,-0.185); g.add(palmSide);
-  /* --- back-of-hand knuckle ridge --- */
-  for(let i=0;i<4;i++){
-    const k=ball(0.017,skin,1.0,0.8,1.0);
-    k.position.set(-0.034+i*0.024,0.052,-0.232); g.add(k);
-  }
-  /* --- fingers: curling over the barrel so they read as fingers from behind --- */
   const fingers=[], tips=[];
-  const fz=[-0.150,-0.188,-0.224,-0.258];
-  for(let i=0;i<4;i++){
-    const rad=0.0430+(i===0?0.002:0)-(i===3?0.003:0);
-    const prox=new THREE.Mesh(new THREE.TorusGeometry(rad,0.0180,10,22,2.05),skin);
-    prox.position.set(-0.008+i*0.007,0.050,fz[i]);
-    prox.rotation.z=-2.35; prox.userData.restZ=-2.35;
-    g.add(prox); fingers.push(prox);
-    const dist=new THREE.Mesh(new THREE.TorusGeometry(rad*0.92,0.0158,10,18,1.30),skin);
-    dist.position.set(-0.007+i*0.007,0.050,fz[i]-0.004);
-    dist.rotation.z=0.30;
-    g.add(dist);
-    const a=0.30+1.30, tx=Math.cos(a)*rad*0.92, ty=Math.sin(a)*rad*0.92;
-    const tip=ball(0.0170,nail,1.0,0.9,1.05);
-    tip.position.set(-0.007+i*0.007+tx,0.050+ty,fz[i]-0.004);
-    g.add(tip); tips.push(tip);
+  if(!torchOnly){
+    const forearm=cyl(0.042,0.058,L,sleeve,20);
+    forearm.rotation.x=Math.PI/2; forearm.position.set(0,0,L/2-0.07); g.add(forearm);
+    const elbow=ball(0.058,sleeve,1,1,0.6); elbow.position.set(0,0,L-0.07); g.add(elbow);
+    const cuff=cyl(0.054,0.048,0.050,skinDark,20);
+    cuff.rotation.x=Math.PI/2; cuff.position.set(0,0,-0.078); g.add(cuff);
+    const wrist=ball(0.050,skin,1.02,0.94,1.25); wrist.position.set(0,0.001,-0.115); g.add(wrist);
+    const wristJoin=ball(0.045,skin,1.0,0.9,1.0); wristJoin.position.set(0,0.004,-0.15); g.add(wristJoin);
+    const palm=ball(0.072,skin,1.02,0.58,1.05); palm.position.set(0,0.012,-0.192); g.add(palm);
+    const handBack=ball(0.055,skin,0.95,0.42,0.95); handBack.position.set(0,0.040,-0.205); g.add(handBack);
+    const palmSide=ball(0.040,skin,0.85,0.85,1.15); palmSide.position.set(0.052,0.0,-0.185); g.add(palmSide);
+    for(let i=0;i<4;i++){
+      const k=ball(0.017,skin,1.0,0.8,1.0);
+      k.position.set(-0.034+i*0.024,0.052,-0.232); g.add(k);
+    }
+    const fz=[-0.150,-0.188,-0.224,-0.258];
+    for(let i=0;i<4;i++){
+      const rad=0.0430+(i===0?0.002:0)-(i===3?0.003:0);
+      const prox=new THREE.Mesh(new THREE.TorusGeometry(rad,0.0180,10,22,2.05),skin);
+      prox.position.set(-0.008+i*0.007,0.050,fz[i]);
+      prox.rotation.z=-2.35; prox.userData.restZ=-2.35;
+      g.add(prox); fingers.push(prox);
+      const dist=new THREE.Mesh(new THREE.TorusGeometry(rad*0.92,0.0158,10,18,1.30),skin);
+      dist.position.set(-0.007+i*0.007,0.050,fz[i]-0.004);
+      dist.rotation.z=0.30;
+      g.add(dist);
+      const a=0.30+1.30, tx=Math.cos(a)*rad*0.92, ty=Math.sin(a)*rad*0.92;
+      const tip=ball(0.0170,nail,1.0,0.9,1.05);
+      tip.position.set(-0.007+i*0.007+tx,0.050+ty,fz[i]-0.004);
+      g.add(tip); tips.push(tip);
+    }
+    const thumb=new THREE.Group();
+    const t1=cyl(0.0145,0.018,0.080,skin,14);
+    t1.rotation.x=Math.PI/2; t1.position.set(0,0,-0.038); thumb.add(t1);
+    const t2=cyl(0.0128,0.0148,0.058,skin,14);
+    t2.rotation.x=Math.PI/2.35; t2.position.set(0,0.020,-0.100); thumb.add(t2);
+    const ttip=ball(0.0145,nail,1.0,0.9,1.15); ttip.position.set(0,0.034,-0.126); thumb.add(ttip);
+    thumb.position.set(0.040,0.020,-0.112);
+    thumb.rotation.z=-0.62; thumb.rotation.y=-0.42; thumb.rotation.x=0.22;
+    g.add(thumb);
   }
-  /* --- thumb: two segments coming over the near side of the barrel --- */
-  const thumb=new THREE.Group();
-  const t1=cyl(0.0145,0.018,0.080,skin,14);
-  t1.rotation.x=Math.PI/2; t1.position.set(0,0,-0.038); thumb.add(t1);
-  const t2=cyl(0.0128,0.0148,0.058,skin,14);
-  t2.rotation.x=Math.PI/2.35; t2.position.set(0,0.020,-0.100); thumb.add(t2);
-  const ttip=ball(0.0145,nail,1.0,0.9,1.15); ttip.position.set(0,0.034,-0.126); thumb.add(ttip);
-  thumb.position.set(0.040,0.020,-0.112);
-  thumb.rotation.z=-0.62; thumb.rotation.y=-0.42; thumb.rotation.x=0.22;
-  g.add(thumb);
   let lamp=null;
   if(withFlash){
     const body=cyl(0.0265,0.029,0.20,metal,24);
@@ -2530,10 +2585,10 @@ function buildHandModel(withFlash,armLen){
 }
 function initHands(){
   if(!G.camera||HANDS.rig) return;
-  HANDS.rig=buildHandModel(true,0.30);
-  HANDS.rig.scale.setScalar(0.78);
-  HANDS.rig.position.set(0.36,-0.40,-0.46);
-  HANDS.rig.rotation.set(0.18,0.16,-0.08);
+  HANDS.rig=buildHandModel(true,0.30,true);   // torch only: no arm, no fingers in view
+  HANDS.rig.scale.setScalar(0.92);
+  HANDS.rig.position.set(0.26,-0.33,-0.44);
+  HANDS.rig.rotation.set(0.12,0.10,-0.03);
   HANDS.rig.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; o.renderOrder=999;
     if(o.material){ o.material.depthTest=false; o.material.depthWrite=false; } } });
   G.camera.add(HANDS.rig);
@@ -2544,8 +2599,8 @@ function handTargets(){
   const lean=HANDS.peek*0.09;
   const crouch=(p&&p.puzzleCrouchT>0)?1:0;
   const m=HANDS.mob||{dx:0,dy:0};
-  if(up) return {pos:[0.300+lean+m.dx,-0.295-0.05*crouch+m.dy,-0.47], rot:[0.15,0.26,-0.05]};
-  return {pos:[0.40+lean+m.dx,-0.60+m.dy,-0.45], rot:[0.62,0.20,0.06]};
+  if(up) return {pos:[0.255+lean+m.dx,-0.315-0.05*crouch+m.dy,-0.44], rot:[0.12,0.10,-0.03]};
+  return {pos:[0.315+lean+m.dx,-0.52+m.dy,-0.42], rot:[0.46,0.12,0.02]};
 }
 function updateHands(dt){
   const p=G.player;
@@ -2571,24 +2626,8 @@ const PuzzleHand={
   ready:false, renderer:null, scene:null, camera:null, rig:null,
   pressAnim:0, target:null, rest:null,
   init(){
-    if(this.ready) return;
-    const cv=document.getElementById('handLayer');
-    if(!cv) return;
-    this.renderer=new THREE.WebGLRenderer({canvas:cv,antialias:false,alpha:true,powerPreference:'low-power'});
-    this.renderer.setClearAlpha(0);
-    this.scene=new THREE.Scene();
-    this.camera=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,0.01,10);
-    this.scene.add(new THREE.AmbientLight(0xffffff,0.9));
-    const l=new THREE.PointLight(0xffe6c0,1.1,6); l.position.set(0.4,0.6,0.4); this.scene.add(l);
-    this.rig=buildHandModel(false,1.2);
-    this.rig.scale.setScalar(0.6);
-    this.rig.rotation.order='YXZ';
-    this.rest=new THREE.Vector3(0.30,-0.36,-0.64);
-    this.rig.position.copy(this.rest);
-    this.rig.rotation.set(0,-0.6,-0.35);
-    this.scene.add(this.rig);
-    this.ready=true;
-    this.resize();
+    // no hand model anywhere in view: the puzzle screen uses the mouse cursor
+    return;
   },
   resize(){
     if(!this.renderer) return;
@@ -2708,11 +2747,12 @@ function makePanel(p, tint){
 }
 
 function makeNote(x,z,text,promptText){
-  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(0.42,0.55), new THREE.MeshLambertMaterial({map:paperTexture(), emissive:0x222018, side:THREE.DoubleSide}));
-  mesh.position.set(x,1.25,z);
-  mesh.rotation.y=rand(0,2*PI);
+  /* sheets lie on the floor now, not floating at eye height */
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(0.34,0.46), new THREE.MeshLambertMaterial({map:paperTexture(), emissive:0x1d1a14, side:THREE.DoubleSide}));
+  mesh.position.set(x+rand(-0.35,0.35), 0.012, z+rand(-0.35,0.35));
+  mesh.rotation.set(-PI/2+rand(-0.03,0.03), 0, rand(0,2*PI));
   G.scene.add(mesh);
-  const note={text:text};
+  const note={text:text, mesh:mesh};
   G.notes.push(note);
   addInteractable({ kind:'note', x:x, z:z, radius:1.9, data:note,
     prompt:()=>promptText||('['+keyTag('interact','F')+'] Read note'),
@@ -3867,6 +3907,263 @@ function buildControls(){
   note.textContent='Click a key to rebind it. Peek with the peek keys to lean around corners and through the closet door.';
   body.appendChild(note);
 }
+/* ================= WALL SHELVES, MAP PAPER, EXIT CODE ================= */
+/* Shelves are placed deliberately: reachable cells only, one per quadrant at
+   least, a map shelf close to the spawn and the code shelf near the middle. */
+
+function cabReachable(m){
+  const seen={}, stack=[[m.spawn[0],m.spawn[1]]];
+  seen[m.spawn[0]+','+m.spawn[1]]=1;
+  while(stack.length){
+    const c=stack.pop();
+    const nb=[[1,0],[-1,0],[0,1],[0,-1]];
+    for(let i=0;i<nb.length;i++){
+      const nx=c[0]+nb[i][0], nz=c[1]+nb[i][1];
+      if(nx<0||nz<0||nx>=m.W||nz>=m.H) continue;
+      if(m.grid[nz][nx]!==0) continue;
+      const k=nx+','+nz;
+      if(seen[k]) continue;
+      seen[k]=1; stack.push([nx,nz]);
+    }
+  }
+  return seen;
+}
+
+function shelfCandidates(m, reach){
+  const out=[], dirs=[[0,-1],'N'], d2=[[0,1],'S'], d3=[[-1,0],'W'], d4=[[1,0],'E'];
+  const list=[[0,-1],'N',[0,1],'S',[-1,0],'W',[1,0],'E'];
+  for(let z=1;z<m.H-1;z++) for(let x=1;x<m.W-1;x++){
+    if(m.grid[z][x]!==0) continue;
+    if(!reach[x+','+z]) continue;
+    const walls=[], opens=[];
+    for(let i=0;i<8;i+=2){
+      const dx=list[i][0], dz=list[i][1], nm=list[i+1];
+      const nx=x+dx, nz=z+dz;
+      if(nx<0||nz<0||nx>=m.W||nz>=m.H) continue;
+      if(m.grid[nz][nx]===1) walls.push([dx,dz,nm]); else opens.push([dx,dz,nm]);
+    }
+    if(!walls.length||!opens.length) continue;
+    out.push({x:x, z:z, wall:walls[0], open:opens[0]});
+  }
+  return out;
+}
+
+function placeShelves(m){
+  G.shelves=[];
+  const reach=cabReachable(m);
+  const cands=shelfCandidates(m, reach);
+  if(!cands.length) return;
+  const spawnD=function(c){ return dist2(c.x*CELL, c.z*CELL, m.spawn[0]*CELL, m.spawn[1]*CELL); };
+  const quads=[[],[],[],[]];
+  for(let i=0;i<cands.length;i++){
+    const c=cands[i];
+    quads[(c.x<m.W/2?0:1)+(c.z<m.H/2?0:2)].push(c);
+  }
+  const chosen=[];
+  const gap=function(c){
+    let best=999;
+    for(let i=0;i<chosen.length;i++){
+      const d=Math.hypot(chosen[i].x-c.x, chosen[i].z-c.z);
+      if(d<best) best=d;
+    }
+    return best;
+  };
+  for(let qi=0;qi<4;qi++){
+    const l=quads[qi].slice().sort(function(a,b){ return spawnD(b)-spawnD(a); });
+    let pick=null;
+    for(let i=0;i<l.length;i++){ if(gap(l[i])>=3){ pick=l[i]; break; } }
+    if(!pick && l.length) pick=l[Math.floor(l.length/2)];
+    if(pick) chosen.push(pick);
+  }
+  const rest=cands.filter(function(c){ return chosen.indexOf(c)<0; })
+                  .sort(function(a,b){ return gap(b)-gap(a); });
+  for(let i=0;i<rest.length && chosen.length<6;i++){
+    if(gap(rest[i])>=3) chosen.push(rest[i]);
+  }
+  if(!chosen.length) return;
+
+  /* roles: map closest to spawn, code cabinet nearest the middle of the maze */
+  const bySpawn=chosen.slice().sort(function(a,b){ return spawnD(a)-spawnD(b); });
+  const mapCab=bySpawn[0];
+  const centre=function(c){ return Math.abs(c.x-m.W/2)+Math.abs(c.z-m.H/2); };
+  const others=chosen.filter(function(c){ return c!==mapCab; }).sort(function(a,b){ return centre(a)-centre(b); });
+  const codeCab=others[0]||mapCab;
+  const mapCab2=others[1]||null;
+  const batCab=others[2]||null;
+  for(let i=0;i<chosen.length;i++){
+    const c=chosen[i];
+    c.role = c===codeCab ? 'code' : (c===mapCab||c===mapCab2 ? 'map' : (c===batCab ? 'battery' : 'empty'));
+  }
+
+  for(let i=0;i<chosen.length;i++) buildShelf(m, chosen[i], i);
+}
+
+let SHELF_WOOD=null, SHELF_METAL=null, SHELF_PAPER=null;
+function shelfMaterials(){
+  if(!SHELF_WOOD){
+    SHELF_WOOD=new THREE.MeshLambertMaterial({map:woodTexture(), color:0x2a2620});
+    SHELF_METAL=new THREE.MeshLambertMaterial({color:0x121316});
+    SHELF_PAPER=new THREE.MeshLambertMaterial({map:paperTexture(), color:0x3c3a32, emissive:0x050402, side:THREE.DoubleSide});
+  }
+  return {wood:SHELF_WOOD, metal:SHELF_METAL, paper:SHELF_PAPER};
+}
+
+function buildShelf(m, c, idx){
+  const mats=shelfMaterials();
+  const grp=new THREE.Group();
+  const W=0.92, D=0.30, Y=1.16;
+  const board=new THREE.Mesh(new THREE.BoxGeometry(W,0.055,D),mats.wood);
+  board.position.set(0,Y,0); grp.add(board);
+  const lip=new THREE.Mesh(new THREE.BoxGeometry(W,0.05,0.03),mats.wood);
+  lip.position.set(0,Y+0.045,D/2-0.015); grp.add(lip);
+  [-1,1].forEach(function(sd){
+    const br=new THREE.Mesh(new THREE.BoxGeometry(0.05,0.30,0.05),mats.metal);
+    br.position.set(sd*(W/2-0.12),Y-0.17,-D/2+0.05); br.rotation.x=0.25; grp.add(br);
+  });
+  const plate=new THREE.Mesh(new THREE.BoxGeometry(W*0.8,0.30,0.02),mats.metal);
+  plate.position.set(0,Y-0.15,-D/2+0.01); grp.add(plate);
+
+  if(c.role==='code'){
+    const paper=new THREE.Mesh(new THREE.PlaneGeometry(0.26,0.34),mats.paper);
+    paper.position.set(0.02,Y+0.032,0.01); paper.rotation.set(-Math.PI/2,0,0.18); grp.add(paper);
+    const fold=new THREE.Mesh(new THREE.PlaneGeometry(0.26,0.17),mats.paper);
+    fold.position.set(0.02,Y+0.05,0.09); fold.rotation.set(-1.15,0,0.18); grp.add(fold);
+  } else if(c.role==='map'){
+    const roll=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.045,0.34,10),mats.paper);
+    roll.position.set(0,Y+0.075,0.0); roll.rotation.z=Math.PI/2; roll.rotation.y=0.12; grp.add(roll);
+    const tie=new THREE.Mesh(new THREE.TorusGeometry(0.048,0.008,6,12),mats.metal);
+    tie.position.set(0,Y+0.075,0); tie.rotation.y=Math.PI/2; grp.add(tie);
+  } else if(c.role==='battery'){
+    const bat=new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.035,0.16,10),
+      new THREE.MeshLambertMaterial({color:0x6f7a52, emissive:0x101208}));
+    bat.position.set(0.12,Y+0.10,0.02); grp.add(bat);
+  } else {
+    const dust=new THREE.Mesh(new THREE.PlaneGeometry(0.3,0.16),mats.paper);
+    dust.position.set(-0.05,Y+0.032,0.02); dust.rotation.set(-Math.PI/2,0,-0.3); grp.add(dust);
+  }
+
+  const wd=c.wall;
+  const px=c.x*CELL + wd[0]*(CELL/2-0.16);
+  const pz=c.z*CELL + wd[1]*(CELL/2-0.16);
+  let rotY=0;
+  if(wd[1]===-1) rotY=0; else if(wd[1]===1) rotY=PI;
+  else if(wd[0]===-1) rotY=PI/2; else rotY=-PI/2;
+  grp.position.set(px,0,pz); grp.rotation.y=rotY;
+  G.scene.add(grp);
+
+  const shelf={x:c.x, z:c.z, wx:px, wz:pz, role:c.role, mesh:grp, taken:false};
+  G.shelves.push(shelf);
+  addInteractable({ kind:'shelf', x:c.x*CELL, z:c.z*CELL, radius:1.9, data:shelf,
+    prompt:function(){ return '['+keyTag('interact','F')+'] Check shelf'; },
+    onInteract:function(){ openShelf(shelf); } });
+  return shelf;
+}
+
+function openShelf(cab){
+  if(!cab.opened){
+    cab.opened=true; cab.target=1;
+    AudioSys.doorCreak();
+    emitNoise(cab.x*CELL, cab.z*CELL, NOISE.interact*0.6, 'shelf');
+    setTimeout(function(){ shelfContents(cab); }, 380);
+  } else {
+    shelfContents(cab);
+  }
+}
+
+function shelfContents(cab){
+  if(cab.role==='code'){
+    G.knownCode=true; updateKeysHud();
+    openPaper('note', '<b style="letter-spacing:.18em;">EXIT CODE</b><br><br>'+
+      '<span style="font-size:34px;letter-spacing:.34em;color:#7d1a12;font-weight:bold;">'+G.exitCode+'</span><br><br>'+
+      'Taped under the shelf. Four digits, and the exit keypad wants them.');
+    AudioSys.pickup();
+  } else if(cab.role==='map'){
+    G.hasMap=true;
+    openPaper('map');
+    AudioSys.pickup();
+  } else if(cab.role==='battery'){
+    G.player.addBattery(35); AudioSys.pickup(); toast('Battery +35%', 2);
+  } else {
+    toast('Empty. Someone cleared it out.', 2.4);
+  }
+}
+
+/* ---------- paper overlays: note, map, keypad ---------- */
+function paperNow(){ return (typeof performance!=='undefined'?performance.now():Date.now()); }
+
+function openPaper(kind, html){
+  G.noteOpen=true; G.noteOpenedAt=paperNow();
+  unlockPointer();
+  if(kind==='map'){ drawMap(); show('mapOverlay'); }
+  else { $('notePaper').innerHTML=html+'<div class="noteHint">'+keyTag('interact','F')+' or click to put it down</div>'; show('noteOverlay'); }
+  AudioSys.click();
+}
+
+function drawMap(){
+  const cv=$('mapCanvas'); if(!cv||!G.maze) return;
+  const m=G.maze, ctx=cv.getContext('2d');
+  const S=Math.max(4, Math.floor(420/Math.max(m.W,m.H)));
+  cv.width=S*m.W; cv.height=S*m.H;
+  ctx.fillStyle='#3a3229'; ctx.fillRect(0,0,cv.width,cv.height);
+  for(let z=0;z<m.H;z++) for(let x=0;x<m.W;x++){
+    ctx.fillStyle = m.grid[z][x]===1 ? '#3a3229' : '#d8ceb2';
+    ctx.fillRect(x*S, z*S, S, S);
+  }
+  const ex=m.exitCell;
+  ctx.fillStyle='#8a1010'; ctx.fillRect(ex[0]*S, ex[1]*S, S, S);
+  for(let i=0;i<G.shelves.length;i++){
+    const c=G.shelves[i];
+    ctx.fillStyle='#6b5a26'; ctx.fillRect(c.x*S+1, c.z*S+1, S-1, S-1);
+  }
+  const p=G.player;
+  if(p){
+    ctx.fillStyle='#111';
+    ctx.beginPath(); ctx.arc(p.x/CELL*S+S/2, p.z/CELL*S+S/2, Math.max(2.5,S*0.4), 0, 7); ctx.fill();
+  }
+  const sp=m.spawn;
+  ctx.strokeStyle='#1c3a6a'; ctx.lineWidth=2;
+  ctx.strokeRect(sp[0]*S+1, sp[1]*S+1, S-2, S-2);
+}
+
+function openKeypad(){
+  G.keypadBuf=''; G.keypadOpen=true;
+  G.noteOpen=true; G.noteOpenedAt=paperNow();
+  unlockPointer(); renderKeypad(); show('keypadOverlay'); AudioSys.click();
+}
+function renderKeypad(){
+  const d=$('kpDisplay'); if(d) d.textContent = G.keypadBuf.length ? G.keypadBuf : '· · · ·';
+}
+function kpPress(v){
+  if(!G.keypadOpen) return;
+  if(v==='C'){ G.keypadBuf=''; renderKeypad(); AudioSys.click(); return; }
+  if(v==='E'){ submitCode(); return; }
+  if(G.keypadBuf.length<4){
+    G.keypadBuf+=v; renderKeypad(); AudioSys.switchFlip();
+    if(G.keypadBuf.length===4) setTimeout(submitCode, 320);
+  }
+}
+function submitCode(){
+  if(!G.keypadOpen) return;
+  if(G.keypadBuf===String(G.exitCode)){
+    G.codeOk=true;
+    closePaperOverlays();
+    toast('Code accepted. The locks release.', 2.6);
+    AudioSys.doorUnlock();
+    if(G.exitDoor && !G.exitDoor.opening){ G.exitDoor.opening=true; }
+  } else {
+    AudioSys.denied();
+    G.keypadBuf='';
+    const d=$('kpDisplay'); if(d) d.textContent='WRONG';
+    toast('Wrong code. The keypad buzzes.', 2.6);
+    if(G.exitDoor) emitNoise(G.exitDoor.x, G.exitDoor.z, NOISE.interact*1.5, 'keypad');
+    setTimeout(function(){ if(G.keypadOpen) renderKeypad(); }, 950);
+  }
+}
+function closePaperOverlays(){
+  G.noteOpen=null; G.keypadOpen=false;
+  hide('noteOverlay'); hide('mapOverlay'); hide('keypadOverlay');
+  if(G.state==='playing' && !G.debug) lockPointer();
+}
 /* ================= GAME / MENUS / LOOP ================= */
 function initRenderer(){
   const canvas=$('game');
@@ -3913,7 +4210,9 @@ function endToMenu(){
   AudioSys.stopHeartbeat(); AudioSys.monsterBreath(false);
   hide('hud'); hide('pauseMenu'); hide('gameOverScreen'); hide('victoryScreen'); hide('diffScreen');
   hide('puzzleOverlay'); hide('noteOverlay'); hide('breathOverlay');
+  hide('mapOverlay'); hide('keypadOverlay');
   G.puzzleOpen=null; G.noteOpen=null; G.encounter=null;
+  G.keypadOpen=false; G.keypadBuf='';
   if(typeof PuzzleHand!=='undefined') PuzzleHand.hide();
   UIgo('menu');
   $('fader').style.opacity=0;
@@ -3939,7 +4238,9 @@ function gameOver(){
   G.state='over';
   unlockPointer();
   hide('breathOverlay'); hide('puzzleOverlay'); hide('noteOverlay');
+  hide('mapOverlay'); hide('keypadOverlay');
   G.puzzleOpen=null; G.noteOpen=null;
+  G.keypadOpen=false; G.keypadBuf='';
   $('dangerVignette').style.boxShadow='inset 0 0 300px rgba(160,0,0,0.9)';
   $('deathStats').textContent='Keys found: '+G.keys+'/'+G.keysNeeded+' — survived '+fmtTime(G.time)+' on '+G.diff.label;
   setTimeout(()=>{ if(G.state==='over'){ hide('hud'); show('gameOverScreen'); } },1400);
@@ -3976,6 +4277,7 @@ function updateKeysHud(){
     for(let i=0;i<slots.children.length;i++) slots.children[i].classList.toggle('got', i<G.keys);
   }
   const kc=$('keysCount'); if(kc) kc.textContent=G.keys+' / '+G.keysNeeded;
+  const cv=$('codeVal'); if(cv) cv.textContent = G.knownCode ? String(G.exitCode) : '----';
   const o=$('objective');
   if(o){
     o.innerHTML = G.keys>=G.keysNeeded
@@ -4018,7 +4320,7 @@ function loop(t){
       // an open overlay must not be a safe pause: if it starts hunting, the panel slams shut
       if((G.puzzleOpen||G.noteOpen) && G.monster && (G.monster.state==='chase'||G.monster.state==='closet_watch')){
         if(G.puzzleOpen) closePuzzle();
-        if(G.noteOpen){ G.noteOpen=null; hide('noteOverlay'); }
+        if(G.noteOpen){ if(typeof closePaperOverlays==='function') closePaperOverlays(); else { G.noteOpen=null; hide('noteOverlay'); } }
         toast('Something is coming. You slam it shut.',2.5);
         if(!G.debug) lockPointer();
       }
@@ -4082,17 +4384,33 @@ function wireMenus(){
     if(e.target&&e.target.id==='puzzleClose') return;
     if(typeof PuzzleHand!=='undefined'){ PuzzleHand.pressAt(e.clientX,e.clientY); AudioSys.switchFlip(); }
   });
-  $('noteOverlay').onclick=()=>{ G.noteOpen=null; hide('noteOverlay'); if(G.state==='playing'&&!G.debug)lockPointer(); };
+  $('noteOverlay').onclick=()=>{ closePaperOverlays(); };
+  if($('mapOverlay')) $('mapOverlay').onclick=()=>{ closePaperOverlays(); };
+  if($('keypadOverlay')) $('keypadOverlay').onclick=(e)=>{ if(e.target&&e.target.id==='keypadOverlay') closePaperOverlays(); };
+  if($('keypad')) $('keypad').onclick=(e)=>{ e.stopPropagation(); };
+  if($('kpGrid')){
+    $('kpGrid').querySelectorAll('button').forEach(b=>{
+      b.onclick=(e)=>{ e.stopPropagation(); kpPress(b.dataset.k); };
+    });
+  }
+  if($('kpClose')) $('kpClose').onclick=(e)=>{ e.stopPropagation(); closePaperOverlays(); };
   addEventListener('keydown',e=>{
     if(typeof ScreenKit!=='undefined'&&ScreenKit.active&&G.state==='playing'){
       if(e.code==='Escape'){ closePuzzle(); return; }
       if(keyIs(e,'interact')||e.code==='Enter'||e.code==='Space'){ ScreenKit.click(); e.preventDefault(); return; }
     }
+    if(G.keypadOpen){
+      if(e.code==='Escape'||keyIs(e,'interact')){ closePaperOverlays(); e.preventDefault(); return; }
+      if(e.code==='Enter'){ kpPress('E'); e.preventDefault(); return; }
+      const dm=/^(?:Digit|Numpad)([0-9])$/.exec(e.code||'');
+      if(dm){ kpPress(dm[1]); e.preventDefault(); return; }
+      if(e.code==='Backspace'){ kpPress('C'); e.preventDefault(); return; }
+    }
     if(G.noteOpen && (keyIs(e,'interact')||keyIs(e,'jump'))){
       // the same key press that opened the note must not close it again
       const nowT=(typeof performance!=='undefined'?performance.now():Date.now());
       if(nowT-(G.noteOpenedAt||0)>300){
-        G.noteOpen=null; hide('noteOverlay'); if(G.state==='playing'&&!G.debug)lockPointer();
+        closePaperOverlays();
       }
       e.preventDefault(); return;
     }
