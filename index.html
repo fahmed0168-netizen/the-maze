@@ -1651,7 +1651,7 @@ class Player {
     if(G.inCloset) target*=0.3;   // pressed against the door: hold it dim so it does not blind you or glow through the slit
     this.flash.intensity=lerp(this.flash.intensity,target,clamp(dt*18,0,1));
     if(this.spill){
-      this.spill.intensity=lerp(this.spill.intensity,this.flash.intensity*0.22,clamp(dt*12,0,1));
+      this.spill.intensity=lerp(this.spill.intensity,this.flash.intensity*0.11,clamp(dt*12,0,1));
       this.spill.position.set(this.x,this.eyeY()-0.1,this.z);
     }
     // position light at eye
@@ -1867,54 +1867,105 @@ class Monster {
 
   buildMesh(){
     const grp=new THREE.Group();
-    const skinMap=(typeof AssetLib!=='undefined'&&AssetLib.img.metal)?AssetLib.tex('metal',2,3):null;
-    const skinN=(typeof AssetLib!=='undefined'&&AssetLib.img.metalN)?AssetLib.tex('metalN',2,3):null;
-    const skin=new THREE.MeshLambertMaterial({color:0x2a2a33, map:skinMap, normalMap:skinN});
-    const skin2=new THREE.MeshLambertMaterial({color:0x3a3a46, map:skinMap, normalMap:skinN});
-    const limb=(rt,rb,h,mat,seg)=>new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg||8),mat);
-    const torso=limb(0.24,0.31,0.95,skin,10);
-    torso.position.set(0,1.34,0.02); torso.rotation.x=0.16; torso.scale.z=0.8; grp.add(torso);
-    const chest=new THREE.Mesh(new THREE.SphereGeometry(0.34,10,8),skin2);
-    chest.position.set(0,1.68,0.0); chest.scale.set(1.05,0.62,0.8); grp.add(chest);
-    const belly=new THREE.Mesh(new THREE.SphereGeometry(0.25,9,7),skin2);
-    belly.position.set(0,1.02,0.05); belly.scale.set(0.95,0.8,0.8); grp.add(belly);
-    const neck=limb(0.075,0.10,0.2,skin2,8);
-    neck.position.set(0,1.86,-0.04); neck.rotation.x=-0.1; grp.add(neck);
-    const head=new THREE.Mesh(new THREE.SphereGeometry(0.19,12,10),skin);
-    head.position.set(0,2.02,-0.08); head.scale.set(0.95,1.12,1.0); grp.add(head);
-    const jaw=new THREE.Mesh(new THREE.SphereGeometry(0.13,10,8),skin2);
-    jaw.position.set(0,1.88,-0.14); jaw.scale.set(0.95,0.62,0.95); grp.add(jaw);
-    const brow=new THREE.Mesh(new THREE.SphereGeometry(0.16,10,6),skin2);
-    brow.position.set(0,2.10,-0.19); brow.scale.set(1.1,0.35,0.6); grp.add(brow);
-    const eyeMat=new THREE.MeshBasicMaterial({color:0xff2222});
-    const eL=new THREE.Mesh(new THREE.SphereGeometry(0.045,8,7),eyeMat);
-    eL.position.set(-0.085,2.04,-0.235); grp.add(eL);
-    const eR=eL.clone(); eR.position.x=0.085; grp.add(eR);
-    const glowL=new THREE.Mesh(new THREE.SphereGeometry(0.085,7,6),new THREE.MeshBasicMaterial({color:0x8a1010,transparent:true,opacity:0.35}));
-    glowL.position.copy(eL.position); grp.add(glowL);
-    const glowR=glowL.clone(); glowR.position.copy(eR.position); grp.add(glowR);
+    const hideMap=(typeof AssetLib!=='undefined'&&AssetLib.img.wall)?AssetLib.tex('wall',2,2):null;
+    /* gaunt, dark, hunched silhouette: reads as a shape against the torch beam, not a grey mannequin */
+    const skin=new THREE.MeshLambertMaterial({color:0x1c1c24, emissive:0x030304, map:hideMap});
+    const skin2=new THREE.MeshLambertMaterial({color:0x22222b, emissive:0x040405, map:hideMap});
+    const bone=new THREE.MeshLambertMaterial({color:0x4a453c, emissive:0x0b0a08});
+    const dark=new THREE.MeshLambertMaterial({color:0x0a0a0c, emissive:0x020203});
+    const limb=(rt,rb,h,mat,seg)=>new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg||10),mat);
+    const orb=(r,mat,sx,sy,sz,seg)=>{
+      const m=new THREE.Mesh(new THREE.SphereGeometry(r,seg||12,Math.max(6,Math.round((seg||12)*0.7))),mat);
+      m.scale.set(sx||1,sy||1,sz||1); return m;
+    };
+    /* --- pelvis + narrow ribcage, tilted forward --- */
+    const pelvis=orb(0.16,skin,1.0,0.72,0.78,12); pelvis.position.set(0,1.03,0.0); grp.add(pelvis);
+    const spine=limb(0.098,0.122,0.60,skin,14);
+    spine.position.set(0,1.36,0.015); spine.rotation.x=0.17; spine.scale.z=0.72; grp.add(spine);
+    /* ribs: four shrinking rings so the torso is not a smooth tube */
+    for(let i=0;i<3;i++){
+      const t=i/2;
+      const rib=new THREE.Mesh(new THREE.TorusGeometry(0.116-0.012*t,0.008,6,18),skin2);
+      rib.position.set(0,1.24+i*0.15,0.012+0.024*t); rib.rotation.x=Math.PI/2-0.17;
+      grp.add(rib);
+    }
+
+    /* spine knuckles down the back */
+    for(let i=0;i<5;i++){
+      const kn=orb(0.028,bone,1,1,0.8,8);
+      kn.position.set(0,1.16+i*0.13,0.125+0.02*i); grp.add(kn);
+    }
+    /* shoulder blades / clavicle ridge */
+    [-1,1].forEach(function(sd){ const tr=orb(0.10,skin,1.25,0.62,0.85,12); tr.position.set(sd*0.135,1.62,0.01); grp.add(tr); });
+    /* --- neck: thin, craned forward --- */
+    const neck=limb(0.042,0.055,0.17,skin2,10);
+    neck.position.set(0,1.78,-0.02); neck.rotation.x=0.32; grp.add(neck);
+    /* --- skull: long, narrow, jaw jutting --- */
+    const head=new THREE.Group();
+    const cranium=orb(0.152,skin,0.88,1.10,1.20,14); cranium.position.set(0,0.10,0.01); head.add(cranium);
+    const crown=orb(0.112,skin,1.05,0.82,1.0,12); crown.position.set(0,0.195,0.03); head.add(crown);
+    const face=orb(0.118,skin2,0.92,1.0,0.9,12); face.position.set(0,0.04,-0.082); head.add(face);
+    const jaw=orb(0.100,skin2,0.85,0.62,1.18,12); jaw.position.set(0,-0.060,-0.100); head.add(jaw);
+    const chin=orb(0.045,bone,1.0,0.8,1.0,8); chin.position.set(0,-0.10,-0.16); head.add(chin);
+    const brow=orb(0.112,skin,1.14,0.34,0.62,10); brow.position.set(0,0.118,-0.155); head.add(brow);
+    /* sunken eye sockets, small hot pupils deep inside */
+    const eyeMat=new THREE.MeshBasicMaterial({color:0xff3322});
+    [-1,1].forEach(function(sd){
+      const sock=orb(0.052,dark,1.0,0.9,0.7,10); sock.position.set(sd*0.064,0.058,-0.168); head.add(sock);
+      const pupil=new THREE.Mesh(new THREE.SphereGeometry(0.019,8,7),eyeMat);
+      pupil.position.set(sd*0.064,0.058,-0.196); head.add(pupil);
+      const glow=orb(0.046,new THREE.MeshBasicMaterial({color:0x9c1208,transparent:true,opacity:0.22,blending:THREE.AdditiveBlending,depthWrite:false}),1,1,1,8);
+      glow.position.set(sd*0.064,0.058,-0.20); head.add(glow);
+      const cheek=orb(0.055,skin,0.9,0.72,0.8,8); cheek.position.set(sd*0.096,-0.005,-0.105); head.add(cheek);
+    });
+    /* mouth slit with a few teeth */
+    const mouth=orb(0.055,dark,1.25,0.5,0.6,10); mouth.position.set(0,-0.060,-0.185); head.add(mouth);
+    for(let i=0;i<5;i++){
+      const th=0.011+(i%2)*0.004;
+      const tooth=new THREE.Mesh(new THREE.ConeGeometry(th,0.032,5),bone);
+      tooth.position.set(-0.042+i*0.021,-0.044-(i%2?0.0:0.004),-0.206);
+      tooth.rotation.x=Math.PI; head.add(tooth);
+    }
+    head.position.set(0,1.88,-0.085); head.rotation.x=0.24; grp.add(head);
+    /* hunch: everything above the hips leans forward, so the figure stoops over you */
+    const upper=new THREE.Group(); upper.position.set(0,1.02,0); upper.rotation.x=-0.16;
+    grp.children.slice().forEach(function(c){ if(c.position.y>1.10){ upper.add(c); c.position.y-=1.02; } });
+    grp.add(upper);
+    /* --- arms: long, thin, elbows out, clawed hands near the knees --- */
     const mkArm=(side)=>{
       const a=new THREE.Group();
-      const upper=limb(0.062,0.075,0.62,skin,8);
-      upper.position.set(0,-0.28,0); a.add(upper);
-      const fore=limb(0.048,0.06,0.64,skin2,8);
-      fore.position.set(0,-0.92,0.02); a.add(fore);
-      const hand=new THREE.Mesh(new THREE.SphereGeometry(0.085,8,6),skin);
-      hand.position.set(0,-1.26,0.03); hand.scale.set(0.9,1.25,0.7); a.add(hand);
-      a.position.set(side*0.44,1.66,0);
+      const deltoid=orb(0.082,skin,0.95,1.05,0.9,12); deltoid.position.set(side*-0.02,0.02,0); a.add(deltoid);
+      const upper=limb(0.050,0.066,0.60,skin,10);
+      upper.position.set(0,-0.30,0); a.add(upper);
+      const elbow=orb(0.044,skin2,1.0,0.95,0.95,10); elbow.position.set(0,-0.60,0.005); a.add(elbow);
+      const fore=limb(0.038,0.050,0.52,skin2,10);
+      fore.position.set(0,-0.86,0.02); a.add(fore);
+      const wristJ=orb(0.040,skin,1,0.85,1,8); wristJ.position.set(0,-1.12,0.03); a.add(wristJ);
+      const hand=orb(0.055,skin,0.9,1.05,0.6,10); hand.position.set(0,-1.20,0.035); a.add(hand);
+      for(let i=0;i<4;i++){
+        const f=new THREE.Mesh(new THREE.ConeGeometry(0.0135,0.20,6),skin);
+        f.position.set(-0.030+i*0.020,-1.33,0.050+(i===0||i===3?0.006:0));
+        f.rotation.x=Math.PI+0.30; f.rotation.z=(i-1.5)*0.07; a.add(f);
+      }
+      const thumb=new THREE.Mesh(new THREE.ConeGeometry(0.0135,0.15,6),skin);
+      thumb.position.set(side*-0.045,-1.27,0.02); thumb.rotation.set(Math.PI-0.30,0,side*0.55); a.add(thumb);
+      a.position.set(side*0.285,1.640,-0.010);
+      a.rotation.z=side*-0.07; a.rotation.x=-0.10;
       return a;
     };
     this.armL=mkArm(-1); this.armR=mkArm(1);
     grp.add(this.armL); grp.add(this.armR);
+    /* --- legs: thin, knees bent --- */
     const mkLeg=(side)=>{
       const l=new THREE.Group();
-      const thigh=limb(0.075,0.095,0.52,skin,8);
-      thigh.position.set(0,-0.25,0); l.add(thigh);
-      const shin=limb(0.055,0.07,0.52,skin2,8);
+      const thigh=limb(0.062,0.082,0.50,skin,10);
+      thigh.position.set(0,-0.24,0); thigh.rotation.x=-0.05; l.add(thigh);
+      const knee=orb(0.062,skin2,1,0.9,1,8); knee.position.set(0,-0.50,-0.01); l.add(knee);
+      const shin=limb(0.042,0.058,0.50,skin2,10);
       shin.position.set(0,-0.74,0.01); l.add(shin);
-      const foot=new THREE.Mesh(new THREE.SphereGeometry(0.09,8,6),skin2);
-      foot.position.set(0,-0.98,-0.07); foot.scale.set(0.85,0.5,1.7); l.add(foot);
-      l.position.set(side*0.17,1.0,0);
+      const ankle=orb(0.040,skin,1,0.9,1,8); ankle.position.set(0,-0.97,0.015); l.add(ankle);
+      const foot=orb(0.085,skin2,0.8,0.42,1.55,10); foot.position.set(0,-1.01,-0.055); l.add(foot);
+      l.position.set(side*0.135,1.02,0);
       return l;
     };
     grp.add(mkLeg(-1)); grp.add(mkLeg(1));
@@ -2305,45 +2356,91 @@ function updateEncounter(dt){
 const HANDS={ mode:'down', rig:null, peek:0 };
 function buildHandModel(withFlash,armLen){
   const g=new THREE.Group();
-  const skin=new THREE.MeshBasicMaterial({color:0x8d6a52});
-  const skinDark=new THREE.MeshBasicMaterial({color:0x6d503c});
-  const sleeve=new THREE.MeshBasicMaterial({color:0x24242b});
-  const metal=new THREE.MeshBasicMaterial({color:0x33363c});
-  const metal2=new THREE.MeshBasicMaterial({color:0x1d1f24});
+  /* lit, low-value materials: the torch spill sits ~0.5 m away, so anything bright clips to white */
+  const skin=new THREE.MeshLambertMaterial({color:0x7b5a45, emissive:0x201610});
+  const skinDark=new THREE.MeshLambertMaterial({color:0x5d4434, emissive:0x1a120d});
+  const nail=new THREE.MeshLambertMaterial({color:0x86695a, emissive:0x201813});
+  const sleeve=new THREE.MeshLambertMaterial({color:0x1b1c22, emissive:0x050506});
+  const metal=new THREE.MeshLambertMaterial({color:0x2b2e35, emissive:0x05060a});
+  const metal2=new THREE.MeshLambertMaterial({color:0x1a1c21, emissive:0x040405});
   const L=armLen||0.34;
-  const forearm=new THREE.Mesh(new THREE.BoxGeometry(0.125,0.125,L),sleeve);
-  forearm.position.set(0,0,L/2-0.05); g.add(forearm);
-  const cuff=new THREE.Mesh(new THREE.BoxGeometry(0.13,0.13,0.06),skinDark);
-  cuff.position.set(0,0,-0.05); g.add(cuff);
-  const wrist=new THREE.Mesh(new THREE.BoxGeometry(0.095,0.09,0.09),skin);
-  wrist.position.set(0,0,-0.11); g.add(wrist);
-  const palm=new THREE.Mesh(new THREE.BoxGeometry(0.135,0.075,0.16),skin);
-  palm.position.set(0,0.005,-0.22); g.add(palm);
-  const fingers=[];
+  const cyl=(rt,rb,h,mat,seg)=>new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg||16),mat);
+  const ball=(r,mat,sx,sy,sz)=>{
+    const m=new THREE.Mesh(new THREE.SphereGeometry(r,20,14),mat);
+    m.scale.set(sx||1,sy||1,sz||1); return m;
+  };
+  /* --- forearm + cuff: tapered, rounded end instead of a hard cylinder cap --- */
+  const forearm=cyl(0.042,0.058,L,sleeve,20);
+  forearm.rotation.x=Math.PI/2; forearm.position.set(0,0,L/2-0.07); g.add(forearm);
+  const elbow=ball(0.058,sleeve,1,1,0.6); elbow.position.set(0,0,L-0.07); g.add(elbow);
+  const cuffRoll=new THREE.Mesh(new THREE.TorusGeometry(0.050,0.013,10,20),sleeve);
+  cuffRoll.position.set(0,0,-0.045); g.add(cuffRoll);
+  const cuff=cyl(0.054,0.048,0.050,skinDark,20);
+  cuff.rotation.x=Math.PI/2; cuff.position.set(0,0,-0.078); g.add(cuff);
+  /* --- wrist: rounded, slightly oval, blending into the palm --- */
+  const wrist=ball(0.050,skin,1.02,0.94,1.25); wrist.position.set(0,0.001,-0.115); g.add(wrist);
+  const wristJoin=ball(0.045,skin,1.0,0.9,1.0); wristJoin.position.set(0,0.004,-0.15); g.add(wristJoin);
+  /* --- palm: rounded block, wider at the knuckles than the wrist --- */
+  const palm=ball(0.072,skin,1.02,0.58,1.05); palm.position.set(0,0.012,-0.192); g.add(palm);
+  const handBack=ball(0.055,skin,0.95,0.42,0.95); handBack.position.set(0,0.040,-0.205); g.add(handBack);
+  const palmSide=ball(0.040,skin,0.85,0.85,1.15); palmSide.position.set(0.052,0.0,-0.185); g.add(palmSide);
+  /* --- back-of-hand knuckle ridge --- */
   for(let i=0;i<4;i++){
-    const f=new THREE.Mesh(new THREE.BoxGeometry(0.024,0.026,0.13),skin);
-    f.position.set(-0.048+i*0.032,0.012,-0.35); g.add(f); fingers.push(f);
+    const k=ball(0.017,skin,1.0,0.8,1.0);
+    k.position.set(-0.034+i*0.024,0.052,-0.232); g.add(k);
   }
-  const thumb=new THREE.Mesh(new THREE.BoxGeometry(0.032,0.032,0.095),skin);
-  thumb.position.set(0.075,-0.005,-0.27); thumb.rotation.y=0.5; g.add(thumb);
+  /* --- fingers: curling over the barrel so they read as fingers from behind --- */
+  const fingers=[], tips=[];
+  const fz=[-0.150,-0.188,-0.224,-0.258];
+  for(let i=0;i<4;i++){
+    const rad=0.0430+(i===0?0.002:0)-(i===3?0.003:0);
+    const prox=new THREE.Mesh(new THREE.TorusGeometry(rad,0.0180,10,22,2.05),skin);
+    prox.position.set(-0.008+i*0.007,0.050,fz[i]);
+    prox.rotation.z=-2.35;
+    g.add(prox); fingers.push(prox);
+    const dist=new THREE.Mesh(new THREE.TorusGeometry(rad*0.92,0.0158,10,18,1.30),skin);
+    dist.position.set(-0.007+i*0.007,0.050,fz[i]-0.004);
+    dist.rotation.z=0.30;
+    g.add(dist);
+    const a=0.30+1.30, tx=Math.cos(a)*rad*0.92, ty=Math.sin(a)*rad*0.92;
+    const tip=ball(0.0170,nail,1.0,0.9,1.05);
+    tip.position.set(-0.007+i*0.007+tx,0.050+ty,fz[i]-0.004);
+    g.add(tip); tips.push(tip);
+  }
+  /* --- thumb: two segments coming over the near side of the barrel --- */
+  const thumb=new THREE.Group();
+  const t1=cyl(0.0145,0.018,0.080,skin,14);
+  t1.rotation.x=Math.PI/2; t1.position.set(0,0,-0.038); thumb.add(t1);
+  const t2=cyl(0.0128,0.0148,0.058,skin,14);
+  t2.rotation.x=Math.PI/2.35; t2.position.set(0,0.020,-0.100); thumb.add(t2);
+  const ttip=ball(0.0145,nail,1.0,0.9,1.15); ttip.position.set(0,0.034,-0.126); thumb.add(ttip);
+  thumb.position.set(0.040,0.020,-0.112);
+  thumb.rotation.z=-0.62; thumb.rotation.y=-0.42; thumb.rotation.x=0.22;
+  g.add(thumb);
   let lamp=null;
   if(withFlash){
-    const body=new THREE.Mesh(new THREE.CylinderGeometry(0.03,0.035,0.18,8),metal);
-    body.rotation.x=Math.PI/2; body.position.set(0,0.06,-0.24); g.add(body);
-    const head=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.032,0.07,8),metal2);
-    head.rotation.x=Math.PI/2; head.position.set(0,0.06,-0.35); g.add(head);
-    lamp=new THREE.Mesh(new THREE.CircleGeometry(0.038,10),new THREE.MeshBasicMaterial({color:0xfff0cf}));
-    lamp.position.set(0,0.06,-0.385); lamp.rotation.y=Math.PI; g.add(lamp);
+    const body=cyl(0.0265,0.029,0.20,metal,24);
+    body.rotation.x=Math.PI/2; body.position.set(0,0.058,-0.235); g.add(body);
+    const knurl=new THREE.Mesh(new THREE.TorusGeometry(0.0285,0.0055,8,24),metal2);
+    knurl.position.set(0,0.058,-0.175); g.add(knurl);
+    const ring=cyl(0.0315,0.0315,0.016,metal2,24);
+    ring.rotation.x=Math.PI/2; ring.position.set(0,0.058,-0.328); g.add(ring);
+    const head=cyl(0.046,0.030,0.070,metal,24);
+    head.rotation.x=Math.PI/2; head.position.set(0,0.058,-0.372); g.add(head);
+    const bezel=new THREE.Mesh(new THREE.TorusGeometry(0.045,0.0065,8,24),metal2);
+    bezel.position.set(0,0.058,-0.406); g.add(bezel);
+    lamp=new THREE.Mesh(new THREE.CircleGeometry(0.040,24),new THREE.MeshBasicMaterial({color:0xfff0cf}));
+    lamp.position.set(0,0.058,-0.409); lamp.rotation.y=Math.PI; g.add(lamp);
   }
-  g.userData={fingers:fingers,lamp:lamp};
+  g.userData={fingers:fingers,lamp:lamp,tips:tips};
   return g;
 }
 function initHands(){
   if(!G.camera||HANDS.rig) return;
-  HANDS.rig=buildHandModel(true);
-  HANDS.rig.scale.setScalar(0.82);
-  HANDS.rig.position.set(0.34,-0.44,-0.5);
-  HANDS.rig.rotation.set(0.14,0.2,-0.05);
+  HANDS.rig=buildHandModel(true,0.30);
+  HANDS.rig.scale.setScalar(0.78);
+  HANDS.rig.position.set(0.36,-0.40,-0.46);
+  HANDS.rig.rotation.set(0.18,0.16,-0.08);
   HANDS.rig.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; o.renderOrder=999; } });
   G.camera.add(HANDS.rig);
   if(G.scene && G.scene.children.indexOf(G.camera)<0) G.scene.add(G.camera);
@@ -2353,13 +2450,13 @@ function handTargets(){
   const lean=HANDS.peek*0.09;
   const crouch=(p&&p.puzzleCrouchT>0)?1:0;
   const m=HANDS.mob||{dx:0,dy:0};
-  if(up) return {pos:[0.30+lean+m.dx,-0.30-0.05*crouch+m.dy,-0.52], rot:[0.10,0.16,-0.04]};
-  return {pos:[0.36+lean+m.dx,-0.78+m.dy,-0.48], rot:[0.85,0.2,0.06]};
+  if(up) return {pos:[0.315+lean+m.dx,-0.275-0.05*crouch+m.dy,-0.47], rot:[0.14,0.13,-0.06]};
+  return {pos:[0.38+lean+m.dx,-0.74+m.dy,-0.45], rot:[0.85,0.2,0.06]};
 }
 function updateHands(dt){
   const p=G.player;
   if(!HANDS.rig||!p) return;
-  if(HANDS.mob && !HANDS.mobApplied){ HANDS.rig.scale.setScalar(0.74); HANDS.mobApplied=true; }
+  if(HANDS.mob && !HANDS.mobApplied){ HANDS.rig.scale.setScalar(0.70); HANDS.mobApplied=true; }
   const tgt=handTargets();
   const k=clamp(dt*7,0,1);
   const sway=Math.sin(p.bobT*2)*0.012*(p.bobAmt||0);
@@ -2373,7 +2470,7 @@ function updateHands(dt){
   const lamp=HANDS.rig.userData.lamp;
   if(lamp) lamp.material.color.setHex(p.flashOn?0xfff0cf:0x1a1a1a);
   const fing=HANDS.rig.userData.fingers;
-  if(fing){ const grip=p.flashOn?0.5:0.06; fing.forEach(f=>{ f.rotation.x=lerp(f.rotation.x,grip,dt*8); }); }
+  if(fing){ const grip=p.flashOn?0.06:0.55; fing.forEach(f=>{ f.rotation.x=lerp(f.rotation.x,grip,dt*8); }); }
 }
 /* ---- puzzle-screen hand: transparent overlay above the panel ---- */
 const PuzzleHand={
