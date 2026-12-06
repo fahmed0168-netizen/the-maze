@@ -149,6 +149,7 @@
   #noiseBars { display:flex; gap:2px; align-items:flex-end; height:12px; }
   #noiseBars i { width:3px; background:#4a423a; display:block; }
   #noiseBars i.on { background:#c9a24a; }
+  #noiseTxt { font-size:9px; letter-spacing:.16em; color:#f0a53c; }
   #piecesHud { position:absolute; bottom:16px; right:16px; padding:7px 12px; font-size:9.5px; letter-spacing:.2em; color:#b9a86a; }
   #peekHud { position:absolute; bottom:16px; left:50%; transform:translateX(-50%); font-size:9px; letter-spacing:.3em; color:#6d645c; }
   #prompt { position:absolute; bottom:19%; left:50%; transform:translateX(-50%); font-size:12.5px; letter-spacing:.16em; color:#f0e7dc;
@@ -263,6 +264,82 @@
   body.touch #mFull { right:10px; top:10px; width:40px; height:40px; }
 
   #clickBlocker { position:absolute; top:0; left:0; width:100%; height:100%; z-index:5; }
+
+  /* ============================================================
+     v3 THEME - cold concrete + amber torch
+     ============================================================ */
+  html,body{ background:#04060a; color:#c6d1da; font-family:'Segoe UI',system-ui,'Trebuchet MS',sans-serif; }
+  .screen{ background:radial-gradient(120% 85% at 50% -12%, #0e1c26 0%, #070c11 46%, #020406 100%); }
+  .screen::before{ background:radial-gradient(circle at 20% 16%, rgba(240,165,60,.10), transparent 44%), radial-gradient(circle at 80% 76%, rgba(38,120,150,.16), transparent 50%); }
+  .screen::after{ opacity:.32; background:repeating-linear-gradient(0deg, rgba(255,255,255,.03) 0 1px, transparent 1px 4px); }
+  .title{ letter-spacing:.2em; color:#f4f7f9; text-shadow:0 0 44px rgba(240,165,60,.30);
+    background:linear-gradient(180deg,#ffffff 0%,#dfe7ec 42%,#76848f 100%); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; }
+  .subtitle{ color:#6d7b86; letter-spacing:.4em; font-size:11px; }
+  .rule{ background:linear-gradient(90deg,transparent,#f0a53c,transparent); }
+  .rule::after{ background:#f0a53c; box-shadow:0 0 12px #f0a53c; }
+  .verTag,.hintTag{ color:#3d4952; }
+
+  .btn{ width:330px; padding:16px 0; font-size:12.5px; letter-spacing:.3em; color:#c2ced8;
+    background:linear-gradient(180deg, rgba(19,27,34,.95), rgba(7,11,15,.95)); border:1px solid #1f2c36; }
+  .btn::before{ background:linear-gradient(90deg,transparent,rgba(240,165,60,.16),transparent); }
+  .btn:hover{ color:#fff; border-color:#f0a53c; box-shadow:0 0 30px rgba(240,165,60,.22), inset 0 0 22px rgba(240,165,60,.07); }
+  .btn.primary{ border-color:#c98a2e; color:#fff7ea; background:linear-gradient(180deg, rgba(92,60,18,.96), rgba(22,15,8,.96)); }
+  .btn.primary:hover{ box-shadow:0 0 40px rgba(240,165,60,.45); }
+  .btn.ghost{ width:230px; padding:12px 0; font-size:11px; color:#8a97a2; border-color:#1b2731; }
+  .btn small{ color:#75828d; }
+  #menuBest{ color:#66737d; }
+  #menuBest b{ color:#f0a53c; }
+
+  /* ---------- mode select ---------- */
+  .modeKicker{ font-size:10px; letter-spacing:.46em; color:#6f7d88; text-transform:uppercase; margin-bottom:24px; }
+  .modeCards{ display:flex; gap:22px; flex-wrap:wrap; justify-content:center; }
+  .modeCard{ position:relative; width:296px; min-height:216px; padding:26px 24px 34px; text-align:left; cursor:pointer;
+    background:linear-gradient(180deg, rgba(18,26,33,.94), rgba(6,10,14,.96)); border:1px solid #1f2c36; color:#c6d1da;
+    transition:transform .18s cubic-bezier(.2,.9,.3,1.2), border-color .18s, box-shadow .22s; overflow:hidden; font-family:inherit; }
+  .modeCard:hover{ transform:translateY(-4px); border-color:#f0a53c; box-shadow:0 22px 50px rgba(0,0,0,.6), 0 0 34px rgba(240,165,60,.18); }
+  .modeCard h3{ font-size:19px; letter-spacing:.24em; color:#f4f7f9; margin-bottom:12px; font-weight:700; }
+  .modeCard p{ font-size:11.5px; line-height:1.85; color:#8593a0; letter-spacing:.04em; }
+  .modeCard .tagline{ position:absolute; left:24px; bottom:16px; font-size:9px; letter-spacing:.3em; color:#f0a53c; }
+  .modeCard.off{ cursor:not-allowed; opacity:.6; }
+  .modeCard.off:hover{ transform:none; border-color:#1f2c36; box-shadow:none; }
+  .modeCard.off h3{ color:#7c8893; }
+  .modeCard .ribbon{ position:absolute; top:15px; right:-40px; transform:rotate(38deg); background:#f0a53c; color:#100c06;
+    font-size:8.5px; letter-spacing:.2em; padding:4px 46px; font-weight:700; }
+
+  /* ---------- difficulty ---------- */
+  #diffScreen{ justify-content:flex-start; }
+  .diffTop{ padding-top:3.2vh; text-align:center; }
+  .diffKicker{ color:#6f7d88; }
+  #diffTag{ color:#93a1ad; font-size:11.5px; letter-spacing:.22em; height:18px; margin-top:8px; }
+  .diffGrid{ display:flex; gap:9px; margin-top:2vh; flex-wrap:wrap; justify-content:center; width:min(1010px,94vw); }
+  .diffCard{ width:152px; padding:12px 8px 10px; text-align:center; cursor:pointer; color:#93a1ad; font-family:inherit;
+    background:linear-gradient(180deg, rgba(16,23,29,.9), rgba(6,10,13,.92)); border:1px solid #1c2831; transition:.16s; }
+  .diffCard:hover{ border-color:#3d5866; color:#d5dee6; }
+  .diffCard b{ display:block; font-size:11px; letter-spacing:.2em; color:#cfd9e2; font-weight:600; }
+  .diffCard i{ display:block; font-style:normal; font-size:9px; letter-spacing:.12em; color:#71808c; margin-top:6px; }
+  .diffCard em{ display:block; font-style:normal; font-size:9px; letter-spacing:.12em; color:#f0a53c; margin-top:3px; }
+  .diffCard.on{ border-color:#f0a53c; background:linear-gradient(180deg, rgba(52,34,10,.85), rgba(14,10,5,.95)); box-shadow:0 0 26px rgba(240,165,60,.22); }
+  .diffCard.on b{ color:#fff3df; }
+  .diffStage{ position:relative; width:min(640px,86vw); height:min(392px,44vh); margin:1.6vh auto 0; display:flex; align-items:center; justify-content:center; }
+  #diffCanvas{ width:100%; height:100%; display:block; }
+  .diffMeta{ display:flex; gap:12px; justify-content:center; margin-top:1.6vh; flex-wrap:wrap; }
+  .statChip{ min-width:104px; padding:8px 12px; text-align:center; background:rgba(12,18,23,.75); border:1px solid #1b2731; }
+  .statChip b{ display:block; font-size:15px; color:#e8eef3; letter-spacing:.04em; }
+  .statChip span{ font-size:8.5px; letter-spacing:.24em; color:#6d7b86; text-transform:uppercase; }
+  .diffActions{ display:flex; gap:12px; margin-top:2.2vh; padding-bottom:2vh; }
+  .diffActions .btn{ width:200px; margin:0; }
+
+  /* ---------- HUD v3 ---------- */
+  .hudCard{ background:linear-gradient(180deg, rgba(12,18,23,.78), rgba(5,8,11,.68)); border:1px solid rgba(255,255,255,.07); }
+  #keysHud{ padding:9px 13px 10px; min-width:140px; max-width:250px; }
+  #keySlots{ display:flex; flex-wrap:wrap; gap:4px; margin-top:7px; max-width:220px; }
+  .keySlot{ width:11px; height:15px; border:1px solid #3d4750; background:rgba(0,0,0,.45); }
+  .keySlot.got{ border-color:#f0a53c; background:linear-gradient(180deg,#f7c766,#a8701c); box-shadow:0 0 10px rgba(240,165,60,.6); }
+  #keysCount{ color:#e0a94e; }
+  #objective{ border-left:2px solid #f0a53c; }
+  #prompt{ border-left:2px solid #f0a53c; }
+  #toast{ border-top:2px solid #f0a53c; }
+  #crosshair{ background:rgba(255,222,170,.75); }
 </style>
 </head>
 <body>
@@ -279,10 +356,6 @@
     <div id="keySlots"></div>
     <div id="keysCount">0 / 4</div>
   </div>
-  <div id="codeHud" class="hudCard">
-    <div class="lab">EXIT CODE</div>
-    <div id="codeVal">----</div>
-  </div>
   <div id="objective" class="hudCard"></div>
   </div>
   <div id="batteryHud" class="hudCard">
@@ -290,7 +363,7 @@
     <div id="batteryBarOuter"><div id="batteryBar"></div></div>
   </div>
   <div id="warnIcon" class="hidden">&#9760;</div>
-  <div id="noiseIndicator" class="hudCard">NOISE <div id="noiseBars"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+  <div id="noiseIndicator" class="hudCard">NOISE <div id="noiseBars"><i></i><i></i><i></i><i></i><i></i><i></i></div><span id="noiseTxt"></span></div>
   <div id="piecesHud" class="hidden hudCard"></div>
   <div id="peekHud">Q PEEK LEFT &nbsp;·&nbsp; E PEEK RIGHT</div>
   <div id="prompt" class="hidden"></div>
@@ -310,39 +383,57 @@
   <div class="menuCol">
     <div class="brand">
       <div class="title">THE MAZE</div>
-      <div class="subtitle">It hears you · It hunts you · Escape</div>
+      <div class="subtitle">find the keys &middot; open the door &middot; do not be caught</div>
       <div class="rule"></div>
     </div>
-    <button class="btn primary" id="btnPlay">PLAY<small>choose your difficulty</small></button>
+    <button class="btn primary" id="btnPlay">PLAY<small>pick a mode</small></button>
     <button class="btn" id="btnSettings">SETTINGS</button>
     <button class="btn" id="btnControls">CONTROLS</button>
     <button class="btn ghost" id="btnQuit">QUIT</button>
     <div id="menuBest"></div>
   </div>
   <div class="hintTag">ESC PAUSES</div>
-  <div class="verTag">THE MAZE · v2.0</div>
+  <div class="verTag">THE MAZE &middot; v3.0</div>
+</div>
+
+<div id="modeScreen" class="screen hidden">
+  <div class="modeKicker">Select mode</div>
+  <div class="modeCards">
+    <button class="modeCard" id="modeFindKeys">
+      <h3>FIND KEYS</h3>
+      <p>Keys are scattered across a huge maze. Collect every one of them, then reach the door and get out. How many keys, and how many things are hunting you, depends on the difficulty.</p>
+      <div class="tagline">PLAY</div>
+    </button>
+    <button class="modeCard off" id="modeConstruction">
+      <div class="ribbon">SOON</div>
+      <h3>UNDER CONSTRUCTION</h3>
+      <p>This mode is still being built. It will open in a later update.</p>
+      <div class="tagline">LOCKED</div>
+    </button>
+  </div>
+  <div style="margin-top:26px"><button class="btn ghost" id="modeBack">BACK</button></div>
 </div>
 
 <div id="diffScreen" class="screen hidden">
   <div class="diffTop">
     <div class="diffKicker">Select difficulty</div>
-    <div id="diffNameWrap"><div id="diffName">MEDIUM</div></div>
-    <div id="diffTag">The house is listening</div>
+    <div id="diffTag">One hunter. Slower than your sprint.</div>
   </div>
-  <div class="diffStage">
-    <button class="arrowBtn l" id="diffPrev" aria-label="previous difficulty">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M15 5 L8 12 L15 19"/></svg>
-    </button>
-    <canvas id="diffCanvas"></canvas>
-    <button class="arrowBtn r" id="diffNext" aria-label="next difficulty">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 5 L16 12 L9 19"/></svg>
-    </button>
+  <div class="diffGrid" id="diffGrid">
+    <button class="diffCard" data-key="practice"><b>PRACTICE</b><i>no monster</i><em>8 keys</em></button>
+    <button class="diffCard" data-key="easy"><b>EASY</b><i>1 monster</i><em>8 keys</em></button>
+    <button class="diffCard" data-key="normal"><b>NORMAL</b><i>1 monster, faster</i><em>12 keys</em></button>
+    <button class="diffCard" data-key="hard"><b>HARD</b><i>1 monster, very fast</i><em>18 keys</em></button>
+    <button class="diffCard" data-key="nightmare"><b>NIGHTMARE</b><i>2 monsters</i><em>18 keys</em></button>
+    <button class="diffCard" data-key="hell"><b>HELL</b><i>2 monsters, faster than you</i><em>24 keys</em></button>
   </div>
+  <div class="diffStage"><canvas id="diffCanvas"></canvas></div>
   <div class="diffMeta">
-    <div class="statChip"><b id="dmPuzzles">5</b><span>Puzzles</span></div>
-    <div class="statChip"><b id="dmClosets">7</b><span>Closets</span></div>
-    <div class="statChip"><b id="dmVision">12m</b><span>Its sight</span></div>
-    <div class="statChip"><b id="dmBreath">26s</b><span>Hold breath</span></div>
+    <div class="statChip"><b id="dmKeys">8</b><span>Keys</span></div>
+    <div class="statChip"><b id="dmMonsters">0</b><span>Hunters</span></div>
+    <div class="statChip"><b id="dmSpeed">none</b><span>Its speed</span></div>
+    <div class="statChip"><b id="dmVents">12</b><span>Vents</span></div>
+    <div class="statChip"><b id="dmVision">-</b><span>Its sight</span></div>
   </div>
   <div class="diffActions">
     <button class="btn ghost" id="diffBack">BACK</button>
@@ -582,10 +673,20 @@ const WALL_H = 3.4;
 const PI = Math.PI;
 
 const DIFF = {
-  easy:   { label:'EASY',   puzzles:4, patrolSpeed:1.7, chaseSpeed:2.9, hearMult:0.7, visionRange:9,  loseSightTime:2.5, searchTime:8,  closets:10, batteries:14, breathTime:18, monsterPause:[2,5] },
-  medium: { label:'MEDIUM', puzzles:5, patrolSpeed:2.1, chaseSpeed:3.7, hearMult:1.0, visionRange:12, loseSightTime:3.5, searchTime:14, closets:7,  batteries:10, breathTime:26, monsterPause:[3,6] },
-  hard:   { label:'HARD',   puzzles:6, patrolSpeed:2.5, chaseSpeed:4.5, hearMult:1.45,visionRange:15, loseSightTime:5,   searchTime:22, closets:4,  batteries:6,  breathTime:34, monsterPause:[3,7] }
+  practice:  { label:'PRACTICE',  keys:8,  monsters:0, patrolSpeed:1.7, chaseSpeed:2.9, hearMult:0.55, visionRange:0,  loseSightTime:2.5, searchTime:8,  vents:14, batteries:22, breathTime:18, monsterPause:[2,5],
+               tag:'No monster. Learn the maze.', short:'no monster' },
+  easy:      { label:'EASY',      keys:8,  monsters:1, patrolSpeed:1.7, chaseSpeed:2.9, hearMult:0.70, visionRange:9,  loseSightTime:2.5, searchTime:9,  vents:14, batteries:18, breathTime:18, monsterPause:[2,5],
+               tag:'One hunter. Slower than your sprint.', short:'1 monster' },
+  normal:    { label:'NORMAL',    keys:12, monsters:1, patrolSpeed:2.1, chaseSpeed:3.7, hearMult:1.00, visionRange:12, loseSightTime:3.5, searchTime:14, vents:12, batteries:16, breathTime:26, monsterPause:[3,6],
+               tag:'One hunter, faster. It hears more.', short:'1 monster, faster' },
+  hard:      { label:'HARD',      keys:18, monsters:1, patrolSpeed:2.5, chaseSpeed:4.6, hearMult:1.45, visionRange:15, loseSightTime:5,   searchTime:22, vents:10, batteries:14, breathTime:34, monsterPause:[3,7],
+               tag:'One hunter that almost matches your sprint.', short:'1 monster, very fast' },
+  nightmare: { label:'NIGHTMARE', keys:18, monsters:2, patrolSpeed:2.5, chaseSpeed:4.6, hearMult:1.45, visionRange:15, loseSightTime:5,   searchTime:22, vents:9,  batteries:12, breathTime:34, monsterPause:[3,7],
+               tag:'Two hunters at HARD speed.', short:'2 monsters' },
+  hell:      { label:'HELL',      keys:24, monsters:2, patrolSpeed:3.0, chaseSpeed:6.4, hearMult:1.75, visionRange:18, loseSightTime:7,   searchTime:30, vents:8,  batteries:10, breathTime:44, monsterPause:[4,8],
+               tag:'Two hunters faster than you can sprint.', short:'2 monsters, faster than you' }
 };
+
 
 const NOISE = { walk:4.5, run:10, crouch:1.6, jump:6, land:7.5, drop:9, closet:5, interact:3.5 };
 
@@ -613,7 +714,7 @@ const G = {
   player:null, monster:null,
   interactables:[], closets:[], batteries:[], puzzles:[], notes:[],
   exitDoor:null,
-  keys:0, keysNeeded:4,
+  keys:0, keysNeeded:8, worldKeys:[], monsters:[],
   time:0, startTime:0,
   settings: {},
   gfx:{}, ambient:null, sun:null, dust:null,
@@ -895,7 +996,7 @@ function generateMaze(diffKey){
 
 function tryGenerateMaze(diffKey){
   const diff = DIFF[diffKey];
-  const W = 25, H = 25;
+  const W = 81, H = 81;        // v3: 6561 cells, ~10x the floor area of the old 25x25
   const grid = [];
   for(let z=0;z<H;z++){ grid.push(new Array(W).fill(1)); }
 
@@ -919,7 +1020,7 @@ function tryGenerateMaze(diffKey){
 
   // --- knock out some extra walls to create loops ---
   let loops=0, guard=0;
-  while(loops<14 && guard<300){
+  while(loops<70 && guard<2200){
     guard++;
     const x=randInt(1,W-2), z=randInt(1,H-2);
     if(grid[z][x]!==1) continue;
@@ -940,11 +1041,11 @@ function tryGenerateMaze(diffKey){
 
   // --- carve rooms (must stay connected) ---
   const rooms=[];
-  const roomCount = 8;
+  const roomCount = 34;
   guard=0;
   while(rooms.length<roomCount && guard<500){
     guard++;
-    const rw = choice([3,3,3,5]), rh = choice([3,3,3,5]);
+    const rw = choice([3,3,5,5,7]), rh = choice([3,3,5,5,7]);
     const rx = randInt(1, W-rw-1), rz = randInt(1, H-rh-1);
     // no overlap with existing rooms (+1 margin)
     let ok=true;
@@ -984,15 +1085,25 @@ function tryGenerateMaze(diffKey){
   }
   const exitCell = choice(far.filter(c=>distFromSpawn[c[1]][c[0]]>=maxD*0.85).concat(far));
 
-  // monster spawn: moderately far from player spawn
+  // monster spawns: far enough that you get a head start, and apart from each other
   const monCandidates = floorCells.filter(c=>{
     const d=distFromSpawn[c[1]][c[0]];
-    return d>=12 && d<=40 && !(c[0]===exitCell[0]&&c[1]===exitCell[1]);
+    return d>=26 && d<=96 && !(c[0]===exitCell[0]&&c[1]===exitCell[1]);
   });
-  const monsterSpawn = monCandidates.length?choice(monCandidates):choice(floorCells);
+  const spawnPool = shuffle(monCandidates.length?monCandidates:floorCells.slice());
+  const wantMonsters = Math.max(0, diff.monsters||0);
+  const monsterSpawns = [];
+  for(let i=0;i<spawnPool.length && monsterSpawns.length<wantMonsters;i++){
+    const c=spawnPool[i];
+    let ok=true;
+    for(let j=0;j<monsterSpawns.length;j++) if(dist2(c[0],c[1],monsterSpawns[j][0],monsterSpawns[j][1])<22) ok=false;
+    if(ok) monsterSpawns.push(c);
+  }
+  if(monsterSpawns.length<wantMonsters) return null;
+  const monsterSpawn = monsterSpawns[0] || spawn;
 
   // --- puzzle rooms: pick rooms spread apart ---
-  const nPuzzles = diff.puzzles;
+  const nPuzzles = 0;          // v3: keys replaced the puzzle machines
   const shuffledRooms = shuffle(rooms.slice());
   const pickedRooms=[];
   for(let i=0;i<shuffledRooms.length && pickedRooms.length<nPuzzles;i++){
@@ -1017,7 +1128,7 @@ function tryGenerateMaze(diffKey){
   const key=(x,z)=>x+','+z;
   reserved.add(key(spawn[0],spawn[1]));
   reserved.add(key(exitCell[0],exitCell[1]));
-  reserved.add(key(monsterSpawn[0],monsterSpawn[1]));
+  monsterSpawns.forEach(ms=>reserved.add(key(ms[0],ms[1])));
   puzzleRooms.forEach(pr=>reserved.add(key(pr.room.cx,pr.room.cz)));
 
   // --- closets ---
@@ -1027,7 +1138,7 @@ function tryGenerateMaze(diffKey){
   const DIRS=[['N',0,-1],['S',0,1],['W',-1,0],['E',1,0]];
   const OPP={N:'S',S:'N',W:'E',E:'W'};
   const closetCells=[];
-  const wantClosets=diff.closets;
+  const wantClosets=diff.vents;
   const closetCand=[];
   shuffle(floorCells.slice()).forEach(c=>{
     if(reserved.has(key(c[0],c[1]))) return;
@@ -1056,9 +1167,36 @@ function tryGenerateMaze(diffKey){
   }
   if(batteryCells.length<diff.batteries) return null;
 
+  // --- keys: spread over the whole map with farthest-point sampling, so no two sit together
+  const wantKeys = Math.max(1, diff.keys||8);
+  const keyCells = [];
+  const keyPool = floorCells.filter(c=>!reserved.has(key(c[0],c[1]))
+      && distFromSpawn[c[1]][c[0]]>=10                       // never right on top of the start
+      && !(Math.abs(c[0]-exitCell[0])<=2 && Math.abs(c[1]-exitCell[1])<=2));
+  if(keyPool.length >= wantKeys){
+    let bi=0, bd=-1;
+    for(let i=0;i<keyPool.length;i++){ const d=distFromSpawn[keyPool[i][1]][keyPool[i][0]]; if(d>bd){ bd=d; bi=i; } }
+    keyCells.push(keyPool[bi]);
+    const near = keyPool.map(c=>dist2(c[0],c[1],keyPool[bi][0],keyPool[bi][1]));
+    while(keyCells.length < wantKeys){
+      let mi=-1, md=-1;
+      for(let i=0;i<keyPool.length;i++) if(near[i]>md){ md=near[i]; mi=i; }
+      if(mi<0 || md<=0) break;
+      const pick=keyPool[mi];
+      keyCells.push(pick); near[mi]=-1;
+      for(let i=0;i<keyPool.length;i++){
+        if(near[i]<0) continue;
+        const d=dist2(keyPool[i][0],keyPool[i][1],pick[0],pick[1]);
+        if(d<near[i]) near[i]=d;
+      }
+    }
+  }
+  if(keyCells.length < wantKeys) return null;
+
   return { grid:grid, W:W, H:H, rooms:rooms, spawn:spawn, exitCell:exitCell,
-           monsterSpawn:monsterSpawn, puzzleRooms:puzzleRooms,
-           closetCells:closetCells, batteryCells:batteryCells, distFromSpawn:distFromSpawn };
+           monsterSpawn:monsterSpawn, monsterSpawns:monsterSpawns, puzzleRooms:puzzleRooms,
+           closetCells:closetCells, batteryCells:batteryCells, keyCells:keyCells,
+           distFromSpawn:distFromSpawn };
 }
 
 function connectRoom(grid,W,H,room){
@@ -1268,7 +1406,7 @@ function mergeGeos(geos, material){
 }
 
 function disposeWorld(){
-  G.interactables=[]; G.closets=[]; G.batteries=[]; G.puzzles=[]; G.notes=[]; G.solids=[]; G.flickerLights=[];
+  G.interactables=[]; G.closets=[]; G.batteries=[]; G.puzzles=[]; G.notes=[]; G.solids=[]; G.flickerLights=[]; G.worldKeys=[];
   G.exitDoor=null; G.inCloset=null; G.encounter=null; G.cans=[]; G.shelves=[];
   if(!G.scene) return;
   G.scene.traverse(o=>{ if(o.geometry) o.geometry.dispose(); if(o.material){ (Array.isArray(o.material)?o.material:[o.material]).forEach(m=>{ if(m.map)m.map.dispose(); m.dispose(); }); } });
@@ -1283,7 +1421,7 @@ function buildWorld(){
   scene.background=new THREE.Color(0x020204);
   scene.fog=new THREE.Fog(0x020204, 1.5, LITE?11:17);
 
-  G.ambient=new THREE.AmbientLight(0x191b26, 1.05); scene.add(G.ambient);
+  G.ambient=new THREE.AmbientLight(0x171a24, 0.80); scene.add(G.ambient);
   if(!G.dust&&!LITE){ const dg=new THREE.BufferGeometry(); const dp=new Float32Array(160*3);
     for(let i=0;i<160;i++){ dp[i*3]=rand(0,m.W*CELL); dp[i*3+1]=rand(0.2,3.2); dp[i*3+2]=rand(0,m.H*CELL); }
     dg.setAttribute('position',new THREE.BufferAttribute(dp,3));
@@ -1342,49 +1480,56 @@ function buildWorld(){
     G.flickerLights.push({light:l, bulb:bulb, base:0.6, t:rand(0,10), offT:0});
   });
 
-  // --- closets ---
-  const wood=woodTexture();
-  const woodMat=new THREE.MeshLambertMaterial({map:wood});
-  const woodDark=new THREE.MeshLambertMaterial({color:0x2b1d11});
-  const crateMat=new THREE.MeshLambertMaterial({map:wood,color:0x6b5a4a});
+  // --- vents: the hiding spots (v3 replaced the old wooden closets) ---
+  const ventMetal=new THREE.MeshLambertMaterial({color:0x39424a, emissive:0x05080a});
+  const ventRust=new THREE.MeshLambertMaterial({color:0x4a3a2c, emissive:0x0a0704});
+  const ventDark=new THREE.MeshLambertMaterial({color:0x080a0c, emissive:0x010102});
   m.closetCells.forEach(cc=>{
     const grp=new THREE.Group();
-    const w=1.5,h=2.5,d=0.95;
-    const carcass=[];
-    const addBox=(sx,sy,sz,px,py,pz)=>{ const g=new THREE.BoxGeometry(sx,sy,sz); g.translate(px,py,pz); carcass.push(g); };
-    addBox(w,h,0.08, 0,h/2,-d/2+0.04);      // back
-    addBox(0.08,h,d, -w/2+0.04,h/2,0);      // sides
-    addBox(0.08,h,d,  w/2-0.04,h/2,0);
-    addBox(w,0.08,d, 0,h-0.04,0);           // top
-    addBox(w,0.1,d,  0,0.05,0);             // base
-    grp.add(mergeGeos(carcass, woodMat));
-    // door hinged on left
-    const doorPivot=new THREE.Group(); doorPivot.position.set(-w/2+0.05,0,d/2-0.02);
-    const door=new THREE.Mesh(new THREE.BoxGeometry(w-0.1,h-0.12,0.06),woodMat);
-    door.position.set((w-0.1)/2,h/2,0);
-    doorPivot.add(door); grp.add(doorPivot);
-    const knob=new THREE.Mesh(new THREE.SphereGeometry(0.045,6,6), new THREE.MeshBasicMaterial({color:0x8a8a8a}));
-    knob.position.set(w-0.25,h/2,0.06); doorPivot.add(knob);
-
-    // push the cabinet flush against the wall behind it so the cell stays walkable
+    const w=1.35, h=1.72, d=0.5;
+    const frame=[];
+    const addBox=(sx,sy,sz,px,py,pz)=>{ const g=new THREE.BoxGeometry(sx,sy,sz); g.translate(px,py,pz); frame.push(g); };
+    addBox(w,0.13,0.24, 0,h-0.065,0);
+    addBox(w,0.13,0.24, 0,0.065,0);
+    addBox(0.13,h,0.24, -w/2+0.065,h/2,0);
+    addBox(0.13,h,0.24,  w/2-0.065,h/2,0);
+    grp.add(mergeGeos(frame, ventMetal));
+    // the dark throat behind the grille
+    const hole=new THREE.Mesh(new THREE.BoxGeometry(w-0.2,h-0.22,0.02), ventDark);
+    hole.position.set(0,h/2,-d/2+0.07); grp.add(hole);
+    // slats on a pivot, so they can slide aside
+    const doorPivot=new THREE.Group();
+    const slatGeos=[];
+    const nSlats=8;
+    for(let i=0;i<nSlats;i++){
+      const g=new THREE.BoxGeometry(w-0.22,0.115,0.05);
+      g.translate(0, 0.2 + i*((h-0.42)/nSlats), 0.03);
+      slatGeos.push(g);
+    }
+    doorPivot.add(mergeGeos(slatGeos, ventMetal));
+    grp.add(doorPivot);
+    const screwGeo=new THREE.SphereGeometry(0.035,6,5);
+    [[-w/2+0.14,h-0.16],[w/2-0.14,h-0.16],[-w/2+0.14,0.16],[w/2-0.14,0.16]].forEach(q=>{
+      const sc=new THREE.Mesh(screwGeo, ventRust); sc.position.set(q[0],q[1],0.07); grp.add(sc);
+    });
+    // pushed flush into the wall behind it
     const backDir={N:[0,1],S:[0,-1],W:[1,0],E:[-1,0]}[cc.facing];
-    const push=CELL/2 - d/2 - 0.03;
+    const push=CELL/2 - d/2 - 0.02;
     const wx=cc.x*CELL + backDir[0]*push, wz=cc.z*CELL + backDir[1]*push;
-    // rotate so door faces the open direction
     const rot={N:PI, S:0, W:-PI/2, E:PI/2}[cc.facing];
     grp.rotation.y=rot;
     grp.position.set(wx,0,wz);
     scene.add(grp);
-
     const hx=(cc.facing==='E'||cc.facing==='W')?d/2:w/2;
     const hz=(cc.facing==='E'||cc.facing==='W')?w/2:d/2;
-    const closet={ x:wx, z:wz, cx:cc.x, cz:cc.z, facing:cc.facing, group:grp, doorPivot:doorPivot,
-                   open:0, target:0, occupied:false, solid:{minX:wx-hx,maxX:wx+hx,minZ:wz-hz,maxZ:wz+hz} };
-    G.closets.push(closet);
-    G.solids.push(closet.solid);
-    addInteractable({ kind:'closet', x:wx, z:wz, radius:2.1, data:closet,
-      prompt:()=>G.inCloset===closet ? (G.encounter?'':('['+keyTag('interact','F')+'] Get out')) : '['+keyTag('interact','F')+'] Hide in closet',
-      onInteract:()=>toggleCloset(closet) });
+    const vent={ x:wx, z:wz, cx:cc.x, cz:cc.z, facing:cc.facing, group:grp, doorPivot:doorPivot,
+                 open:0, target:0, occupied:false, isVent:true,
+                 solid:{minX:wx-hx,maxX:wx+hx,minZ:wz-hz,maxZ:wz+hz} };
+    G.closets.push(vent);
+    G.solids.push(vent.solid);
+    addInteractable({ kind:'vent', x:wx, z:wz, radius:2.1, data:vent,
+      prompt:()=>G.inCloset===vent ? (G.encounter?'':('['+keyTag('interact','F')+'] Get out')) : '['+keyTag('interact','F')+'] Slip into the vent',
+      onInteract:()=>toggleCloset(vent) });
   });
 
   // --- batteries ---
@@ -1403,10 +1548,40 @@ function buildWorld(){
       onInteract:()=>{ bat.taken=true; grp.visible=false; AudioSys.pickup(); G.player.addBattery(40); toast('Battery +40%'); } });
   });
 
+  // --- the keys you came for ---
+  const gold=new THREE.MeshLambertMaterial({color:0xd8b45c, emissive:0x3a2a08});
+  const goldGlow=new THREE.MeshBasicMaterial({color:0xffd88a, transparent:true, opacity:0.07, depthWrite:false});
+  G.worldKeys=[];
+  (m.keyCells||[]).forEach(c=>{
+    const grp=new THREE.Group();
+    const ring=new THREE.Mesh(new THREE.TorusGeometry(0.14,0.035,8,16), gold);
+    ring.rotation.x=PI/2; grp.add(ring);
+    const shaft=new THREE.Mesh(new THREE.BoxGeometry(0.04,0.04,0.36), gold); shaft.position.z=0.21; grp.add(shaft);
+    const bit1=new THREE.Mesh(new THREE.BoxGeometry(0.04,0.12,0.045), gold); bit1.position.set(0,-0.045,0.34); grp.add(bit1);
+    const bit2=new THREE.Mesh(new THREE.BoxGeometry(0.04,0.09,0.045), gold); bit2.position.set(0,-0.03,0.25); grp.add(bit2);
+    const halo=new THREE.Mesh(new THREE.SphereGeometry(0.45,10,8), goldGlow); grp.add(halo);
+    const px=c[0]*CELL, pz=c[1]*CELL;
+    grp.position.set(px,0.62,pz);
+    scene.add(grp);
+    const k={mesh:grp, x:px, z:pz, taken:false, t:rand(0,6)};
+    G.worldKeys.push(k);
+    addInteractable({ kind:'key', x:px, z:pz, radius:2.0, data:k,
+      prompt:()=>'['+keyTag('interact','F')+'] Take key',
+      enabled:()=>!k.taken,
+      onInteract:()=>{
+        k.taken=true; grp.visible=false; G.keys++;
+        AudioSys.pickup(); updateKeysHud();
+        toast('Key '+G.keys+' / '+G.keysNeeded, 1.6);
+        emitNoise(px,pz,NOISE.interact,'interact');
+      } });
+  });
+
   // --- exit door ---
   buildExit(m);
 
   // --- abandoned furniture / debris in rooms ---
+  const woodDark=new THREE.MeshLambertMaterial({color:0x2b1d11});
+  const crateMat=new THREE.MeshLambertMaterial({color:0x6b5a4a});
   m.rooms.forEach(r=>{
     const n=LITE?1:randInt(2,4);
     for(let i=0;i<n;i++){
@@ -1492,8 +1667,7 @@ function buildExit(m){
   addInteractable({ kind:'exit', x:wx, z:wz, radius:2.6,
     prompt:function(){
       if(G.keys<G.keysNeeded) return '['+keyTag('interact','F')+'] Exit door (locked, '+G.keys+'/'+G.keysNeeded+' keys)';
-      if(!G.codeOk) return '['+keyTag('interact','F')+'] Enter the exit code';
-      return '['+keyTag('interact','F')+'] Open the exit';
+      return '['+keyTag('interact','F')+'] Unlock the exit';
     },
     onInteract:function(){ tryExit(); } });
 }
@@ -1504,12 +1678,6 @@ function tryExit(){
     AudioSys.denied();
     const missing=G.keysNeeded-G.keys;
     toast('LOCKED — you need '+missing+' more key'+(missing>1?'s':'')+' ('+G.keys+'/'+G.keysNeeded+')', 3);
-    return;
-  }
-  if(!G.codeOk){
-    AudioSys.denied();
-    toast(G.knownCode?'The door wants the four-digit code.':'The door wants a four-digit code — find it.', 3);
-    if(typeof openKeypad==='function') openKeypad();
     return;
   }
   G.exitDoor.opening=true;
@@ -1544,7 +1712,7 @@ function updateWorld(dt){
     const prev=c.open;
     c.open=lerp(c.open,c.target,clamp(dt*6,0,1));
     if(Math.abs(c.open-c.target)<0.01) c.open=c.target;
-    c.doorPivot.rotation.y=c.open*1.8;
+    c.doorPivot.position.x=c.open*0.92;   // vent grille slides aside
     if(prev!==c.open && Math.abs(c.open-c.target)>0.05 && Math.random()<dt*4) AudioSys.doorCreak();
   }
   // exit opening animation
@@ -1576,6 +1744,14 @@ function updateWorld(dt){
       c.t+=dt;
       if(c.t>5){ G.scene.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh.material.dispose(); G.cans.splice(i,1); }
     }
+  }
+  // keys turn and hover so they catch the torch
+  if(G.worldKeys) for(let i=0;i<G.worldKeys.length;i++){
+    const k=G.worldKeys[i];
+    if(k.taken) continue;
+    k.t+=dt;
+    k.mesh.rotation.y+=dt*1.15;
+    k.mesh.position.y=0.62+Math.sin(k.t*1.7+i)*0.05;
   }
   // battery bob
   for(let i=0;i<G.batteries.length;i++){
@@ -1694,11 +1870,14 @@ class Player {
     this.battery=50; this.flashOn=false;
     this.pieces=[];       // collected puzzle pieces (puzzle 3)
     this.dead=false;
+    this.vx=0; this.vz=0;
     this.canCooldown=0;
 
     // flashlight
-    this.flash=new THREE.SpotLight(0xfff0d2, 0, 24, 0.46, 0.78, 1.35);
-    this.spill=new THREE.PointLight(0xffdcb0, 0, 5.5, 2);
+    /* a real torch beam: tight hot core, soft edge, long throw, physical falloff */
+    this.flash=new THREE.SpotLight(0xfff4e0, 0, 30, 0.34, 0.86, 1.25);
+    this.spill=new THREE.PointLight(0xffdcb0, 0, 8, 1.8);
+    this.beamYaw=0; this.beamPitch=0; this.swayT=0;
     this.flashTarget=new THREE.Object3D();
     G.scene.add(this.flash); G.scene.add(this.flashTarget); G.scene.add(this.spill);
     this.flash.target=this.flashTarget;
@@ -1733,6 +1912,7 @@ class Player {
 
   update(dt){
     if(this.dead) return;
+    const px0=this.x, pz0=this.z;
     if(this.canCooldown>0) this.canCooldown-=dt;
     const inCloset=!!G.inCloset;
     if(inCloset){ this.updateFlashlight(dt); this.updatePeek(dt); updateCamera(dt); return; }
@@ -1797,6 +1977,7 @@ class Player {
     }
     if(G.settings.bob) this.bobT+=dt*(this.running?11:(this.crouching?5:8));
 
+    this.vx=(this.x-px0)/Math.max(dt,1e-4); this.vz=(this.z-pz0)/Math.max(dt,1e-4);
     this.updateFlashlight(dt);
     this.updatePeek(dt);
     updateCamera(dt);
@@ -1816,7 +1997,7 @@ class Player {
       this.battery=Math.max(0,this.battery - dt*(100/260));
       if(this.battery<=0){ this.flashOn=false; AudioSys.click(); toast('Flashlight died'); }
     }
-    let target=this.flashOn?9.0:0;
+    let target=this.flashOn?10.0:0;
     if(this.flashOn && this.battery<20){
       this.flickerT-=dt;
       if(this.flickerT<=0){
@@ -1828,13 +2009,23 @@ class Player {
     if(G.inCloset) target*=0.3;   // pressed against the door: hold it dim so it does not blind you or glow through the slit
     this.flash.intensity=lerp(this.flash.intensity,target,clamp(dt*18,0,1));
     if(this.spill){
-      this.spill.intensity=lerp(this.spill.intensity,this.flash.intensity*0.11,clamp(dt*12,0,1));
+      this.spill.intensity=lerp(this.spill.intensity,this.flash.intensity*0.16,clamp(dt*12,0,1));
       this.spill.position.set(this.x,this.eyeY()-0.1,this.z);
     }
-    // position light at eye
+    // the beam is hand-held: it lags the camera a touch and drifts, so the circle of
+    // light slides across the walls instead of being welded to the crosshair
+    this.swayT+=dt;
+    const lag=clamp(dt*11,0,1);
+    this.beamYaw=angleLerp(this.beamYaw,this.yaw,lag);
+    this.beamPitch=lerp(this.beamPitch,this.pitch,lag);
+    const drift=(this.running?1.9:1)*0.010;
+    const swayX=Math.sin(this.swayT*1.7)*drift+Math.sin(this.bobT*2)*0.006*(this.bobAmt||0);
+    const swayY=Math.cos(this.swayT*1.3)*drift*0.8+Math.cos(this.bobT)*0.006*(this.bobAmt||0);
+    const cp=Math.cos(this.beamPitch+swayY), sp=Math.sin(this.beamPitch+swayY);
+    const sy=Math.sin(this.beamYaw+swayX), cy=Math.cos(this.beamYaw+swayX);
+    const dx=-sy*cp, dy=sp, dz=-cy*cp;
     this.flash.position.set(this.x,this.eyeY()-0.06,this.z);
-    const d=cameraDir();
-    this.flashTarget.position.set(this.x+d.x*10,this.eyeY()+d.y*10,this.z+d.z*10);
+    this.flashTarget.position.set(this.x+dx*15,this.eyeY()+dy*15,this.z+dz*15);
   }
 
   moveWithCollision(dx,dz){
@@ -1886,7 +2077,7 @@ function updateCamera(dt){
   const rx=Math.cos(p.yaw), rz=-Math.sin(p.yaw);   // camera right vector
   if(G.inCloset){
     const c=G.inCloset;
-    cam.position.set(c.x+rx*peek*0.6, 1.5, c.z+rz*peek*0.6);
+    cam.position.set(c.x+rx*peek*0.6, 1.18, c.z+rz*peek*0.6);
     cam.rotation.set(0,0,0,'YXZ');
     cam.rotation.y=p.yaw - (p.peekAmt||0)*0.22;
     cam.rotation.x=p.pitch*0.4;
@@ -1943,15 +2134,16 @@ function emitNoise(x,z,radius,type){
   if(G.state!=='playing') return;
   G.lastNoise={x:x,z:z,radius:radius,type:type,t:G.time};
   showNoiseIndicator(type);
-  if(G.monster) G.monster.hear(x,z,radius,type);
+  if(G.monsters && G.monsters.length){ for(let i=0;i<G.monsters.length;i++) G.monsters[i].hear(x,z,radius,type); }
+  else if(G.monster) G.monster.hear(x,z,radius,type);
 }
 
 let noiseIndTimer=null;
 function showNoiseIndicator(type){
-  const el=$('noiseIndicator');
-  const label={walk:'steps...',run:'LOUD FOOTSTEPS',crouch:'',jump:'thud',land:'heavy landing',drop:'crash!',closet:'door creak',interact:'noise',click:''}[type]||'noise';
+  const el=$('noiseTxt'); if(!el) return;
+  const label={walk:'steps...',run:'LOUD FOOTSTEPS',crouch:'',jump:'thud',land:'heavy landing',drop:'crash!',closet:'vent rattle',interact:'noise',click:''}[type]||'noise';
   if(!label){ el.textContent=''; return; }
-  el.textContent='♪ '+label;
+  el.textContent='\u266a '+label;
   if(noiseIndTimer) clearTimeout(noiseIndTimer);
   noiseIndTimer=setTimeout(()=>{ el.textContent=''; },1400);
 }
@@ -2003,16 +2195,17 @@ function toggleCloset(c){
     setTimeout(()=>{ if(!c.occupied) c.target=0; },900);
     AudioSys.doorCreak();
     emitNoise(c.x,c.z,NOISE.closet,'closet');
-    toast('You slip out of the closet',1.4);
+    toast('You slide back out of the vent',1.4);
     // stepping out in front of a watching monster is deadly — monster AI sees normally
   } else if(!G.inCloset){
-    const sawEntry = G.monster && G.monster.seesPlayerNow();
+    let watcher=null;
+    if(G.monsters) for(let i=0;i<G.monsters.length;i++){ if(G.monsters[i].seesPlayerNow()){ watcher=G.monsters[i]; break; } }
     G.inCloset=c; c.occupied=true; c.target=0.4; // door ajar: a slit to peek through
     AudioSys.doorCreak();
     emitNoise(c.x,c.z,NOISE.closet,'closet');
     G.player.yaw = closetLookYaw(c);
-    toast('You hide in the closet. Stay quiet.',2);
-    if(sawEntry){ G.monster.sawClosetEntry(c); }
+    toast('You pull yourself into the vent. Stay quiet.',2);
+    if(watcher){ watcher.sawClosetEntry(c); }
   }
 }
 
@@ -2023,8 +2216,8 @@ function closetLookYaw(c){
 }
 /* ================= MONSTER ================= */
 class Monster {
-  constructor(){
-    const mc=G.maze.monsterSpawn;
+  constructor(spawnCell){
+    const mc=spawnCell||G.maze.monsterSpawn;
     this.x=mc[0]*CELL; this.z=mc[1]*CELL;
     this.yaw=0;
     this.state='patrol';        // patrol | listen | investigate | search | chase | closet_watch
@@ -2039,6 +2232,7 @@ class Monster {
     this.stepT=0;
     this.vocalT=rand(6,14);
     this.speed=0;
+    this.lastX=this.x; this.lastZ=this.z; this.stuckT=0; this.huntBoost=0;
     this.buildMesh();
   }
 
@@ -2046,9 +2240,9 @@ class Monster {
     const grp=new THREE.Group();
     const hideMap=(typeof AssetLib!=='undefined'&&AssetLib.img.wall)?AssetLib.tex('wall',2,2):null;
     /* gaunt, dark, hunched silhouette: reads as a shape against the torch beam, not a grey mannequin */
-    const skin=new THREE.MeshLambertMaterial({color:0x1c1c24, emissive:0x030304, map:hideMap});
-    const skin2=new THREE.MeshLambertMaterial({color:0x22222b, emissive:0x040405, map:hideMap});
-    const bone=new THREE.MeshLambertMaterial({color:0x4a453c, emissive:0x0b0a08});
+    const skin=new THREE.MeshLambertMaterial({color:0x0e0e14, emissive:0x020203, map:hideMap});
+    const skin2=new THREE.MeshLambertMaterial({color:0x121219, emissive:0x020203, map:hideMap});
+    const bone=new THREE.MeshLambertMaterial({color:0x2e2b25, emissive:0x050504});
     const dark=new THREE.MeshLambertMaterial({color:0x0a0a0c, emissive:0x020203});
     const limb=(rt,rb,h,mat,seg)=>new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg||10),mat);
     const orb=(r,mat,sx,sy,sz,seg)=>{
@@ -2180,13 +2374,14 @@ class Monster {
     const effective=radius*G.diff.hearMult;
     if(d>effective) return;
     // heard something: investigate the approximate source (error grows with distance)
-    const err=clamp(d*0.15,0,2);
+    const err=d<4?0.3:clamp(d*0.10,0,3);   // a close noise is pinpointed, a distant one is a guess
     const tx=x+rand(-err,err), tz=z+rand(-err,err);
     const cell=cellOf(tx,tz);
     if(!gridFloor(tx,tz)){ const cc=this.cell(); cell[0]=cc[0]; cell[1]=cc[1]; }
     this.investigateCell=cell;
     this.setState('investigate');
     this.planPath(cell[0],cell[1]);
+    if(d<effective*0.4){ this.lastKnown={x:x,z:z}; }   // close enough to know exactly
     // if very close and loud, sometimes glance around on the spot
     if(d<effective*0.35) AudioSys.sniff();
   }
@@ -2224,6 +2419,16 @@ class Monster {
     if(!G.player) return;
     this.stateT+=dt;
     const p=G.player;
+    // anti-stuck: if a path is not actually moving it, throw it away and re-plan
+    const moved=dist2(this.x,this.z,this.lastX,this.lastZ);
+    this.lastX=this.x; this.lastZ=this.z;
+    if(this.path && this.speed>0.05 && moved<0.008) this.stuckT+=dt;
+    else this.stuckT=Math.max(0,this.stuckT-dt*2);
+    if(this.stuckT>1.1){
+      this.stuckT=0; this.path=null; this.repathT=0;
+      if(this.state==='chase' && G.player){ const c=cellOf(G.player.x,G.player.z); this.planPath(c[0],c[1]); }
+      else this.setState('listen');
+    }
 
     // --- vision / chase transitions ---
     const sees=this.seesPlayerNow();
@@ -2318,13 +2523,17 @@ class Monster {
     if(!this.path||this.pathIdx>=this.path.length){
       // pick a random reachable destination
       const m=G.maze, cur=this.cell();
-      for(let tries=0;tries<8;tries++){
-        const c=choice(m.batteryCells.concat([[m.spawn[0],m.spawn[1]],[m.exitCell[0],m.exitCell[1]]]));
-        // bias to far cells to roam sections
-        const target=Math.random()<0.5?c:[randInt(1,m.W-2),randInt(1,m.H-2)];
-        if(gridFloor(target[0]*CELL,target[1]*CELL) && dist2(cur[0],cur[1],target[0],target[1])>4){
+      // it patrols what matters: the keys, the exit, and the part of the maze you are in
+      const hotspots=[];
+      if(m.keyCells) for(let i=0;i<m.keyCells.length;i++) hotspots.push(m.keyCells[i]);
+      hotspots.push([m.exitCell[0],m.exitCell[1]]);
+      if(G.player) hotspots.push(cellOf(G.player.x,G.player.z));
+      for(let tries=0;tries<14;tries++){
+        const useHot=hotspots.length && Math.random()<0.6;
+        const target=useHot?choice(hotspots):[randInt(1,m.W-2),randInt(1,m.H-2)];
+        if(gridFloor(target[0]*CELL,target[1]*CELL) && dist2(cur[0],cur[1],target[0],target[1])>10){
           this.planPath(target[0],target[1]);
-          if(this.path) break;
+          if(this.path && this.path.length>2) break;
         }
       }
     }
@@ -2352,9 +2561,21 @@ class Monster {
     const m=G.maze;
     const base=this.lastKnown?cellOf(this.lastKnown.x,this.lastKnown.z):this.cell();
     this.searchSpots=[];
-    for(let i=0;i<4;i++){
-      const c=[clamp(base[0]+randInt(-4,4),1,m.W-2), clamp(base[1]+randInt(-4,4),1,m.H-2)];
+    // sweep outward from where it lost you
+    const rings=[2,4,6,9];
+    for(let i=0;i<rings.length;i++){
+      const r=rings[i];
+      const c=[clamp(base[0]+randInt(-r,r),1,m.W-2), clamp(base[1]+randInt(-r,r),1,m.H-2)];
       if(gridFloor(c[0]*CELL,c[1]*CELL)) this.searchSpots.push(c);
+    }
+    // then go and sit on the nearest key it can reach, in case you are collecting
+    if(m.keyCells){
+      let best=null,bd=1e9;
+      for(let i=0;i<m.keyCells.length;i++){
+        const k=m.keyCells[i], d=dist2(k[0],k[1],base[0],base[1]);
+        if(d>3 && d<bd){ bd=d; best=k; }
+      }
+      if(best) this.searchSpots.push(best);
     }
   }
 
@@ -2370,14 +2591,33 @@ class Monster {
 
   doChase(dt){
     const p=G.player;
+    // it winds up the longer the hunt lasts
+    this.huntBoost=Math.min(1,this.huntBoost+dt*0.45);
+    const speed=G.diff.chaseSpeed*(1+0.05*this.huntBoost);
     const target=this.lastKnown||{x:p.x,z:p.z};
     this.repathT-=dt;
     if(this.repathT<=0){
-      this.repathT=0.4;
-      const c=cellOf(target.x,target.z);
-      this.planPath(c[0],c[1]);
+      this.repathT=0.3;
+      // aim where you are going, not where you were
+      let tx=target.x, tz=target.z;
+      const close=dist2(this.x,this.z,p.x,p.z)<G.diff.visionRange*1.5;
+      if(close && !p.dead){ tx=p.x+(p.vx||0)*0.45; tz=p.z+(p.vz||0)*0.45; }
+      let c=cellOf(tx,tz);
+      if(!gridFloor(c[0]*CELL,c[1]*CELL)) c=cellOf(target.x,target.z);
+      if(gridFloor(c[0]*CELL,c[1]*CELL)) this.planPath(c[0],c[1]);
     }
-    this.moveAlongPath(dt,G.diff.chaseSpeed);
+    // when it can actually see you it cuts the corner instead of following the corridor
+    if(this.seesPlayerNow() && dist2(this.x,this.z,p.x,p.z)<9){
+      const dx=p.x-this.x, dz=p.z-this.z, d=Math.sqrt(dx*dx+dz*dz)||1;
+      const step=Math.min(d,speed*dt);
+      const nx=this.x+dx/d*step, nz=this.z+dz/d*step;
+      if(!monsterBlocked(nx,nz)){
+        this.x=nx; this.z=nz; this.speed=speed;
+        this.yaw=angleLerp(this.yaw,Math.atan2(-dx,-dz),dt*10);
+        return;
+      }
+    }
+    this.moveAlongPath(dt,speed);
   }
 
   doClosetWatch(dt){
@@ -2411,6 +2651,21 @@ function updateDanger(){
   }
   el.style.boxShadow='inset 0 0 220px rgba(140,0,0,'+(danger*0.55)+')';
   if(danger>=0.85) show(warn); else hide(warn);
+}
+
+function nearestMonster(){
+  if(!G.monsters || !G.monsters.length || !G.player) return null;
+  let best=null, bd=1e9;
+  for(let i=0;i<G.monsters.length;i++){
+    const m=G.monsters[i];
+    const d=dist2(m.x,m.z,G.player.x,G.player.z);
+    if(d<bd){ bd=d; best=m; }
+  }
+  return best;
+}
+function monsterBlocked(x,z){
+  if(!G.player) return false;
+  return G.player.collides(x,z,0.34);
 }
 
 /* ---------- caught ---------- */
@@ -2613,6 +2868,7 @@ function initHands(){
   HANDS.rig.rotation.set(0.12,0.10,-0.03);
   HANDS.rig.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; o.renderOrder=999;
     if(o.material){ o.material.depthTest=false; o.material.depthWrite=false; } } });
+  HANDS.rig.visible=false;              // v3: the torch itself is not drawn, only its light
   G.camera.add(HANDS.rig);
   if(G.scene && G.scene.children.indexOf(G.camera)<0) G.scene.add(G.camera);
 }
@@ -3690,133 +3946,204 @@ function drawSwitches(p,ctx,W,H,ui){
   if(p.msg) scrText(ui,ctx,p.msg,W/2,290,{align:'center',color:'#e07a6a',font:'13px monospace'});
 }
 /* ================= UI: SCREENS / DIFFICULTY / SETTINGS ================= */
-const UI={ current:'menu', diffIdx:1, order:['easy','medium','hard'], busy:false };
-const DIFF_TAG={ easy:'It is slow. You are not.', medium:'The house is listening', hard:'It knows the way out' };
+const UI={ current:'menu', diffIdx:1, order:['practice','easy','normal','hard','nightmare','hell'], busy:false };
 function screenEl(id){ return document.getElementById(id); }
 function UIgo(id){
-  ['menu','diffScreen','settingsMenu','controlsMenu','pauseMenu','gameOverScreen','victoryScreen'].forEach(s=>{
+  ['menu','modeScreen','diffScreen','settingsMenu','controlsMenu','pauseMenu','gameOverScreen','victoryScreen'].forEach(s=>{
     const el=screenEl(s); if(el) el.classList.add('hidden');
   });
   const el=screenEl(id); if(el){ el.classList.remove('hidden'); el.classList.remove('slideOutUp','slideInUp','slideOutDown','slideInDown'); }
   UI.current=id;
   if(id==='diffScreen') DiffPreview.start(); else DiffPreview.stop();
 }
-function UItoDiff(){
+function slideScreens(fromId,toId,after){
   if(UI.busy) return; UI.busy=true;
-  const m=screenEl('menu'), d=screenEl('diffScreen');
-  m.classList.add('slideOutUp');
+  const a=screenEl(fromId), b=screenEl(toId);
+  a.classList.add('slideOutUp');
   setTimeout(()=>{
-    m.classList.add('hidden'); m.classList.remove('slideOutUp');
-    d.classList.remove('hidden'); d.classList.add('slideInUp');
-    DiffPreview.start();
-    setTimeout(()=>{ d.classList.remove('slideInUp'); UI.busy=false; },470);
+    a.classList.add('hidden'); a.classList.remove('slideOutUp');
+    b.classList.remove('hidden'); b.classList.add('slideInUp');
+    UI.current=toId;
+    if(after) after();
+    setTimeout(()=>{ b.classList.remove('slideInUp'); UI.busy=false; },470);
   },420);
   AudioSys.init(); AudioSys.click();
 }
+function UItoMode(){ slideScreens('menu','modeScreen',null); }
+function UItoDiff(){ slideScreens('modeScreen','diffScreen',()=>DiffPreview.start()); }
 function UItoMenu(){
   if(UI.busy) return; UI.busy=true;
-  const m=screenEl('menu'), d=screenEl('diffScreen');
-  d.classList.add('slideOutDown');
+  const cur=screenEl(UI.current), m=screenEl('menu');
+  cur.classList.add('slideOutDown');
   setTimeout(()=>{
-    d.classList.add('hidden'); d.classList.remove('slideOutDown');
+    cur.classList.add('hidden'); cur.classList.remove('slideOutDown');
     DiffPreview.stop();
     m.classList.remove('hidden'); m.classList.add('slideInDown');
     setTimeout(()=>{ m.classList.remove('slideInDown'); UI.busy=false; },470);
   },420);
+  UI.current='menu';
   AudioSys.click();
 }
 function setDiff(i, dir){
   const n=UI.order.length;
   UI.diffIdx=((i%n)+n)%n;
   const key=UI.order[UI.diffIdx];
-  const nameEl=screenEl('diffName');
-  nameEl.classList.add(dir<0?'swapL':'swapR');
-  setTimeout(()=>{
-    nameEl.textContent=DIFF[key].label;
-    nameEl.classList.remove('swapL','swapR');
-    if(dir<0) nameEl.classList.add('swapR'), requestAnimationFrame(()=>nameEl.classList.remove('swapR'));
-    else nameEl.classList.add('swapL'), requestAnimationFrame(()=>nameEl.classList.remove('swapL'));
-  },180);
-  screenEl('diffTag').textContent=DIFF_TAG[key];
   const d=DIFF[key];
-  screenEl('dmPuzzles').textContent=d.puzzles;
-  screenEl('dmClosets').textContent=d.closets;
-  screenEl('dmVision').textContent=d.visionRange+'m';
-  screenEl('dmBreath').textContent=d.breathTime+'s';
   G.diffKey=key;
+  document.querySelectorAll('#diffGrid .diffCard').forEach(c=>c.classList.toggle('on', c.dataset.key===key));
+  const set=(id,v)=>{ const el=screenEl(id); if(el) el.textContent=v; };
+  const tagEl=screenEl('diffTag'); if(tagEl) tagEl.textContent=d.tag;
+  set('dmKeys', d.keys);
+  set('dmMonsters', d.monsters);
+  set('dmSpeed', d.monsters ? (d.chaseSpeed.toFixed(1)+' m/s') : 'none');
+  set('dmVents', d.vents);
+  set('dmVision', d.monsters ? (d.visionRange+'m') : '-');
   DiffPreview.build(key);
-  AudioSys.init(); AudioSys.click();
 }
 
-/* ---------- rotating 3D maze model on the difficulty screen ---------- */
+/* ---------- the maze you are about to walk into ---------- */
 const DiffPreview={
-  renderer:null, scene:null, camera:null, group:null, raf:0, running:false, built:null,
+  cv:null, ctx:null, cache:{}, key:null, base:null, running:false, raf:0, dpr:1, t:0,
   init(){
-    if(this.renderer) return true;
-    const cv=screenEl('diffCanvas'); if(!cv) return false;
-    try{
-      this.renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true,powerPreference:'low-power'});
-    }catch(e){ return false; }
-    this.renderer.setClearAlpha(0);
-    this.scene=new THREE.Scene();
-    this.camera=new THREE.PerspectiveCamera(34,1,0.1,100);
-    this.camera.position.set(0,7.4,7.2);
-    this.camera.lookAt(0,0,0);
-    this.scene.add(new THREE.AmbientLight(0xffffff,0.55));
-    const key=new THREE.DirectionalLight(0xffd9b0,1.15); key.position.set(3,7,4); this.scene.add(key);
-    const rim=new THREE.DirectionalLight(0xb04a3a,0.75); rim.position.set(-5,3,-4); this.scene.add(rim);
-    this.group=new THREE.Group(); this.scene.add(this.group);
-    return true;
+    if(this.ctx) return true;
+    this.cv=screenEl('diffCanvas'); if(!this.cv) return false;
+    this.ctx=this.cv.getContext('2d');
+    return !!this.ctx;
   },
-  build(diffKey){
+  mazeFor(key){
+    if(this.cache[key]!==undefined) return this.cache[key];
+    let m=null;
+    try{ m=generateMaze(key); }catch(e){ console.warn('preview maze failed',e); }
+    this.cache[key]=m;
+    return m;
+  },
+  take(key){
+    const m=this.cache[key]||null;
+    delete this.cache[key];
+    return m;
+  },
+  build(key){
+    this.key=key;
     if(!this.init()) return;
-    if(this.built===diffKey) return;
-    this.built=diffKey;
-    while(this.group.children.length){ const c=this.group.children.pop(); this.group.remove(c); }
-    const m=G.maze && G.maze.grid ? G.maze : generateMaze(diffKey);
-    const W=m.W,H=m.H, sc=0.42, off=-(W*sc)/2;
-    const geo=new THREE.BoxGeometry(sc*0.92,sc*1.7,sc*0.92);
-    const wallMat=new THREE.MeshLambertMaterial({color:0x6d5f57});
-    let n=0; for(let z=0;z<H;z++)for(let x=0;x<W;x++) if(m.grid[z][x]!==0) n++;
-    const inst=new THREE.InstancedMesh(geo,wallMat,Math.max(1,n));
-    const mat=new THREE.Matrix4(); let i=0;
-    for(let z=0;z<H;z++)for(let x=0;x<W;x++){
-      if(m.grid[z][x]===0) continue;
-      mat.makeTranslation(off+x*sc, sc*0.55, off+z*sc);
-      inst.setMatrixAt(i++,mat);
-    }
-    inst.instanceMatrix.needsUpdate=true;
-    this.group.add(inst);
-    const floor=new THREE.Mesh(new THREE.BoxGeometry(W*sc,0.06,H*sc),new THREE.MeshLambertMaterial({color:0x241f22}));
-    floor.position.y=sc*0.16; this.group.add(floor);
-    // glowing exit + spawn markers
-    const ex=m.exitCell||[2,2];
-    const mk=(cx,cz,col)=>{ const s=new THREE.Mesh(new THREE.BoxGeometry(sc*0.5,sc*0.35,sc*0.5),new THREE.MeshBasicMaterial({color:col}));
-      s.position.set(off+cx*sc,sc*0.55,off+cz*sc); this.group.add(s); };
-    mk(ex[0],ex[1],0xff3b30);
-    if(m.spawn) mk(m.spawn[0],m.spawn[1],0x59d0ff);
-    const diffScale={easy:1.0,medium:1.06,hard:1.12}[diffKey]||1;
-    this.group.scale.setScalar(diffScale);
+    this.resize();
+    this.renderBase();
+    this.draw();
   },
   resize(){
-    if(!this.renderer) return;
-    const cv=screenEl('diffCanvas'); if(!cv) return;
-    const w=cv.clientWidth||600, h=cv.clientHeight||320;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
-    this.renderer.setSize(w,h,false);
-    this.camera.aspect=w/h; this.camera.updateProjectionMatrix();
+    if(!this.init()) return;
+    const w=this.cv.clientWidth||540, h=this.cv.clientHeight||290;
+    this.dpr=Math.min(window.devicePixelRatio||1,2);
+    this.cv.width=Math.max(2,Math.round(w*this.dpr));
+    this.cv.height=Math.max(2,Math.round(h*this.dpr));
+  },
+  /* the static part of the preview is drawn once into an offscreen canvas */
+  renderBase(){
+    const m=this.mazeFor(this.key);
+    const W=this.cv.width, H=this.cv.height;
+    const c=document.createElement('canvas'); c.width=W; c.height=H;
+    const g=c.getContext('2d');
+    if(!m){ this.base=c; return; }
+    const pad=Math.round(8*this.dpr);
+    const capH=Math.round(16*this.dpr), legH=Math.round(20*this.dpr);
+    const size=Math.max(60,Math.min(W-pad*2, H-pad*2-capH-legH));
+    const ox=Math.round((W-size)/2), oy=Math.round(pad+capH);
+    const cell=size/m.W;
+    g.fillStyle='#070c10'; g.fillRect(0,0,W,H);
+    // floor
+    g.fillStyle='#101a21'; g.fillRect(ox,oy,size,size);
+    // walls
+    const wc=Math.max(1,Math.ceil(cell));
+    g.fillStyle='#2b3d4a';
+    for(let z=0;z<m.H;z++){
+      const row=m.grid[z];
+      for(let x=0;x<m.W;x++) if(row[x]===1) g.fillRect(ox+x*cell, oy+z*cell, wc, wc);
+    }
+    // soft torch-lit vignette over the plan
+    const vg=g.createRadialGradient(ox+size*0.5,oy+size*0.42,size*0.08, ox+size*0.5,oy+size*0.5,size*0.78);
+    vg.addColorStop(0,'rgba(240,165,60,0.10)'); vg.addColorStop(0.55,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,0.62)');
+    g.fillStyle=vg; g.fillRect(ox,oy,size,size);
+    // frame + corner ticks
+    g.strokeStyle='rgba(240,165,60,0.5)'; g.lineWidth=Math.max(1,this.dpr*0.7);
+    g.strokeRect(ox-0.5,oy-0.5,size+1,size+1);
+    g.fillStyle='rgba(240,165,60,0.85)';
+    const tk=Math.round(9*this.dpr);
+    [[ox,oy,1,1],[ox+size,oy,-1,1],[ox,oy+size,1,-1],[ox+size,oy+size,-1,-1]].forEach(p=>{
+      g.fillRect(p[0]+(p[2]>0?0:-tk), p[1], tk, Math.max(1,this.dpr));
+      g.fillRect(p[0], p[1]+(p[3]>0?0:-tk), Math.max(1,this.dpr), tk);
+    });
+    // caption
+    g.fillStyle='rgba(180,196,208,0.75)';
+    g.font=Math.round(9*this.dpr)+'px "Segoe UI",system-ui,sans-serif';
+    g.fillText('GENERATED MAZE  ' + m.W + ' x ' + m.H, ox+2, oy-5*this.dpr);
+    this.base=c;
+    this.geom={ox:ox,oy:oy,size:size,cell:cell,m:m};
+  },
+  draw(){
+    if(!this.init()||!this.base) return;
+    const ctx=this.ctx, W=this.cv.width, H=this.cv.height;
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0,0,W,H);
+    ctx.drawImage(this.base,0,0);
+    const gm=this.geom; if(!gm) return;
+    const {ox,oy,size,cell,m}=gm;
+    const at=(cx,cz)=>[ox+cx*cell+cell/2, oy+cz*cell+cell/2];
+    const pulse=0.5+0.5*Math.sin(performance.now()*0.0022);
+    // keys
+    if(m.keyCells){
+      for(let i=0;i<m.keyCells.length;i++){
+        const p=at(m.keyCells[i][0],m.keyCells[i][1]);
+        ctx.beginPath(); ctx.arc(p[0],p[1],Math.max(1.6,cell*0.9),0,7);
+        ctx.fillStyle='#f0a53c'; ctx.fill();
+        ctx.beginPath(); ctx.arc(p[0],p[1],Math.max(3,cell*2.2)*(0.8+0.3*pulse),0,7);
+        ctx.strokeStyle='rgba(240,165,60,0.35)'; ctx.lineWidth=Math.max(1,this.dpr*0.8); ctx.stroke();
+      }
+    }
+    // exit door
+    const ex=at(m.exitCell[0],m.exitCell[1]);
+    ctx.fillStyle='#e0492f';
+    ctx.fillRect(ex[0]-Math.max(2,cell), ex[1]-Math.max(2,cell), Math.max(4,cell*2), Math.max(4,cell*2));
+    ctx.strokeStyle='rgba(224,73,47,'+(0.35+0.4*pulse)+')'; ctx.lineWidth=Math.max(1.4,this.dpr*1.2);
+    ctx.beginPath(); ctx.arc(ex[0],ex[1],Math.max(6,cell*4)*(0.85+0.25*pulse),0,7); ctx.stroke();
+    // your start
+    const sp=at(m.spawn[0],m.spawn[1]);
+    ctx.beginPath(); ctx.arc(sp[0],sp[1],Math.max(4,cell*2.2),0,7);
+    ctx.fillStyle='rgba(90,210,255,0.9)'; ctx.fill();
+    ctx.strokeStyle='rgba(90,210,255,'+(0.4+0.4*pulse)+')'; ctx.lineWidth=Math.max(1.4,this.dpr*1.2);
+    ctx.beginPath(); ctx.arc(sp[0],sp[1],Math.max(8,cell*4)*(0.9+0.2*pulse),0,7); ctx.stroke();
+    // hunters
+    if(m.monsterSpawns){
+      for(let i=0;i<m.monsterSpawns.length;i++){
+        const mp=at(m.monsterSpawns[i][0],m.monsterSpawns[i][1]);
+        ctx.beginPath(); ctx.arc(mp[0],mp[1],Math.max(4,cell*2.2),0,7);
+        ctx.fillStyle='#d02b22'; ctx.fill();
+        ctx.strokeStyle='rgba(208,43,34,'+(0.35+0.45*pulse)+')'; ctx.lineWidth=Math.max(1.4,this.dpr*1.2);
+        ctx.beginPath(); ctx.arc(mp[0],mp[1],Math.max(9,cell*5)*(0.85+0.3*pulse),0,7); ctx.stroke();
+      }
+    }
+    // legend
+    const lf=Math.round(9.5*this.dpr);
+    ctx.font=lf+'px "Segoe UI",system-ui,sans-serif';
+    let lx=ox+2, ly=oy+size+Math.round(14*this.dpr);
+    const dot=(col,label)=>{
+      ctx.fillStyle=col; ctx.beginPath(); ctx.arc(lx+3*this.dpr, ly-3*this.dpr, 3*this.dpr, 0, 7); ctx.fill();
+      ctx.fillStyle='rgba(170,186,198,0.85)'; ctx.fillText(label, lx+11*this.dpr, ly);
+      lx+=ctx.measureText(label).width+26*this.dpr;
+    };
+    dot('#5ad2ff','YOU START');
+    if(m.monsterSpawns && m.monsterSpawns.length) dot('#d02b22', (m.monsterSpawns.length>1?'HUNTERS':'HUNTER'));
+    dot('#f0a53c','KEYS');
+    dot('#e0492f','EXIT');
   },
   start(){
     if(!this.init()) return;
-    this.resize(); this.build(UI.order[UI.diffIdx]);
+    if(!this.key) this.key=UI.order[UI.diffIdx];
+    this.build(this.key);
     if(this.running) return;
     this.running=true;
     const tick=()=>{
       if(!this.running) return;
       this.raf=requestAnimationFrame(tick);
-      this.group.rotation.y+=0.006;
-      this.group.position.y=Math.sin(performance.now()*0.0007)*0.12;
-      this.renderer.render(this.scene,this.camera);
+      this.draw();
     };
     tick();
   },
@@ -4191,6 +4518,11 @@ function closePaperOverlays(){
 function initRenderer(){
   const canvas=$('game');
   G.renderer=new THREE.WebGLRenderer({canvas:canvas, antialias:false, powerPreference:'low-power'});
+  // filmic response: the torch core stops blowing out to flat white and walls keep their grime
+  if(THREE.ACESFilmicToneMapping!==undefined){
+    G.renderer.toneMapping=THREE.ACESFilmicToneMapping;
+    G.renderer.toneMappingExposure=1.12;
+  }
   applyQuality();
   G.renderer.setSize(innerWidth,innerHeight);
   addEventListener('resize',()=>{
@@ -4207,12 +4539,16 @@ function applyQuality(){
 
 function startGame(diffKey){
   G.diffKey=diffKey; G.diff=DIFF[diffKey];
-  G.keysNeeded=G.diff.puzzles;
+  G.keysNeeded=G.diff.keys;
   G.keys=0; G.time=0;
-  G.maze=generateMaze(diffKey);
+  // walk into the maze that was just previewed; a restart rolls a fresh one
+  let previewMaze=null;
+  try{ previewMaze=DiffPreview.take(diffKey); }catch(e){}
+  G.maze=previewMaze||generateMaze(diffKey);
   buildWorld();
   G.player=new Player();
-  G.monster=new Monster();
+  G.monsters=(G.maze.monsterSpawns||[]).map(c=>new Monster(c));
+  G.monster=G.monsters[0]||null;
   G.state='playing';
   G.startTime=performance.now();
   HANDS.rig=null; initHands();
@@ -4230,7 +4566,12 @@ function startGame(diffKey){
 function endToMenu(){
   G.state='menu';
   unlockPointer();
+  // v3 fix: the run stops here. No drone, no ambience, no hunters, no world ticking on under the menu.
   AudioSys.stopHeartbeat(); AudioSys.monsterBreath(false);
+  try{ AudioSys.stopDrone(); }catch(e){}
+  G.player=null; G.monster=null; G.monsters=[];
+  try{ disposeWorld(); }catch(e){}
+  G.scene=null; G.time=0;
   hide('hud'); hide('pauseMenu'); hide('gameOverScreen'); hide('victoryScreen'); hide('diffScreen');
   hide('puzzleOverlay'); hide('noteOverlay'); hide('breathOverlay');
   hide('mapOverlay'); hide('keypadOverlay');
@@ -4305,7 +4646,7 @@ function updateKeysHud(){
   if(o){
     o.innerHTML = G.keys>=G.keysNeeded
       ? '<b>All keys found.</b><br>Reach the exit door.'
-      : 'Find the keys: <b>'+G.keys+'/'+G.keysNeeded+'</b><br>Solve the puzzle machines.<br>Then reach the exit.';
+      : 'Keys: <b>'+G.keys+'/'+G.keysNeeded+'</b><br>Search the maze.<br>Then reach the exit door.';
   }
 }
 function updateNoiseHud(){
@@ -4339,7 +4680,8 @@ function loop(t){
       updateCamera(dt);
     }
     if(G.state==='playing'){
-      G.monster && G.monster.update(dt);
+      if(G.monsters) for(let i=0;i<G.monsters.length;i++) G.monsters[i].update(dt);
+      G.monster=nearestMonster();
       // an open overlay must not be a safe pause: if it starts hunting, the panel slams shut
       if((G.puzzleOpen||G.noteOpen) && G.monster && (G.monster.state==='chase'||G.monster.state==='closet_watch')){
         if(G.puzzleOpen) closePuzzle();
@@ -4364,9 +4706,17 @@ function loop(t){
 /* ---------- menu wiring ---------- */
 let settingsReturn='menu';
 function wireMenus(){
-  $('btnPlay').onclick=()=>{ AudioSys.init(); UItoDiff(); };
-  $('diffPrev').onclick=()=>setDiff(UI.diffIdx-1,-1);
-  $('diffNext').onclick=()=>setDiff(UI.diffIdx+1,1);
+  $('btnPlay').onclick=()=>{ AudioSys.init(); UItoMode(); };
+  $('modeFindKeys').onclick=()=>{ AudioSys.click(); UItoDiff(); };
+  $('modeConstruction').onclick=()=>{ AudioSys.click(); toast('UNDER CONSTRUCTION - this mode opens in a later update',2.8); };
+  $('modeBack').onclick=()=>{ AudioSys.click(); UItoMenu(); };
+  document.querySelectorAll('#diffGrid .diffCard').forEach(card=>{
+    card.onclick=()=>{
+      const k=card.dataset.key, i=UI.order.indexOf(k);
+      if(i<0) return;
+      setDiff(i, i>=UI.diffIdx?1:-1);
+    };
+  });
   $('diffBack').onclick=()=>UItoMenu();
   $('diffStart').onclick=()=>{ AudioSys.init(); AudioSys.click(); startGame(UI.order[UI.diffIdx]); };
   $('btnSettings').onclick=()=>{ hide('menu'); show('settingsMenu'); settingsReturn='menu'; buildSettings('gfx'); AudioSys.init(); AudioSys.click(); };

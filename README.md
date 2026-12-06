@@ -1,0 +1,52 @@
+# THE MAZE — v3.0.0
+
+A single-file 3D horror maze that runs in the browser. Double-click `index.html` (or open the
+GitHub Pages link) and play. No install, no server, no plugins.
+
+## What's new in v3
+
+- **A much bigger maze.** The map is 81 x 81 cells (6,561 cells, about ten times the old floor
+  area). It is generated fresh for every run, with loops and rooms carved into it.
+- **New objective: find the keys.** Keys are scattered across the whole maze, spread out so no
+  two are close together. Collect every key the difficulty asks for, then reach the exit door.
+  The door no longer needs a code.
+- **New main menu.** PLAY opens two modes: **FIND KEYS** (the game) and **UNDER CONSTRUCTION**
+  (a placeholder for the next mode).
+- **Six difficulties.** PRACTICE (no monster, 8 keys), EASY (1 monster, 8 keys), NORMAL
+  (1 faster monster, 12 keys), HARD (1 very fast monster, 18 keys), NIGHTMARE (2 monsters,
+  18 keys), HELL (2 monsters faster than your sprint, 24 keys).
+- **A preview of the actual maze** before you enter it: a generated top-down plan with your
+  start, the hunter start(s), every key and the exit.
+- **Vents instead of closets.** The wooden closets are gone; hiding spots are metal wall vents
+  you slide into. The drawers are gone too.
+- **A hidden torch.** The torch is no longer drawn in front of the camera. What you see is a
+  soft round pool of light that lags slightly behind your look and drifts as you walk.
+- **Smarter hunters.** They patrol the keys and the exit, sweep outward from where they lost
+  you, cut corners when they can see you, wind up speed the longer a chase lasts, and re-plan
+  when a path stops moving them.
+- **Full GUI remake** across the menus, difficulty screen, HUD and end screens.
+- **Fixed:** going back to the main menu now really stops the run. No audio, no world, no
+  hunters ticking on underneath the menu.
+
+## Not in this build
+
+Items 13 and 14 of the update list (models and sounds downloaded from the internet) are not in
+v3.0.0. Everything you see and hear is generated in code: geometry is built at runtime, textures
+are drawn to canvases, audio is synthesised with WebAudio. A pass with freely licensed (CC0)
+models and sounds is the next version.
+
+## Controls
+
+- WASD move, mouse look (click to lock), Shift sprint, Ctrl crouch
+- F interact / take a key / enter a vent
+- L torch on and off (it drains the battery)
+- G throw a can (it makes a noise somewhere else)
+- Space jump, Q / E peek, Esc pause
+- Rebindable in SETTINGS, along with graphics and audio options.
+
+## Assets and licences
+
+- three.js r127, MIT licence, embedded in `index.html`.
+- All textures, geometry and audio in the game are generated procedurally by the game's own
+  code. There is no third-party art or audio in this build.
+- `lite.html` is the older mobile (WebGL1) build and is unchanged by this update.
