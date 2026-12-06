@@ -18,6 +18,8 @@
     }catch(e){ gl='error: '+e.message; }
     return ['WebGL: '+gl,
             'three.js: '+(typeof THREE),
+            'boot step: '+(window.__bootStep||'(not reached)'),
+            'saved data: '+(window.__storageOk===false?'unavailable':(window.__storageOk?'ok':'not checked')),
             'errors: '+(window.__errs.length?window.__errs.slice(0,5).join(' | '):'none'),
             'browser: '+navigator.userAgent].join('\n');
   };
@@ -35,13 +37,22 @@
       var p=document.createElement('pre'); p.textContent=detail;
       p.style.cssText='white-space:pre-wrap;font:12.5px/1.7 ui-monospace,Consolas,monospace;color:#a9b6c2;margin:0';
       b.appendChild(h); b.appendChild(p);
+      var bar=document.createElement('div');
+      bar.style.cssText='margin-top:20px;display:flex;gap:10px;flex-wrap:wrap';
+      var rb=document.createElement('button'); rb.textContent='RELOAD THE GAME';
+      rb.style.cssText='font:600 12px/1 system-ui,Segoe UI,sans-serif;letter-spacing:.16em;padding:13px 20px;background:#f0a53c;color:#12100d;border:0;border-radius:3px;cursor:pointer';
+      rb.onclick=function(){ location.reload(); };
+      var cb=document.createElement('button'); cb.textContent='COPY DIAGNOSTICS';
+      cb.style.cssText='font:600 12px/1 system-ui,Segoe UI,sans-serif;letter-spacing:.16em;padding:13px 20px;background:#16202a;color:#dfe6ec;border:1px solid #2b3947;border-radius:3px;cursor:pointer';
+      cb.onclick=function(){ try{ var t=title+'\n\n'+detail; if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(t); cb.textContent='COPIED'; }catch(e){} };
+      bar.appendChild(rb); bar.appendChild(cb); b.appendChild(bar);
       var f=document.getElementById('fader'); if(f){ f.style.opacity=0; f.style.display='none'; }
       var l=document.getElementById('loadingScreen'); if(l) l.style.display='none';
     }catch(e){}
   };
   addEventListener('load',function(){
-    setTimeout(function(){ if(!window.__bootOk) window.__mazeFatal('THE MAZE is still loading','This is taking longer than usual. Give it another minute; if nothing happens, close the tab and open the file again.\n\n'+window.__mazeDiag()); },20000);
-    setTimeout(function(){ if(!window.__bootOk) window.__mazeFatal('THE MAZE could not start','The game did not finish loading, so it cannot run.\n\n'+window.__mazeDiag()); },70000);
+    setTimeout(function(){ if(!window.__bootOk) window.__mazeFatal('THE MAZE is still loading','This is taking longer than usual, which can happen on an older machine. Wait a bit longer; if nothing changes, press RELOAD THE GAME.\n\n'+window.__mazeDiag()); },45000);
+    setTimeout(function(){ if(!window.__bootOk) window.__mazeFatal('THE MAZE could not start','The game did not finish loading, so it cannot run. Press RELOAD THE GAME; if it fails again, COPY DIAGNOSTICS and send them.\n\n'+window.__mazeDiag()); },120000);
   });
 })();
 </script>
@@ -477,7 +488,7 @@
     <button class="btn ghost" id="btnQuit">QUIT</button>
     <div id="menuBest"></div>
   </div>
-  <div class="verTag">THE MAZE &middot; v3.0.1</div>
+  <div class="verTag">THE MAZE &middot; v3.0.2</div>
 </div>
 
 <div id="modeScreen" class="screen hidden">
@@ -788,6 +799,9 @@ const store = {
   get(k,d){ try{ const v=localStorage.getItem('maze_'+k); return v===null?d:JSON.parse(v); }catch(e){ return d; } },
   set(k,v){ try{ localStorage.setItem('maze_'+k, JSON.stringify(v)); }catch(e){} }
 };
+/* file:// pages can be denied storage entirely; the game must not care */
+try{ localStorage.setItem('maze_ping','1'); localStorage.removeItem('maze_ping'); window.__storageOk=true; }
+catch(e){ window.__storageOk=false; }
 
 /* global game state container */
 const G = {
@@ -4832,7 +4846,7 @@ function winGame(){
   AudioSys.puzzleGood();
   const t=G.time;
   const best=store.get('best_'+G.diffKey,null);
-  if(best===null||t<best) store.set('best_'+G.diffKey,t);
+  if(typeof best!=='number'||!isFinite(best)||t<best) store.set('best_'+G.diffKey,t);
   $('winTime').textContent=fmtTime(t);
   $('winDiff').textContent=G.diff.label;
   hide('hud');
@@ -4840,12 +4854,19 @@ function winGame(){
 }
 
 function refreshBest(){
+  const el=$('menuBest'); if(!el) return;
   let txt='';
-  ['easy','medium','hard'].forEach(k=>{
-    const b=store.get('best_'+k,null);
-    if(b!==null) txt+=DIFF[k].label+' best: '+fmtTime(b)+'&nbsp;&nbsp; ';
-  });
-  $('menuBest').innerHTML=txt;
+  try{
+    /* walk the difficulties that actually exist: old saves carry v2 keys such as
+       best_medium, and a leftover value must never take the menu down */
+    Object.keys(DIFF).forEach(k=>{
+      const d=DIFF[k]; if(!d||!d.label) return;
+      const b=store.get('best_'+k,null);
+      if(typeof b!=='number'||!isFinite(b)||b<=0) return;
+      txt+=d.label+' best: '+fmtTime(b)+'&nbsp;&nbsp; ';
+    });
+  }catch(e){ txt=''; }
+  el.innerHTML=txt;
 }
 
 function updateKeysHud(){
@@ -5047,10 +5068,15 @@ function wireMenus(){
 
 /* ---------- boot ---------- */
 function boot(){
-  loadSettings();
+  window.__bootStep='settings';
+  try{ loadSettings(); }
+  catch(e){ console.warn('saved settings unreadable, using defaults',e);
+    try{ G.settings=JSON.parse(JSON.stringify(DEFAULT_SETTINGS)); }catch(e2){ G.settings={}; } }
+  window.__bootStep='renderer';
   let glOk=true;
   try{ initRenderer(); }catch(e){ glOk=false; console.warn('WebGL unavailable',e); }
-  wireMenus();
+  window.__bootStep='menus';
+  try{ wireMenus(); }catch(e){ console.warn('menu wiring',e); }
   if(!glOk){
     $('fader').style.opacity=0; $('fader').style.display='none';
     $('btnPlay').onclick=()=>{ $('menuBest').innerHTML='WebGL is not available here, so the 3D game cannot start.<br>Open this file in Chrome or Firefox with graphics acceleration on.'; };
@@ -5058,11 +5084,13 @@ function boot(){
     sub.style.color='#c44'; sub.textContent='WEBGL NOT AVAILABLE IN THIS BROWSER';
     return;
   }
-  refreshBest();
-  setDiff(UI.diffIdx,1);
-  $('fader').style.opacity=0;
-  const ld=$('loadingScreen'); if(ld) ld.style.display='none';
+  /* the menu is what makes the game playable: nothing optional below may take it down */
   window.__bootOk=true;
+  window.__bootStep='menu';
+  try{ refreshBest(); }catch(e){ console.warn('best times',e); }
+  try{ setDiff(UI.diffIdx,1); }catch(e){ console.warn('difficulty preview',e); }
+  const fd=$('fader'); if(fd){ fd.style.opacity=0; fd.style.display='none'; }
+  const ld=$('loadingScreen'); if(ld) ld.style.display='none';
   // the 24 MB of textures and audio decode after the menu is already on screen,
   // so a slow machine sees the menu instead of a black page
   setTimeout(()=>{ if(typeof AssetLib!=='undefined') AssetLib.start(); },60);

@@ -1,4 +1,4 @@
-# THE MAZE — v3.0.1
+# THE MAZE — v3.0.2
 
 A single-file 3D horror maze that runs in the browser. Double-click `index.html` (or open the
 GitHub Pages link) and play. No install, no server, no plugins.
@@ -28,6 +28,25 @@ GitHub Pages link) and play. No install, no server, no plugins.
 - **Fixed:** going back to the main menu now really stops the run. No audio, no world, no
   hunters ticking on underneath the menu.
 
+
+## What's new in v3.0.2 (file:// start-up crash)
+
+- **Start-up crash fixed.** If an older version of the game had ever been played from a
+  `file://` file on the same machine, the menu read a saved best time under a difficulty name
+  that no longer exists (`best_medium` from v2) and threw `Cannot read properties of undefined
+  (reading 'label')`. That killed the boot and left the error panel up. The best-times line now
+  walks only the difficulties that exist and ignores anything stale or malformed in saved data.
+- **Saved data can no longer stop the game.** Storage denied entirely (some `file://` setups),
+  empty, or full of leftovers from an older build: the game boots either way.
+- **The menu is set before optional work runs.** The boot flag is set as soon as WebGL and the
+  menu are ready, so a failure in settings, best times or the difficulty preview can never
+  trigger the "could not start" panel again.
+- **Better error panel.** It now shows the boot step and whether saved data is available, and
+  has RELOAD THE GAME and COPY DIAGNOSTICS buttons.
+
+Verified from the published zip, extracted into a plain folder and opened over `file://` in
+Chrome: clean first run, a reload with v2 leftovers in storage, storage denied, and an 8x
+CPU-throttled load. The menu appears and a run starts in every case.
 
 ## What's new in v3.0.1 (fixes and his list)
 
