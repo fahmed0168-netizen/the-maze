@@ -1,9 +1,9 @@
-# THE MAZE — v3.0.0
+# THE MAZE — v3.0.1
 
 A single-file 3D horror maze that runs in the browser. Double-click `index.html` (or open the
 GitHub Pages link) and play. No install, no server, no plugins.
 
-## What's new in v3
+## What's new in v3.0
 
 - **A much bigger maze.** The map is 81 x 81 cells (6,561 cells, about ten times the old floor
   area). It is generated fresh for every run, with loops and rooms carved into it.
@@ -27,6 +27,33 @@ GitHub Pages link) and play. No install, no server, no plugins.
 - **Full GUI remake** across the menus, difficulty screen, HUD and end screens.
 - **Fixed:** going back to the main menu now really stops the run. No audio, no world, no
   hunters ticking on underneath the menu.
+
+
+## What's new in v3.0.1 (fixes and his list)
+
+- **Black screen fixed.** The game is one self-contained HTML file: no external scripts, no
+  fetch, no modules, so it runs when you double-click it from a folder with no server and no
+  internet. Verified by extracting the release zip and opening the file over `file://` in a real
+  browser. If it ever cannot start, it now says why on screen instead of showing black.
+- **Boot splash + error panel.** A "LOADING" screen appears immediately, and any start-up
+  failure prints the reason, the WebGL status and the browser on screen.
+- **The torch lights the floor.** The floor was one huge plane with per-vertex lighting, so a
+  spotlight only ever lit its four corners and the ground stayed black. Floor, ceiling and walls
+  are lit per pixel now, and the beam is a soft round pool that sways as you walk.
+- **Pause fixed.** Esc pauses, Esc unpauses, Resume returns to the same run with keys, position
+  and timer intact. Leaving the pause screen no longer leaves the main menu drawn over the game.
+- **Night sky.** The maze is open to the sky now: a gradient dome, ~1000 stars and a moon with a
+  halo, plus a cheap directional moonlight fill. No ceiling mesh, so it is also slightly cheaper.
+- **Controls.** Left click interacts (prompts say so), F is the torch, Shift sprint, Ctrl crouch,
+  Q/E lean, G throw a can, Esc pause. All rebindable in SETTINGS.
+- **Peek is a real lean.** The camera moves out up to ~0.9 m and rolls, it will not push through
+  a wall, and a cue shows which way you are leaning.
+- **Key beacons.** Every key has a floating marker above it, drawn through walls, in one draw
+  call for all keys, and it disappears when you take the key.
+- **HUD cleaned up.** The control hints that duplicated SETTINGS are gone; the HUD keeps keys,
+  objective, torch battery, noise and a timer.
+- **Layout.** Every screen checked at 1366x768, 1280x720, 1024x768 and 900x620: no overflow,
+  nothing off-screen, the difficulty buttons stay on screen on short windows.
 
 ## Not in this build
 

@@ -4,6 +4,47 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>THE MAZE - Horror Survival</title>
+<script>
+/* Boot guard: if anything goes wrong before the game is up, say so on screen
+   instead of leaving a black canvas. Runs before every other script. */
+(function(){
+  window.__bootOk=false; window.__errs=[];
+  addEventListener('error',function(e){ window.__errs.push((e.message||'error')+' @'+String(e.filename||'').split('/').pop()+':'+(e.lineno||0)); });
+  addEventListener('unhandledrejection',function(e){ window.__errs.push('rejection: '+e.reason); });
+  window.__mazeDiag=function(){
+    var gl='unknown';
+    try{ var c=document.createElement('canvas');
+      gl=(c.getContext('webgl2')?'webgl2':((c.getContext('webgl')||c.getContext('experimental-webgl'))?'webgl1':'none'));
+    }catch(e){ gl='error: '+e.message; }
+    return ['WebGL: '+gl,
+            'three.js: '+(typeof THREE),
+            'errors: '+(window.__errs.length?window.__errs.slice(0,5).join(' | '):'none'),
+            'browser: '+navigator.userAgent].join('\n');
+  };
+  window.__mazeFatal=function(title,detail){
+    try{
+      var b=document.getElementById('fatalBox');
+      if(!b){
+        b=document.createElement('div'); b.id='fatalBox';
+        b.style.cssText='position:fixed;left:0;top:0;right:0;bottom:0;z-index:99999;background:#07090c;color:#dfe6ec;padding:26px 30px;overflow:auto;font-family:system-ui,Segoe UI,sans-serif';
+        (document.body||document.documentElement).appendChild(b);
+      }
+      b.textContent='';
+      var h=document.createElement('div'); h.textContent=title;
+      h.style.cssText='font-size:18px;font-weight:700;letter-spacing:.05em;color:#f0a53c;margin-bottom:12px';
+      var p=document.createElement('pre'); p.textContent=detail;
+      p.style.cssText='white-space:pre-wrap;font:12.5px/1.7 ui-monospace,Consolas,monospace;color:#a9b6c2;margin:0';
+      b.appendChild(h); b.appendChild(p);
+      var f=document.getElementById('fader'); if(f){ f.style.opacity=0; f.style.display='none'; }
+      var l=document.getElementById('loadingScreen'); if(l) l.style.display='none';
+    }catch(e){}
+  };
+  addEventListener('load',function(){
+    setTimeout(function(){ if(!window.__bootOk) window.__mazeFatal('THE MAZE is still loading','This is taking longer than usual. Give it another minute; if nothing happens, close the tab and open the file again.\n\n'+window.__mazeDiag()); },20000);
+    setTimeout(function(){ if(!window.__bootOk) window.__mazeFatal('THE MAZE could not start','The game did not finish loading, so it cannot run.\n\n'+window.__mazeDiag()); },70000);
+  });
+})();
+</script>
 <style>
   @import url('data:text/css,');
   * { margin:0; padding:0; box-sizing:border-box; }
@@ -265,6 +306,15 @@
 
   #clickBlocker { position:absolute; top:0; left:0; width:100%; height:100%; z-index:5; }
 
+  /* boot splash: never a silent black screen */
+  #loadingScreen { position:absolute; inset:0; z-index:45; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px;
+    background:radial-gradient(120% 90% at 50% 0%, #0e1c26 0%, #070c11 46%, #020406 100%); }
+  #loadingScreen .ldTitle { font-size:clamp(30px,5vw,52px); letter-spacing:.24em; font-weight:800; color:#eef3f6; }
+  #loadingScreen .ldSub { font-size:11px; letter-spacing:.42em; color:#7b8894; }
+  #loadingScreen .ldBar { width:180px; height:2px; background:#16222b; overflow:hidden; }
+  #loadingScreen .ldBar i { display:block; height:100%; width:40%; background:#f0a53c; animation:ldslide 1.1s ease-in-out infinite; }
+  @keyframes ldslide { 0%{transform:translateX(-110%)} 100%{transform:translateX(260%)} }
+
   /* ============================================================
      v3 THEME - cold concrete + amber torch
      ============================================================ */
@@ -307,7 +357,8 @@
     font-size:8.5px; letter-spacing:.2em; padding:4px 46px; font-weight:700; }
 
   /* ---------- difficulty ---------- */
-  #diffScreen{ justify-content:flex-start; }
+  #diffScreen{ justify-content:flex-start; overflow-y:auto; }
+  #diffScreen::before{ inset:0; }   /* the -20% glow backdrop must not create a scrollbar */
   .diffTop{ padding-top:3.2vh; text-align:center; }
   .diffKicker{ color:#6f7d88; }
   #diffTag{ color:#93a1ad; font-size:11.5px; letter-spacing:.22em; height:18px; margin-top:8px; }
@@ -327,6 +378,33 @@
   .statChip b{ display:block; font-size:15px; color:#e8eef3; letter-spacing:.04em; }
   .statChip span{ font-size:8.5px; letter-spacing:.24em; color:#6d7b86; text-transform:uppercase; }
   .diffActions{ display:flex; gap:12px; margin-top:2.2vh; padding-bottom:2vh; }
+  /* short windows (1024x768, 1366x768 laptops, small windowed play): shrink so the
+     buttons never fall below the fold */
+  @media (max-height:800px){
+    .diffTop{ padding-top:1.8vh; }
+    #diffTag{ margin-top:4px; font-size:10.5px; height:15px; }
+    .diffGrid{ margin-top:1.2vh; gap:6px; }
+    .diffCard{ width:140px; padding:9px 6px 8px; }
+    .diffCard b{ font-size:10px; letter-spacing:.16em; }
+    .diffCard i,.diffCard em{ font-size:8px; margin-top:3px; }
+    .diffStage{ height:min(310px,36vh); margin-top:1vh; }
+    .diffMeta{ margin-top:1vh; gap:8px; }
+    .statChip{ min-width:92px; padding:6px 10px; }
+    .statChip b{ font-size:13px; }
+    .diffActions{ margin-top:1.4vh; padding-bottom:1.4vh; }
+    .diffActions .btn{ width:180px; padding:12px 0; }
+  }
+  @media (max-height:660px){
+    .diffStage{ height:min(220px,28vh); }
+    .diffMeta{ display:none; }
+    .diffActions{ margin-top:1vh; padding-bottom:.8vh; }
+  }
+  /* narrow windows: all six difficulty cards on one row */
+  @media (max-width:1010px){
+    .diffCard{ width:118px; padding:8px 4px 7px; }
+    .diffCard b{ font-size:9.5px; letter-spacing:.1em; }
+    .diffCard i,.diffCard em{ font-size:7.5px; margin-top:2px; }
+  }
   .diffActions .btn{ width:200px; margin:0; }
 
   /* ---------- HUD v3 ---------- */
@@ -337,6 +415,11 @@
   .keySlot.got{ border-color:#f0a53c; background:linear-gradient(180deg,#f7c766,#a8701c); box-shadow:0 0 10px rgba(240,165,60,.6); }
   #keysCount{ color:#e0a94e; }
   #objective{ border-left:2px solid #f0a53c; }
+  #hudTimeCard{ padding:7px 13px 8px; min-width:96px; }
+  #hudTimeCard .lab{ font-size:9px; letter-spacing:.28em; color:#8b8178; }
+  #hudTime{ font-size:15px; letter-spacing:.14em; color:#dfe6ec; margin-top:3px; font-variant-numeric:tabular-nums; }
+  #peekCue{ position:absolute; top:44%; left:50%; transform:translateX(-50%); font-size:10px; letter-spacing:.34em; color:#f0a53c; text-shadow:0 0 12px rgba(0,0,0,.9); pointer-events:none; }
+  body.touch #hudTimeCard{ display:none; }
   #prompt{ border-left:2px solid #f0a53c; }
   #toast{ border-top:2px solid #f0a53c; }
   #crosshair{ background:rgba(255,222,170,.75); }
@@ -344,12 +427,14 @@
 </head>
 <body>
 <canvas id="game"></canvas>
+<div id="loadingScreen"><div class="ldTitle">THE MAZE</div><div class="ldSub">LOADING</div><div class="ldBar"><i></i></div></div>
 <div id="clickBlocker" class="hidden"></div>
 
 <div id="hud" class="hidden">
   <div id="vignette"></div>
   <div id="dangerVignette"></div>
   <div id="crosshair"></div>
+  <div id="peekCue" class="hidden"></div>
   <div id="leftCol">
   <div id="keysHud" class="hudCard">
     <div class="lab">KEYS</div>
@@ -357,6 +442,7 @@
     <div id="keysCount">0 / 4</div>
   </div>
   <div id="objective" class="hudCard"></div>
+  <div id="hudTimeCard" class="hudCard"><div class="lab">TIME</div><div id="hudTime">00:00</div></div>
   </div>
   <div id="batteryHud" class="hudCard">
     <div class="lab">FLASHLIGHT <span id="battPct">50%</span></div>
@@ -365,7 +451,6 @@
   <div id="warnIcon" class="hidden">&#9760;</div>
   <div id="noiseIndicator" class="hudCard">NOISE <div id="noiseBars"><i></i><i></i><i></i><i></i><i></i><i></i></div><span id="noiseTxt"></span></div>
   <div id="piecesHud" class="hidden hudCard"></div>
-  <div id="peekHud">Q PEEK LEFT &nbsp;·&nbsp; E PEEK RIGHT</div>
   <div id="prompt" class="hidden"></div>
   <div id="toast" class="hidden"></div>
 </div>
@@ -392,8 +477,7 @@
     <button class="btn ghost" id="btnQuit">QUIT</button>
     <div id="menuBest"></div>
   </div>
-  <div class="hintTag">ESC PAUSES</div>
-  <div class="verTag">THE MAZE &middot; v3.0</div>
+  <div class="verTag">THE MAZE &middot; v3.0.1</div>
 </div>
 
 <div id="modeScreen" class="screen hidden">
@@ -425,7 +509,7 @@
     <button class="diffCard" data-key="normal"><b>NORMAL</b><i>1 monster, faster</i><em>12 keys</em></button>
     <button class="diffCard" data-key="hard"><b>HARD</b><i>1 monster, very fast</i><em>18 keys</em></button>
     <button class="diffCard" data-key="nightmare"><b>NIGHTMARE</b><i>2 monsters</i><em>18 keys</em></button>
-    <button class="diffCard" data-key="hell"><b>HELL</b><i>2 monsters, faster than you</i><em>24 keys</em></button>
+    <button class="diffCard" data-key="hell"><b>HELL</b><i>2 monsters, faster</i><em>24 keys</em></button>
   </div>
   <div class="diffStage"><canvas id="diffCanvas"></canvas></div>
   <div class="diffMeta">
@@ -735,6 +819,8 @@ function toast(msg, dur){
   toastTimer=setTimeout(()=>hide(t), (dur||2.6)*1000);
 }
 
+/* what the player presses to interact, for prompt text */
+function interactLabel(){ return (typeof TOUCH!=='undefined'&&TOUCH.active)?'TAP':'LEFT CLICK'; }
 /* the key currently bound to an action, for prompt text */
 function keyTag(action, fallback){
   try{
@@ -1407,10 +1493,84 @@ function mergeGeos(geos, material){
 
 function disposeWorld(){
   G.interactables=[]; G.closets=[]; G.batteries=[]; G.puzzles=[]; G.notes=[]; G.solids=[]; G.flickerLights=[]; G.worldKeys=[];
-  G.exitDoor=null; G.inCloset=null; G.encounter=null; G.cans=[]; G.shelves=[];
+  G.exitDoor=null; G.inCloset=null; G.encounter=null; G.cans=[]; G.shelves=[]; G.keyBeacon=null; G.sky=null;
   if(!G.scene) return;
   G.scene.traverse(o=>{ if(o.geometry) o.geometry.dispose(); if(o.material){ (Array.isArray(o.material)?o.material:[o.material]).forEach(m=>{ if(m.map)m.map.dispose(); m.dispose(); }); } });
   G.scene.clear();
+}
+
+/* ---------- the night sky: gradient dome, star field, moon ---------- */
+function buildSky(scene, m){
+  // The sky is a small dome that follows the camera. The camera far plane is 60,
+  // so a dome the size of the 243 m maze would simply be clipped away.
+  const group=new THREE.Group();
+  scene.add(group);
+  const R=48;
+  // dome: a vertical gradient from near-black overhead to a cold horizon
+  const cv=document.createElement('canvas'); cv.width=4; cv.height=256;
+  const g2=cv.getContext('2d');
+  const grd=g2.createLinearGradient(0,0,0,256);
+  grd.addColorStop(0.00,'#02040a');
+  grd.addColorStop(0.30,'#060e18');
+  grd.addColorStop(0.58,'#0c1c2b');
+  grd.addColorStop(0.82,'#152e3e');
+  grd.addColorStop(1.00,'#20465b');
+  g2.fillStyle=grd; g2.fillRect(0,0,4,256);
+  const domeTex=new THREE.CanvasTexture(cv);
+  const dome=new THREE.Mesh(new THREE.SphereGeometry(R,24,18),
+    new THREE.MeshBasicMaterial({map:domeTex, side:THREE.BackSide, fog:false, depthWrite:false}));
+  group.add(dome);
+  // stars: two point clouds (dim + bright), one draw call each, no size attenuation so they stay crisp
+  const makeStars=(n,size,op)=>{
+    const pos=new Float32Array(n*3), col=new Float32Array(n*3);
+    for(let i=0;i<n;i++){
+      const y=0.06+Math.random()*0.94, th=Math.random()*PI*2;
+      const r=Math.sqrt(Math.max(0,1-y*y));
+      pos[i*3]=Math.cos(th)*r*R*0.93;
+      pos[i*3+1]=y*R*0.93;
+      pos[i*3+2]=Math.sin(th)*r*R*0.93;
+      const t=0.72+Math.random()*0.28;
+      col[i*3]=t*(0.88+Math.random()*0.12); col[i*3+1]=t*0.94; col[i*3+2]=t;
+    }
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
+    geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+    const pts=new THREE.Points(geo,new THREE.PointsMaterial({size:size, sizeAttenuation:false,
+      vertexColors:true, transparent:true, opacity:op, depthWrite:false, fog:false}));
+    group.add(pts);
+  };
+  makeStars(LITE?260:900, LITE?1.4:1.5, 0.72);
+  makeStars(LITE?40:130, LITE?2.2:2.7, 1.0);
+  // the moon: bright disc, soft halo, a few craters
+  const mc=document.createElement('canvas'); mc.width=mc.height=256;
+  const mg=mc.getContext('2d');
+  const halo=mg.createRadialGradient(128,128,24,128,128,127);
+  halo.addColorStop(0,'rgba(228,240,255,0.95)');
+  halo.addColorStop(0.30,'rgba(198,218,246,0.40)');
+  halo.addColorStop(0.60,'rgba(150,180,220,0.13)');
+  halo.addColorStop(1,'rgba(120,150,200,0)');
+  mg.fillStyle=halo; mg.fillRect(0,0,256,256);
+  mg.beginPath(); mg.arc(128,128,52,0,7);
+  const disc=mg.createRadialGradient(112,110,8,128,128,56);
+  disc.addColorStop(0,'#ffffff'); disc.addColorStop(0.62,'#e8eef8'); disc.addColorStop(1,'#b6c2d4');
+  mg.fillStyle=disc; mg.fill();
+  mg.globalAlpha=0.15; mg.fillStyle='#8a97a8';
+  [[104,112,13],[150,120,9],[124,150,15],[112,138,7],[146,148,6],[132,100,5]].forEach(c=>{
+    mg.beginPath(); mg.arc(c[0],c[1],c[2],0,7); mg.fill();
+  });
+  mg.globalAlpha=1;
+  const moon=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(mc),
+    transparent:true, fog:false, depthWrite:false, blending:THREE.AdditiveBlending}));
+  const mx=-R*0.40, my=R*0.60, mz=-R*0.70;
+  moon.scale.set(8.5,8.5,1);
+  moon.position.set(mx,my,mz);
+  group.add(moon);
+  // moonlight: one cheap directional fill, no shadows, so walls keep an edge against the sky
+  const ml=new THREE.DirectionalLight(0xa6c0e2, 0.34);
+  ml.position.set(mx,my,mz);
+  ml.target.position.set(0,0,0);
+  scene.add(ml); scene.add(ml.target);
+  G.sky={group:group, dome:dome, moon:moon, R:R};
 }
 
 function buildWorld(){
@@ -1418,10 +1578,11 @@ function buildWorld(){
   const m=G.maze;
   const scene=new THREE.Scene();
   G.scene=scene;
-  scene.background=new THREE.Color(0x020204);
-  scene.fog=new THREE.Fog(0x020204, 1.5, LITE?11:17);
+  scene.background=new THREE.Color(0x050a12);
+  scene.fog=new THREE.Fog(0x0b1622, 1.5, LITE?11:18);
 
-  G.ambient=new THREE.AmbientLight(0x171a24, 0.80); scene.add(G.ambient);
+  G.ambient=new THREE.AmbientLight(0x141a26, 0.62); scene.add(G.ambient);
+  buildSky(scene, m);
   if(!G.dust&&!LITE){ const dg=new THREE.BufferGeometry(); const dp=new Float32Array(160*3);
     for(let i=0;i<160;i++){ dp[i*3]=rand(0,m.W*CELL); dp[i*3+1]=rand(0.2,3.2); dp[i*3+2]=rand(0,m.H*CELL); }
     dg.setAttribute('position',new THREE.BufferAttribute(dp,3));
@@ -1430,15 +1591,14 @@ function buildWorld(){
 
   // --- floor & ceiling ---
   const ftex=floorTexture(m.W,m.H);
-  const floor=new THREE.Mesh(new THREE.PlaneGeometry(m.W*CELL,m.H*CELL), new THREE.MeshLambertMaterial({map:ftex}));
+  const floor=new THREE.Mesh(new THREE.PlaneGeometry(m.W*CELL,m.H*CELL),
+    new THREE.MeshPhongMaterial({map:ftex, specular:0x080808, shininess:6}));
   floor.rotation.x=-PI/2; floor.position.set(m.W*CELL/2,0,m.H*CELL/2); scene.add(floor);
-  const ceil=new THREE.Mesh(new THREE.PlaneGeometry(m.W*CELL,m.H*CELL), new THREE.MeshLambertMaterial({color:0x141414}));
-  ceil.rotation.x=PI/2; ceil.position.set(m.W*CELL/2,WALL_H,m.H*CELL/2); scene.add(ceil);
 
   // --- walls: one instanced mesh ---
   const wtex=wallTexture(1,1);
   const wallGeo=new THREE.BoxGeometry(CELL,WALL_H,CELL);
-  const wallMat=new THREE.MeshLambertMaterial({map:wtex});
+  const wallMat=new THREE.MeshPhongMaterial({map:wtex, specular:0x0b0b0b, shininess:8});
   let count=0;
   for(let z=0;z<m.H;z++) for(let x=0;x<m.W;x++){
     if(m.grid[z][x]!==1) continue;
@@ -1470,14 +1630,11 @@ function buildWorld(){
     for(let i=0;i<Math.min(2,cand.length);i++) flickerSpots.push(cand[i]);
   }
   flickerSpots.forEach(c=>{
-    const bulb=new THREE.Mesh(new THREE.PlaneGeometry(0.4,0.4), new THREE.MeshBasicMaterial({color:LITE?0x9c8a68:0x776650}));
-    bulb.rotation.x=PI/2; bulb.position.set(c[0]*CELL, WALL_H-0.05, c[1]*CELL);
-    scene.add(bulb);
-    if(LITE){ G.flickerLights.push({light:null, bulb:bulb, base:0.6, t:rand(0,10), offT:0}); return; }
+    if(LITE){ G.flickerLights.push({light:null, bulb:null, base:0.6, t:rand(0,10), offT:0}); return; }
     const l=new THREE.PointLight(0xffd9a0, 0.6, 15, 1.6);
     l.position.set(c[0]*CELL, WALL_H-0.25, c[1]*CELL);
     scene.add(l);
-    G.flickerLights.push({light:l, bulb:bulb, base:0.6, t:rand(0,10), offT:0});
+    G.flickerLights.push({light:l, bulb:null, base:0.6, t:rand(0,10), offT:0});
   });
 
   // --- vents: the hiding spots (v3 replaced the old wooden closets) ---
@@ -1528,7 +1685,7 @@ function buildWorld(){
     G.closets.push(vent);
     G.solids.push(vent.solid);
     addInteractable({ kind:'vent', x:wx, z:wz, radius:2.1, data:vent,
-      prompt:()=>G.inCloset===vent ? (G.encounter?'':('['+keyTag('interact','F')+'] Get out')) : '['+keyTag('interact','F')+'] Slip into the vent',
+      prompt:()=>G.inCloset===vent ? (G.encounter?'':('['+interactLabel()+'] Get out')) : '['+interactLabel()+'] Slip into the vent',
       onInteract:()=>toggleCloset(vent) });
   });
 
@@ -1543,7 +1700,7 @@ function buildWorld(){
     const bat={mesh:grp, x:grp.position.x, z:grp.position.z, taken:false};
     G.batteries.push(bat);
     addInteractable({ kind:'battery', x:grp.position.x, z:grp.position.z, radius:1.6, data:bat,
-      prompt:()=>'['+keyTag('interact','F')+'] Take battery',
+      prompt:()=>'['+interactLabel()+'] Take battery',
       enabled:()=>!bat.taken,
       onInteract:()=>{ bat.taken=true; grp.visible=false; AudioSys.pickup(); G.player.addBattery(40); toast('Battery +40%'); } });
   });
@@ -1566,15 +1723,41 @@ function buildWorld(){
     const k={mesh:grp, x:px, z:pz, taken:false, t:rand(0,6)};
     G.worldKeys.push(k);
     addInteractable({ kind:'key', x:px, z:pz, radius:2.0, data:k,
-      prompt:()=>'['+keyTag('interact','F')+'] Take key',
+      prompt:()=>'['+interactLabel()+'] Take key',
       enabled:()=>!k.taken,
       onInteract:()=>{
         k.taken=true; grp.visible=false; G.keys++;
+        if(G.keyBeacon){ const a=G.keyBeacon.attr; const idx=G.worldKeys.indexOf(k);
+          if(idx>=0){ a.setY(idx,-999); a.needsUpdate=true; } }
         AudioSys.pickup(); updateKeysHud();
         toast('Key '+G.keys+' / '+G.keysNeeded, 1.6);
         emitNoise(px,pz,NOISE.interact,'interact');
       } });
   });
+
+  // --- a beacon over every key: one Points object, drawn through walls, gone when taken ---
+  if(G.worldKeys.length){
+    const bc=document.createElement('canvas'); bc.width=bc.height=64;
+    const bg=bc.getContext('2d');
+    const rg=bg.createRadialGradient(32,32,2,32,32,31);
+    rg.addColorStop(0,'rgba(255,232,170,0.95)');
+    rg.addColorStop(0.32,'rgba(240,165,60,0.55)');
+    rg.addColorStop(1,'rgba(240,165,60,0)');
+    bg.fillStyle=rg; bg.beginPath(); bg.arc(32,32,31,0,7); bg.fill();
+    bg.fillStyle='#fff6e2';
+    bg.fillRect(29,13,6,26); bg.fillRect(29,29,15,5); bg.fillRect(36,34,7,5);
+    const btex=new THREE.CanvasTexture(bc);
+    const bpos=new Float32Array(G.worldKeys.length*3);
+    G.worldKeys.forEach((k,i)=>{ bpos[i*3]=k.x; bpos[i*3+1]=1.95; bpos[i*3+2]=k.z; });
+    const bgeo=new THREE.BufferGeometry();
+    bgeo.setAttribute('position',new THREE.BufferAttribute(bpos,3));
+    const bmat=new THREE.PointsMaterial({map:btex, size:1.15, sizeAttenuation:true, transparent:true,
+      opacity:0.95, depthTest:false, depthWrite:false, blending:THREE.AdditiveBlending, fog:false});
+    const beacon=new THREE.Points(bgeo,bmat);
+    beacon.renderOrder=900; beacon.frustumCulled=false;
+    scene.add(beacon);
+    G.keyBeacon={mesh:beacon, attr:bgeo.attributes.position};
+  }
 
   // --- exit door ---
   buildExit(m);
@@ -1666,8 +1849,8 @@ function buildExit(m){
   G.exitDoor={group:grp, pivL:pivL, pivR:pivR, x:wx, z:wz, opening:false, opened:0, lamp:lamp};
   addInteractable({ kind:'exit', x:wx, z:wz, radius:2.6,
     prompt:function(){
-      if(G.keys<G.keysNeeded) return '['+keyTag('interact','F')+'] Exit door (locked, '+G.keys+'/'+G.keysNeeded+' keys)';
-      return '['+keyTag('interact','F')+'] Unlock the exit';
+      if(G.keys<G.keysNeeded) return '['+interactLabel()+'] Exit door (locked, '+G.keys+'/'+G.keysNeeded+' keys)';
+      return '['+interactLabel()+'] Unlock the exit';
     },
     onInteract:function(){ tryExit(); } });
 }
@@ -1694,7 +1877,7 @@ function updateWorld(dt){
     f.t-=dt;
     if(f.offT>0){
       f.offT-=dt;
-      f.light.intensity=0; f.bulb.material.color.setHex(0x222222);
+      f.light.intensity=0; if(f.bulb) f.bulb.material.color.setHex(0x222222);
       if(f.offT<=0){ f.t=rand(0.5,4); }
       continue;
     }
@@ -1703,7 +1886,7 @@ function updateWorld(dt){
       f.t=rand(0.05,0.4);
       const v=f.base*rand(0.4,1.15);
       f.light.intensity=v;
-      f.bulb.material.color.setHex(v>0.15?0xffe8c0:0x333333);
+      if(f.bulb) f.bulb.material.color.setHex(v>0.15?0xffe8c0:0x333333);
     }
   }
   // closets: door animation
@@ -1753,6 +1936,16 @@ function updateWorld(dt){
     k.mesh.rotation.y+=dt*1.15;
     k.mesh.position.y=0.62+Math.sin(k.t*1.7+i)*0.05;
   }
+  // key beacons drift so they read as alive from far away
+  if(G.keyBeacon && G.worldKeys){
+    const a=G.keyBeacon.attr;
+    for(let i=0;i<G.worldKeys.length;i++){
+      const k=G.worldKeys[i];
+      if(k.taken) continue;
+      a.setY(i, 1.92+Math.sin(k.t*1.4+i)*0.11);
+    }
+    a.needsUpdate=true;
+  }
   // battery bob
   for(let i=0;i<G.batteries.length;i++){
     const b=G.batteries[i];
@@ -1777,7 +1970,7 @@ const DEFAULT_SETTINGS={
   gfxPreset:'medium', scale:0.75, fov:74, brightness:1.0, fogFar:32, detail:1, particles:1, aa:false, blob:false,
   volume:70, sfxVol:85, monVol:100, sens:100, bob:true, invertY:false, crosshair:true, showFps:false,
   keys:{fwd:'KeyW',back:'KeyS',left:'KeyA',right:'KeyD',run:'ShiftLeft',crouch:'ControlLeft',jump:'Space',
-        interact:'KeyF',flash:'KeyT',throwCan:'KeyG',peekL:'KeyQ',peekR:'KeyE',pause:'Escape'}
+        interact:'LeftClick',flash:'KeyF',throwCan:'KeyG',peekL:'KeyQ',peekR:'KeyE',pause:'Escape'}
 };
 function loadSettings(){
   const saved=store.get('settings2',null);
@@ -1836,6 +2029,7 @@ function applyAudioSettings(){
 }
 function keyLabel(code){
   if(!code) return '--';
+  if(code==='LeftClick'||code==='Mouse0') return 'LEFT CLICK';
   return String(code).replace('Key','').replace('Digit','').replace('Arrow','')
     .replace('Left',' L').replace('Right',' R').replace('Control','CTRL').replace('Shift','SHIFT')
     .replace('Space','SPACE').replace('Escape','ESC').replace('Alt','ALT').toUpperCase();
@@ -1875,7 +2069,7 @@ class Player {
 
     // flashlight
     /* a real torch beam: tight hot core, soft edge, long throw, physical falloff */
-    this.flash=new THREE.SpotLight(0xfff4e0, 0, 30, 0.34, 0.86, 1.25);
+    this.flash=new THREE.SpotLight(0xfff4e0, 0, 30, 0.38, 0.92, 1.25);
     this.spill=new THREE.PointLight(0xffdcb0, 0, 8, 1.8);
     this.beamYaw=0; this.beamPitch=0; this.swayT=0;
     this.flashTarget=new THREE.Object3D();
@@ -1986,8 +2180,18 @@ class Player {
   updatePeek(dt){
     const l=down('peekL')||(typeof TOUCH!=='undefined'&&TOUCH.peekL), r=down('peekR')||(typeof TOUCH!=='undefined'&&TOUCH.peekR);
     this.peekTarget = (l&&!r)?-1:((r&&!l)?1:0);
-    this.peekAmt = lerp(this.peekAmt, this.peekTarget, clamp(dt*6,0,1));
+    this.peekAmt = lerp(this.peekAmt, this.peekTarget, clamp(dt*9,0,1));
     HANDS.peek = this.peekAmt;
+    // a cue that the lean is available and which way it is going
+    const cue=$('peekCue');
+    if(cue){
+      const a=this.peekAmt;
+      if(Math.abs(a)>0.06){
+        cue.textContent=(a<0?'\u25c0  LEANING':'LEANING  \u25b6');
+        cue.classList.remove('hidden');
+        cue.style.opacity=String(clamp(Math.abs(a)*1.4,0,1));
+      } else cue.classList.add('hidden');
+    }
     const want=(G.puzzleOpen&&G.state==='playing')?1:0;
     this.puzzleCrouchT = lerp(this.puzzleCrouchT, want, clamp(dt*4,0,1));
   }
@@ -1997,7 +2201,7 @@ class Player {
       this.battery=Math.max(0,this.battery - dt*(100/260));
       if(this.battery<=0){ this.flashOn=false; AudioSys.click(); toast('Flashlight died'); }
     }
-    let target=this.flashOn?10.0:0;
+    let target=this.flashOn?7.6:0;
     if(this.flashOn && this.battery<20){
       this.flickerT-=dt;
       if(this.flickerT<=0){
@@ -2073,8 +2277,10 @@ function cameraDir(){
 
 function updateCamera(dt){
   const p=G.player, cam=G.camera;
-  const peek=(p.peekAmt||0)*0.55;
+  // a lean that cannot put the camera inside a wall
+  let peek=(p.peekAmt||0)*0.92;
   const rx=Math.cos(p.yaw), rz=-Math.sin(p.yaw);   // camera right vector
+  if(peek && p.collides(p.x+rx*peek, p.z+rz*peek, 0.22)) peek*=0.35;
   if(G.inCloset){
     const c=G.inCloset;
     cam.position.set(c.x+rx*peek*0.6, 1.18, c.z+rz*peek*0.6);
@@ -2088,9 +2294,10 @@ function updateCamera(dt){
   const bobX=Math.sin(p.bobT)*0.02*p.bobAmt;
   cam.position.set(p.x+Math.cos(p.yaw)*bobX+rx*peek, p.eyeY()+bobY, p.z+Math.sin(p.yaw)*bobX+rz*peek);
   cam.rotation.set(0,0,0,'YXZ');
-  cam.rotation.y=p.yaw-(p.peekAmt||0)*0.16;
+  cam.rotation.y=p.yaw-(p.peekAmt||0)*0.20;
   cam.rotation.x=p.pitch;
-  cam.rotation.z=(p.peekAmt||0)*0.10;
+  cam.rotation.z=(p.peekAmt||0)*0.17;
+  if(G.sky) G.sky.group.position.copy(cam.position);
 }
 
 /* ---------- mouse look (pointer lock) ---------- */
@@ -2180,7 +2387,7 @@ function updatePrompt(){
   if(G.state!=='playing'||G.puzzleOpen||G.noteOpen){ hide(el); return; }
   if(G.inCloset){
     if(G.encounter){ hide(el); return; }
-    el.textContent='['+keyTag('interact','F')+'] Get out'; show(el); return;
+    el.textContent='['+interactLabel()+'] Get out'; show(el); return;
   }
   const it=currentInteractable();
   if(it){ const t=typeof it.prompt==='function'?it.prompt():it.prompt; if(t){ el.textContent=t; show(el); return; } }
@@ -3019,7 +3226,7 @@ function makePanel(p, tint){
   p.screenMesh=screen;
   p.machine=grp;
   addInteractable({ kind:'puzzle', x:wx, z:wz, radius:2.3, data:p,
-    prompt:()=>p.solved?'':('['+keyTag('interact','F')+'] '+p.name),
+    prompt:()=>p.solved?'':('['+interactLabel()+'] '+p.name),
     enabled:()=>!p.solved,
     onInteract:()=>openPuzzle(p) });
 }
@@ -3033,8 +3240,8 @@ function makeNote(x,z,text,promptText){
   const note={text:text, mesh:mesh};
   G.notes.push(note);
   addInteractable({ kind:'note', x:x, z:z, radius:1.9, data:note,
-    prompt:()=>promptText||('['+keyTag('interact','F')+'] Read note'),
-    onInteract:()=>{ G.noteOpen=true; G.noteOpenedAt=(typeof performance!=='undefined'?performance.now():Date.now()); unlockPointer(); $('notePaper').innerHTML=text+'<div class="noteHint">'+keyTag('interact','F')+' or click to put it down</div>'; show('noteOverlay'); AudioSys.click(); } });
+    prompt:()=>promptText||('['+interactLabel()+'] Read note'),
+    onInteract:()=>{ G.noteOpen=true; G.noteOpenedAt=(typeof performance!=='undefined'?performance.now():Date.now()); unlockPointer(); $('notePaper').innerHTML=text+'<div class="noteHint">'+interactLabel()+' or click to put it down</div>'; show('noteOverlay'); AudioSys.click(); } });
   return mesh;
 }
 
@@ -3093,7 +3300,7 @@ function puzzle1(p){
       mesh.position.set(x,1.3,z); mesh.rotation.y=rand(0,2*PI);
       G.scene.add(mesh);
       addInteractable({ kind:'tablet', x:x, z:z, radius:1.8,
-        prompt:()=>'['+keyTag('interact','F')+'] Examine tablet',
+        prompt:()=>'['+interactLabel()+'] Examine tablet',
         onInteract:()=>{ toast('Carved into the tablet: &nbsp; <b style="font-size:20px;color:#e8c860;">'+s+' = '+mapping[s]+'</b>',3.5); AudioSys.click(); } });
     });
     const nc=roomCellSpot(p,true);
@@ -3221,7 +3428,7 @@ function puzzle3(p){
       G.scene.add(mesh);
       p.pieceMeshes.push(mesh);
       addInteractable({ kind:'piece', x:x, z:z, radius:1.7,
-        prompt:()=>'['+keyTag('interact','F')+'] Take '+s[0]+' piece',
+        prompt:()=>'['+interactLabel()+'] Take '+s[0]+' piece',
         enabled:()=>!G.player.pieces.includes(s[0]),
         onInteract:()=>{
           G.player.pieces.push(s[0]);
@@ -3948,6 +4155,8 @@ function drawSwitches(p,ctx,W,H,ui){
 /* ================= UI: SCREENS / DIFFICULTY / SETTINGS ================= */
 const UI={ current:'menu', diffIdx:1, order:['practice','easy','normal','hard','nightmare','hell'], busy:false };
 function screenEl(id){ return document.getElementById(id); }
+const ALL_SCREENS=['menu','modeScreen','diffScreen','settingsMenu','controlsMenu','pauseMenu','gameOverScreen','victoryScreen'];
+function hideAllScreens(){ ALL_SCREENS.forEach(id=>{ const el=screenEl(id); if(el) el.classList.add('hidden'); }); }
 function UIgo(id){
   ['menu','modeScreen','diffScreen','settingsMenu','controlsMenu','pauseMenu','gameOverScreen','victoryScreen'].forEach(s=>{
     const el=screenEl(s); if(el) el.classList.add('hidden');
@@ -4404,7 +4613,7 @@ function buildShelf(m, c, idx){
   const shelf={x:c.x, z:c.z, wx:px, wz:pz, role:c.role, mesh:grp, taken:false};
   G.shelves.push(shelf);
   addInteractable({ kind:'shelf', x:c.x*CELL, z:c.z*CELL, radius:1.9, data:shelf,
-    prompt:function(){ return '['+keyTag('interact','F')+'] Check shelf'; },
+    prompt:function(){ return '['+interactLabel()+'] Check shelf'; },
     onInteract:function(){ openShelf(shelf); } });
   return shelf;
 }
@@ -4445,7 +4654,7 @@ function openPaper(kind, html){
   G.noteOpen=true; G.noteOpenedAt=paperNow();
   unlockPointer();
   if(kind==='map'){ drawMap(); show('mapOverlay'); }
-  else { $('notePaper').innerHTML=html+'<div class="noteHint">'+keyTag('interact','F')+' or click to put it down</div>'; show('noteOverlay'); }
+  else { $('notePaper').innerHTML=html+'<div class="noteHint">'+interactLabel()+' or click to put it down</div>'; show('noteOverlay'); }
   AudioSys.click();
 }
 
@@ -4553,14 +4762,15 @@ function startGame(diffKey){
   G.startTime=performance.now();
   HANDS.rig=null; initHands();
   applyGfx();
-  hide('menu'); hide('diffScreen'); hide('gameOverScreen'); hide('victoryScreen'); hide('pauseMenu');
+  hideAllScreens();
+  UI.current='game';          // stale menu ids used to let menu keys fire mid-run
+  hide('puzzleOverlay'); hide('noteOverlay'); hide('breathOverlay'); hide('mapOverlay'); hide('keypadOverlay');
   show('hud');
   updatePiecesHud();
   updateKeysHud();
   $('fader').style.opacity=0;
   if(!G.debug) lockPointer();
   AudioSys.init(); AudioSys.resume(); AudioSys.startDrone();
-  if(typeof TOUCH!=='undefined' && TOUCH.active) setTimeout(()=>toast('DRAG TO LOOK &middot; TAP LAMP FOR LIGHT',3400),1000);
 }
 
 function endToMenu(){
@@ -4585,17 +4795,21 @@ function endToMenu(){
 
 function pauseGame(){
   if(G.state!=='playing') return;
+  if(G.puzzleOpen||G.noteOpen) return;          // overlays close first, then Esc pauses
   G.state='paused';
   unlockPointer();
+  hideAllScreens();                             // nothing else may sit on top of the pause menu
   show('pauseMenu');
   AudioSys.click();
 }
 function resumeGame(){
   if(G.state!=='paused') return;
   G.state='playing';
-  hide('pauseMenu'); hide('settingsMenu');
+  hideAllScreens();
+  UI.current='game';
+  hide('settingsMenu');
   if(!G.debug) lockPointer();
-  AudioSys.resume();
+  try{ AudioSys.resume(); }catch(e){}
 }
 
 function gameOver(){
@@ -4654,6 +4868,14 @@ function updateNoiseHud(){
   const lvl=G.player.running?6:(G.player.crouching?1:(G.player.moving?3:0));
   for(let i=0;i<bars.children.length;i++) bars.children[i].classList.toggle('on', i<lvl);
 }
+let _hudTimeShown=-1;
+function updateTimeHud(){
+  const el=$('hudTime'); if(!el||!G.player) return;
+  const t=Math.floor(G.time);
+  if(t===_hudTimeShown) return;
+  _hudTimeShown=t;
+  el.textContent=fmtTime(t);
+}
 function updateBatteryHud(){
   const b=Math.round(G.player?G.player.battery:50);
   $('battPct').textContent=b+'%';
@@ -4698,7 +4920,7 @@ function loop(t){
     if(G.puzzleOpen) ScreenKit.update(dt);
     updateWorld(dt);
     updatePrompt();
-    updateBatteryHud(); updateNoiseHud();
+    updateBatteryHud(); updateNoiseHud(); updateTimeHud();
     if(G.camera&&G.scene) G.renderer.render(G.scene,G.camera);
   }
 }
@@ -4788,11 +5010,18 @@ function wireMenus(){
       e.preventDefault(); return;
     }
     if(e.code==='Escape'&&G.puzzleOpen){ closePuzzle(); return; }
-    if(UI.current==='diffScreen'&&!G.puzzleOpen){
+    if(e.code==='Escape'){
+      const paperOpen=(()=>{ const ids=['noteOverlay','keypadOverlay','mapOverlay'];
+        for(let i=0;i<ids.length;i++){ const el=$(ids[i]); if(el && !el.classList.contains('hidden')) return true; } return false; })();
+      if(paperOpen){ closePaperOverlays(); e.preventDefault(); return; }
+      if(G.state==='playing'){ pauseGame(); e.preventDefault(); return; }     // Esc pauses
+      if(G.state==='paused'){ resumeGame(); e.preventDefault(); return; }     // Esc unpauses
+      if(UI.current==='diffScreen'||UI.current==='modeScreen'){ UItoMenu(); e.preventDefault(); return; }
+    }
+    if(UI.current==='diffScreen'&&G.state==='menu'&&!G.puzzleOpen){
       if(e.code==='ArrowLeft'){ setDiff(UI.diffIdx-1,-1); }
       if(e.code==='ArrowRight'){ setDiff(UI.diffIdx+1,1); }
       if(e.code==='Enter'){ startGame(UI.order[UI.diffIdx]); }
-      if(e.code==='Escape'){ UItoMenu(); }
     }
   });
   addEventListener('resize',()=>{ if(typeof PuzzleHand!=='undefined'&&PuzzleHand.ready) PuzzleHand.resize(); DiffPreview.resize(); });
@@ -4804,6 +5033,11 @@ function wireMenus(){
     if(typeof ScreenKit!=='undefined'&&ScreenKit.active){
       if(!document.pointerLockElement) ScreenKit.tapAt(e.clientX,e.clientY);
       else ScreenKit.click();
+      return;
+    }
+    // left click is the interact button (F is the torch now)
+    if(e.button===0 && G.state==='playing' && !G.puzzleOpen && !G.noteOpen && (pointerLocked||G.debug)){
+      tryInteract();
     }
   });
   if(typeof PuzzleHand!=='undefined') PuzzleHand.init();
@@ -4814,7 +5048,6 @@ function wireMenus(){
 /* ---------- boot ---------- */
 function boot(){
   loadSettings();
-  if(typeof AssetLib!=='undefined') AssetLib.start();
   let glOk=true;
   try{ initRenderer(); }catch(e){ glOk=false; console.warn('WebGL unavailable',e); }
   wireMenus();
@@ -4828,6 +5061,11 @@ function boot(){
   refreshBest();
   setDiff(UI.diffIdx,1);
   $('fader').style.opacity=0;
+  const ld=$('loadingScreen'); if(ld) ld.style.display='none';
+  window.__bootOk=true;
+  // the 24 MB of textures and audio decode after the menu is already on screen,
+  // so a slow machine sees the menu instead of a black page
+  setTimeout(()=>{ if(typeof AssetLib!=='undefined') AssetLib.start(); },60);
   requestAnimationFrame(loop);
 }
 
@@ -4868,7 +5106,13 @@ window.__GAME={
 function countFloor(m){ let n=0; for(let z=0;z<m.H;z++)for(let x=0;x<m.W;x++) if(m.grid[z][x]===0)n++; return n; }
 function countReachable(m){ const d=bfsDist(m.grid,m.W,m.H,m.spawn[0],m.spawn[1]); let n=0; for(let z=0;z<m.H;z++)for(let x=0;x<m.W;x++) if(m.grid[z][x]===0&&d[z][x]>=0)n++; return n; }
 
-boot();
+try{ boot(); }
+catch(err){
+  window.__bootOk=false;
+  if(window.__mazeFatal) window.__mazeFatal('THE MAZE could not start',
+    'The game hit an error while starting up.\n\n'+(err&&err.message?err.message+'\n'+(err.stack||'').split('\n').slice(0,4).join('\n')+'\n\n':'')+window.__mazeDiag());
+  else console.error(err);
+}
 /* ================= MOBILE: fullscreen, rotation lock, touch controls ================= */
 const TOUCH={ ax:0, ay:0, jump:false, peekL:false, peekR:false, active:false, lookId:null, lookX:0, lookY:0 };
 function isTouchDevice(){
