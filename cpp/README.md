@@ -1,7 +1,7 @@
 # THE MAZE - native C++ build
 
-Windows rebuild of the browser game. Ships as `THE-MAZE-v3.1.0-win64.zip` on the
-[v3.1.0-cpp release](https://github.com/fahmed0168-netizen/the-maze/releases/tag/v3.1.0-cpp).
+Windows rebuild of the browser game. Ships as `THE-MAZE-v3.1.1-win64.zip` on the
+[v3.1.1-cpp release](https://github.com/fahmed0168-netizen/the-maze/releases/tag/v3.1.1-cpp).
 
 ## Source layout
 

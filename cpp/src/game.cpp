@@ -4,6 +4,7 @@
 #include "math3d.h"
 #include "ui.h"
 #include "audio.h"
+#include "objmodel.h"
 #include "stb_image.h"
 #include <glad/gl.h>
 #include <cstdio>
@@ -290,6 +291,7 @@ struct Monster {
   int pathI = 0;
   float repathT = 0, searchT = 0;
   float lastSeenX = 0, lastSeenZ = 0;
+  float yaw = 0, animT = 0;
 };
 
 struct Game {
@@ -327,6 +329,7 @@ struct Game {
   bool nearVent = false;
   float winT = 0;
   Audio audio;
+  ObjMesh monMesh[3];
   float stepT = 0.0f;
   bool usedAssets = false;
 
@@ -484,7 +487,11 @@ void Game::updatePlayer(float dt){
   nearVent = false;
   for(auto& v : vents){
     float vdx = v.x - pos.x, vdz = v.z - pos.z;
-    if(vdx * vdx + vdz * vdz < 1.7f * 1.7f){ nearVent = true; break; }
+    if(vdx * vdx + vdz * vdz > 1.25f * 1.25f) continue;
+    int vc = maze.idx((int)(v.x / CELL), (int)(v.z / CELL));
+    if(vc < 0 || vc >= (int)visible.size() || !visible[vc]) continue;
+    nearVent = true;
+    break;
   }
   if(hidden && !nearVent) hidden = false;
   if(p->in.pressed[KEY_SPACE] && nearVent) hidden = !hidden;
@@ -492,6 +499,16 @@ void Game::updatePlayer(float dt){
   if(battery <= 0.0f) torchOn = false;
   timeSec += dt;
   updateVisibility();
+}
+
+static Mat4 modelForRot(float x, float y, float z, float s, float yaw){
+  float c = std::cos(yaw), sn = std::sin(yaw);
+  Mat4 m;
+  m.m[0] = s * c;  m.m[2] = -s * sn;
+  m.m[5] = s;
+  m.m[8] = s * sn; m.m[10] = s * c;
+  m.m[12] = x; m.m[13] = y; m.m[14] = z;
+  return m;
 }
 
 Mat4 Game::modelFor(float x, float y, float z, float sx, float sy, float sz){
@@ -522,6 +539,7 @@ void Game::updateGame(float dt){
     else if(mn.state == 1){ mn.state = 2; }
     if(mn.state == 2){ mn.searchT -= dt; if(mn.searchT <= 0) mn.state = 0; }
 
+    mn.animT += dt;
     mn.repathT -= dt;
     if(mn.repathT <= 0 || mn.pathI >= (int)mn.path.size()){
       mn.repathT = 0.45f;
@@ -545,7 +563,14 @@ void Game::updateGame(float dt){
       float vx = tx - mn.x, vz = tz - mn.z;
       float len = std::sqrt(vx * vx + vz * vz);
       if(len < 0.15f) mn.pathI++;
-      else { mn.x += vx / len * sp; mn.z += vz / len * sp; }
+      else {
+        mn.x += vx / len * sp; mn.z += vz / len * sp;
+        float want = std::atan2(vx, vz);
+        float dy = want - mn.yaw;
+        while(dy > 3.14159265f) dy -= 6.2831853f;
+        while(dy < -3.14159265f) dy += 6.2831853f;
+        mn.yaw += dy * clampf(dt * 7.0f, 0.0f, 1.0f);
+      }
     }
     if(dist < 1.15f && !hidden){ state = 5; audio.lose(); }
   }
@@ -614,14 +639,33 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     }
   }
   // monsters
+  int mi = (diffSel >= 4) ? 1 : (diffSel >= 2 ? 0 : 2);   // bats, skeletons, slimes
   for(auto& mn : monsters){
     bool vis = visible[maze.idx((int)(mn.x / CELL), (int)(mn.z / CELL))];
     if(!vis) continue;
-    Mat4 m = modelFor(mn.x, 0.95f, mn.z, 0.62f, 1.9f, 0.42f);
-    glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
-    glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.30f);
-    glUniform3f(uTintCol, 0.75f, 0.22f, 0.22f);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
+    ObjMesh& om = monMesh[mi];
+    static const float monTint[3][3] = {
+      { 0.95f, 0.92f, 0.85f },   // skeleton
+      { 0.55f, 0.46f, 0.66f },   // bat
+      { 0.58f, 0.90f, 0.55f },   // slime
+    };
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+    glUniform3f(uTintCol, monTint[mi][0], monTint[mi][1], monTint[mi][2]);
+    if(om.ok){
+      float s = 1.95f / om.height;
+      float bob = std::sin(mn.animT * 7.0f) * 0.06f;
+      Mat4 m = modelForRot(mn.x, -om.minY * s + bob, mn.z, s, mn.yaw + 3.14159265f);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glBindVertexArray(om.vao);
+      glDrawArrays(GL_TRIANGLES, 0, om.count);
+      glBindVertexArray(cubeVao);
+    } else {
+      Mat4 m = modelFor(mn.x, 0.95f, mn.z, 0.62f, 1.9f, 0.42f);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.30f);
+      glUniform3f(uTintCol, 0.75f, 0.22f, 0.22f);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
@@ -869,6 +913,10 @@ void Game::startRun(){
         if(ddx * ddx + ddz * ddz < 8.0f * 8.0f) tooClose = true;
       }
       if(tooClose) continue;
+      {
+        int sdx = x - maze.spawnX, sdz = z - maze.spawnZ;
+        if(sdx * sdx + sdz * sdz < 9) continue;   // never on or beside the spawn
+      }
       if((int)vents.size() >= 8) break;
       vents.push_back(Vent{ (x + 0.5f) * CELL, (z + 0.5f) * CELL });
     }
@@ -914,8 +962,11 @@ void Game::init(Platform* pl){
   floorTex = texFromFile("assets/textures/floor.jpg", makeFloorTexture());
   wallTex = texFromFile("assets/textures/wall.jpg", makeWallTexture());
   metalTex = texFromFile("assets/textures/metal.jpg", wallTex);
+  objLoad(g_assetRoot + "assets/models/skeleton.obj", monMesh[0]);
+  objLoad(g_assetRoot + "assets/models/bat.obj", monMesh[1]);
+  objLoad(g_assetRoot + "assets/models/slime.obj", monMesh[2]);
   usedAssets = (g_assetRoot.size() > 0);
-  if(!getenv("MAZE_NO_AUDIO")) audio.init("assets/audio");
+  if(!getenv("MAZE_NO_AUDIO")) audio.init((g_assetRoot + "assets/audio").c_str());
   buildWorld(1234567u);
 }
 
@@ -924,7 +975,7 @@ int gameRun(Platform* p, int argc, char** argv){
   g.init(p);
   std::string shot;
   int frames = 0;
-  bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false;
+  bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -935,6 +986,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--pause")) wantPause = true;
     else if(!strcmp(argv[i], "--look-down")) lookDown = true;
     else if(!strcmp(argv[i], "--diff-screen")) diffScreen = true;
+    else if(!strcmp(argv[i], "--near-monster")) nearMon = true;
   }
   if(diffScreen) g.state = 3;
   if(autorun) g.startRun();
@@ -978,6 +1030,24 @@ int gameRun(Platform* p, int argc, char** argv){
       }
       g.yaw = std::atan2(-(v.x - g.pos.x), -(v.z - g.pos.z));
       g.pitch = -0.45f;
+    }
+    if(nearMon && !g.monsters.empty()){
+      const Monster& mn = g.monsters[0];
+      int mx = (int)(mn.x / CELL), mz = (int)(mn.z / CELL);
+      float bestScore = 1e9f;
+      for(int r = 1; r <= 8; r++)
+        for(int dz = -r; dz <= r; dz++)
+          for(int dx = -r; dx <= r; dx++){
+            int x = mx + dx, z = mz + dz;
+            if(g.maze.isWall(x, z)) continue;
+            if(!losClear(g.maze, x, z, mx, mz)) continue;
+            float d = (float)(dx * dx + dz * dz);
+            if(d < 4.0f) continue;
+            float score = std::fabs(d - 5.0f);
+            if(score < bestScore){ bestScore = score; g.pos = Vec3((x + 0.5f) * CELL, 1.62f, (z + 0.5f) * CELL); }
+          }
+      g.yaw = std::atan2(-(mn.x - g.pos.x), -(mn.z - g.pos.z));
+      g.pitch = -0.05f;
     }
     if(lookDown) g.pitch = -0.55f;
     if(wantPause) g.state = 2;
