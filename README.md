@@ -1,4 +1,4 @@
-# THE MAZE — v3.0.2
+# THE MAZE — v3.0.3
 
 A single-file 3D horror maze that runs in the browser. Double-click `index.html` (or open the
 GitHub Pages link) and play. No install, no server, no plugins.
@@ -28,6 +28,25 @@ GitHub Pages link) and play. No install, no server, no plugins.
 - **Fixed:** going back to the main menu now really stops the run. No audio, no world, no
   hunters ticking on underneath the menu.
 
+
+## What's new in v3.0.3 (frustum and occlusion culling, measured)
+
+- **Walls are now culled per block, not per maze.** The whole maze used to be one instanced
+  mesh, and three.js culls per object, so nothing was ever skipped: every wall instance was
+  submitted every frame. Walls are now split into 8x8-cell chunks (121 of them on an 81x81
+  map), each with its own bounds, so the camera frustum rejects the ones behind it.
+- **Occlusion culling from the maze grid.** Whenever the camera changes cell, a line-of-sight
+  walk over the grid (stopping at the first wall) marks the cells that can actually be seen,
+  out to the fog distance. Only wall chunks holding a visible cell are submitted, and keys,
+  batteries, vents, puzzle props, the exit door and the hunters are shown only when their cell
+  (or a neighbour) is in that set. A hunter behind a wall is not drawn, and it comes back the
+  moment it steps into view. The torch, the key beacons and the sky are untouched.
+- **Measured at one camera position on an 81x81 map, NORMAL difficulty:**
+  culling on: 11 draw calls, 2,020 triangles, 4 of 121 wall chunks submitted.
+  culling off: 154 draw calls, 37,220 triangles, all 121 chunks.
+  The two frames render identically (screenshots compared), so nothing pops or disappears.
+- Key beacons stay drawn through walls on purpose: that is what makes a key findable in the
+  dark. They are only 24 points in one draw call.
 
 ## What's new in v3.0.2 (file:// start-up crash)
 

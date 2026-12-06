@@ -488,7 +488,7 @@
     <button class="btn ghost" id="btnQuit">QUIT</button>
     <div id="menuBest"></div>
   </div>
-  <div class="verTag">THE MAZE &middot; v3.0.2</div>
+  <div class="verTag">THE MAZE &middot; v3.0.3</div>
 </div>
 
 <div id="modeScreen" class="screen hidden">
@@ -1587,6 +1587,84 @@ function buildSky(scene, m){
   G.sky={group:group, dome:dome, moon:moon, R:R};
 }
 
+/* ---------- visibility: cull what the maze itself hides ---------- */
+/* A grid gives exact line of sight: walk the cells between the camera cell and a candidate
+   cell and stop at the first wall. Cheap enough to redo whenever the camera changes cell. */
+function losClear(x0,z0,x1,z1,m){
+  let dx=Math.abs(x1-x0), dz=Math.abs(z1-z0);
+  const sx=x0<x1?1:-1, sz=z0<z1?1:-1;
+  let err=dx-dz, x=x0, z=z0, guard=0;
+  while(guard++<512){
+    if(x===x1&&z===z1) return true;
+    if(!(x===x0&&z===z0) && m.grid[z][x]===1) return false;
+    const e2=2*err;
+    if(e2>-dz){ err-=dz; x+=sx; }
+    if(e2<dx){ err+=dx; z+=sz; }
+  }
+  return true;
+}
+function visibleCells(cx,cz,R){
+  const m=G.maze, set=new Set();
+  for(let dz=-R;dz<=R;dz++) for(let dx=-R;dx<=R;dx++){
+    if(dx*dx+dz*dz>R*R) continue;
+    const x=cx+dx, z=cz+dz;
+    if(x<0||z<0||x>=m.W||z>=m.H) continue;
+    if(losClear(cx,cz,x,z,m)) set.add(z*m.W+x);
+  }
+  return set;
+}
+function setupCulling(){
+  if(!G.scene||!G.maze) return;
+  const W=G.maze.W, H=G.maze.H;
+  const skip=[G.dust, G.floor, G.camera, (G.keyBeacon&&G.keyBeacon.mesh), (G.sky&&G.sky.group)];
+  G.cullList=[];
+  G.scene.children.forEach(o=>{
+    if(!o || skip.indexOf(o)>=0) return;
+    if(o.isLight||o.isCamera) return;
+    if(o.userData&&o.userData.chunk) return;
+    if(!o.isMesh&&!o.isGroup&&!o.isPoints) return;      // light targets and other helpers
+    const cx=Math.max(0,Math.min(W-1,Math.floor(o.position.x/CELL)));
+    const cz=Math.max(0,Math.min(H-1,Math.floor(o.position.z/CELL)));
+    G.cullList.push({obj:o, cx:cx, cz:cz, dyn:null});
+  });
+  (G.monsters||[]).forEach(mn=>{ if(mn.mesh) G.cullList.push({obj:mn.mesh, cx:0, cz:0, dyn:mn}); });
+  G.cull=true; G._vcx=-1; G._vcz=-1; G.visibleSet=null;
+}
+function updateCulling(){
+  if(!G.scene||!G.maze) return;
+  const chunks=G.wallChunks||[], list=G.cullList||[];
+  if(!G.cull){
+    for(let i=0;i<chunks.length;i++) chunks[i].mesh.visible=true;
+    for(let i=0;i<list.length;i++) list[i].obj.visible=true;
+    return;
+  }
+  const p=G.player; if(!p) return;
+  const m=G.maze;
+  const cx=Math.max(0,Math.min(m.W-1,Math.floor(p.x/CELL)));
+  const cz=Math.max(0,Math.min(m.H-1,Math.floor(p.z/CELL)));
+  const fogFar=(G.gfx&&G.gfx.fogFar)?G.gfx.fogFar:18;
+  const R=Math.min(16,Math.max(5,Math.ceil(fogFar/CELL)+2));
+  if(cx!==G._vcx||cz!==G._vcz||R!==G._vR||!G.visibleSet){
+    G._vcx=cx; G._vcz=cz; G._vR=R;
+    G.visibleSet=visibleCells(cx,cz,R);
+    for(let i=0;i<chunks.length;i++){
+      const ch=chunks[i]; let vis=false;
+      for(let j=0;j<ch.cells.length;j++){ if(G.visibleSet.has(ch.cells[j])){ vis=true; break; } }
+      ch.mesh.visible=vis;
+    }
+  }
+  const vs=G.visibleSet, W=m.W;
+  for(let i=0;i<list.length;i++){
+    const c=list[i];
+    if(c.dyn){
+      c.cx=Math.max(0,Math.min(m.W-1,Math.floor(c.dyn.x/CELL)));
+      c.cz=Math.max(0,Math.min(m.H-1,Math.floor(c.dyn.z/CELL)));
+    }
+    const k=c.cz*W+c.cx;
+    c.obj.visible = vs.has(k)||vs.has(k-1)||vs.has(k+1)||vs.has(k-W)||vs.has(k+W);
+  }
+}
+
 function buildWorld(){
   disposeWorld();
   const m=G.maze;
@@ -1607,32 +1685,45 @@ function buildWorld(){
   const ftex=floorTexture(m.W,m.H);
   const floor=new THREE.Mesh(new THREE.PlaneGeometry(m.W*CELL,m.H*CELL),
     new THREE.MeshPhongMaterial({map:ftex, specular:0x080808, shininess:6}));
-  floor.rotation.x=-PI/2; floor.position.set(m.W*CELL/2,0,m.H*CELL/2); scene.add(floor);
+  floor.rotation.x=-PI/2; floor.position.set(m.W*CELL/2,0,m.H*CELL/2); G.floor=floor; scene.add(floor);
 
-  // --- walls: one instanced mesh ---
+  // --- walls: chunked instanced meshes ---
+  // One InstancedMesh for the whole maze submits every wall instance every frame: three.js
+  // culls per object, so a single mesh culls nothing. Split into 8x8-cell chunks so the
+  // frustum and the maze visibility pass can skip whole blocks of wall.
   const wtex=wallTexture(1,1);
   const wallGeo=new THREE.BoxGeometry(CELL,WALL_H,CELL);
   const wallMat=new THREE.MeshPhongMaterial({map:wtex, specular:0x0b0b0b, shininess:8});
-  let count=0;
-  for(let z=0;z<m.H;z++) for(let x=0;x<m.W;x++){
-    if(m.grid[z][x]!==1) continue;
-    const adj=(x+1<m.W&&m.grid[z][x+1]===0)||(x>0&&m.grid[z][x-1]===0)||(z+1<m.H&&m.grid[z+1][x]===0)||(z>0&&m.grid[z-1][x]===0)
-      ||(x+1<m.W&&z+1<m.H&&m.grid[z+1][x+1]===0)||(x>0&&z>0&&m.grid[z-1][x-1]===0)||(x+1<m.W&&z>0&&m.grid[z-1][x+1]===0)||(x>0&&z+1<m.H&&m.grid[z+1][x-1]===0);
-    if(adj) count++;
-  }
-  const walls=new THREE.InstancedMesh(wallGeo,wallMat,count);
-  const mat4=new THREE.Matrix4();
-  let idx=0;
+  const CH=8;
+  const ncx=Math.ceil(m.W/CH), ncz=Math.ceil(m.H/CH);
+  G.wallChunks=[];
+  const chunkCells=[];
+  for(let i=0;i<ncx*ncz;i++) chunkCells.push([]);
   for(let z=0;z<m.H;z++) for(let x=0;x<m.W;x++){
     if(m.grid[z][x]!==1) continue;
     const adj=(x+1<m.W&&m.grid[z][x+1]===0)||(x>0&&m.grid[z][x-1]===0)||(z+1<m.H&&m.grid[z+1][x]===0)||(z>0&&m.grid[z-1][x]===0)
       ||(x+1<m.W&&z+1<m.H&&m.grid[z+1][x+1]===0)||(x>0&&z>0&&m.grid[z-1][x-1]===0)||(x+1<m.W&&z>0&&m.grid[z-1][x+1]===0)||(x>0&&z+1<m.H&&m.grid[z+1][x-1]===0);
     if(!adj) continue;
-    mat4.makeTranslation(x*CELL, WALL_H/2, z*CELL);
-    walls.setMatrixAt(idx++, mat4);
+    chunkCells[Math.floor(z/CH)*ncx+Math.floor(x/CH)].push([x,z]);
   }
-  walls.instanceMatrix.needsUpdate=true;
-  scene.add(walls);
+  const mat4=new THREE.Matrix4();
+  for(let czi=0;czi<ncz;czi++) for(let cxi=0;cxi<ncx;cxi++){
+    const cells=chunkCells[czi*ncx+cxi];
+    if(!cells.length) continue;
+    const ox=(cxi*CH+Math.min(CH,m.W-cxi*CH)/2)*CELL;
+    const oz=(czi*CH+Math.min(CH,m.H-czi*CH)/2)*CELL;
+    const im=new THREE.InstancedMesh(wallGeo,wallMat,cells.length);
+    for(let i=0;i<cells.length;i++){
+      mat4.makeTranslation(cells[i][0]*CELL-ox, WALL_H/2, cells[i][1]*CELL-oz);
+      im.setMatrixAt(i,mat4);
+    }
+    im.instanceMatrix.needsUpdate=true;
+    im.position.set(ox,0,oz);
+    if(im.computeBoundingSphere) im.computeBoundingSphere();
+    im.userData.chunk=true;
+    scene.add(im);
+    G.wallChunks.push({mesh:im, cells:cells.map(c=>c[1]*m.W+c[0])});
+  }
 
   // --- flickering ceiling lights ---
   const lightCells=shuffle(m.batteryCells.concat([[m.spawn[0],m.spawn[1]]])).slice(0,0); // placeholder
@@ -4772,6 +4863,7 @@ function startGame(diffKey){
   G.player=new Player();
   G.monsters=(G.maze.monsterSpawns||[]).map(c=>new Monster(c));
   G.monster=G.monsters[0]||null;
+  try{ setupCulling(); }catch(e){ console.warn('culling setup',e); }
   G.state='playing';
   G.startTime=performance.now();
   HANDS.rig=null; initHands();
@@ -4942,6 +5034,7 @@ function loop(t){
     updateWorld(dt);
     updatePrompt();
     updateBatteryHud(); updateNoiseHud(); updateTimeHud();
+    try{ updateCulling(); }catch(e){ if(!G._cullErr){ G._cullErr=true; console.warn('culling',e); } }
     if(G.camera&&G.scene) G.renderer.render(G.scene,G.camera);
   }
 }
@@ -5124,6 +5217,10 @@ window.__GAME={
   mazeInfo:()=>{ const m=G.maze; return {W:m.W,H:m.H,spawn:m.spawn,exit:m.exitCell,
     reachable:countReachable(m), floor:countFloor(m),
     puzzleRooms:m.puzzleRooms.length, closets:m.closetCells.length, batteries:m.batteryCells.length}; },
+  cull:(v)=>{ G.cull=(v!==false); G._vcx=-1; return G.cull; },
+  stats:()=>({calls:G.renderer.info.render.calls, tris:G.renderer.info.render.triangles,
+    chunksVisible:(G.wallChunks||[]).filter(c=>c.mesh.visible).length, chunksTotal:(G.wallChunks||[]).length,
+    cellsVisible:G.visibleSet?G.visibleSet.size:0, cull:!!G.cull}),
   press:(code,down)=>{ KEYMAP[code]=down; },
   interact:()=>tryInteract(),
   openPuzzle:(i)=>openPuzzle(G.puzzles[i]),
