@@ -21,6 +21,8 @@ struct Platform {
   virtual void screenshot(const char* path) = 0;
   virtual void setCursorVisible(bool v) { (void)v; }
   virtual void setFullscreen(bool on) { (void)on; }
+  // change the window's pixel size (used by the fullscreen resolution setting)
+  virtual void setResolution(int w, int h) { (void)w; (void)h; }
   virtual bool fullscreen() { return false; }
   virtual void requestClose() {}
   virtual void* glProc(const char* name) = 0;

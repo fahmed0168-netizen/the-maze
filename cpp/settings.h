@@ -23,12 +23,26 @@ static const int ACTION_DEFAULT_KEYS[A_COUNT] = {
   -1 /*left click*/, 70 /*F*/, 71 /*G*/, 81 /*Q*/, 69 /*E*/, 256 /*ESC*/
 };
 
+// fullscreen resolutions, the list he sent
+struct ResMode { const char* label; int w, h; };
+static const int RES_COUNT = 6;
+static const ResMode RES_MODES[RES_COUNT] = {
+  { "2K FHD",   2560, 1440 },
+  { "1080p FHD", 1920, 1080 },
+  { "720p HD",  1280, 720 },
+  { "480p SD",   854, 480 },
+  { "360p SD",   640, 360 },
+  { "240p SD",   426, 240 },
+};
+
 static const int PRESET_COUNT = 4;
 static const char* PRESET_NAMES[PRESET_COUNT] = { "LOW", "MEDIUM", "HIGH", "ULTRA" };
 
 struct Settings {
   int preset = 1;
-  int aa = 0;               // antialiasing on the scene target (off by default: GT 210)
+  int aa = 1;               // antialiasing on the scene target (on by default now)
+  bool uiAuto = true;       // GUI scale follows the window height
+  int resIdx = 1;           // fullscreen resolution index into RES_MODES
   float scale = 0.75f;      // render scale 0.40 - 1.00
   float uiScale = 1.00f;    // GUI scale 0.75 - 1.50: HUD, menus and text
   float fov = 74.0f;        // degrees
@@ -49,22 +63,16 @@ struct Settings {
   Settings(){ defaults(); }
 
   void defaults(){
-    preset = 1; aa = 0; scale = 0.75f; uiScale = 1.00f; fov = 74.0f; brightness = 1.0f; fogFar = 32.0f;
+    preset = 1; aa = 1; uiAuto = true; resIdx = 1; scale = 0.75f; uiScale = 1.00f; fov = 74.0f; brightness = 1.0f; fogFar = 32.0f;
     volume = 70; sfxVol = 85; monVol = 100; sens = 100.0f;
     invertY = false; bob = true; crosshair = true; showFps = false; full = false;
     for(int i = 0; i < A_COUNT; i++) keys[i] = ACTION_DEFAULT_KEYS[i];
     for(int i = 0; i < 6; i++){ best[i] = 0.0f; bestSet[i] = false; }
     // defaults tuned for a GT 210: the cheap ones on, the two that cost a pass or fight the
     // darkness off. Everything is switchable in SETTINGS > EFFECTS.
-    for(int i = 0; i < FX_COUNT; i++){ fxOn[i] = 0; fxAmt[i] = 0.50f; }
-    fxOn[0] = 1; fxAmt[0] = 0.60f;   // vignette
-    fxOn[1] = 1; fxAmt[1] = 0.25f;   // chromatic aberration, low
-    fxOn[2] = 1; fxAmt[2] = 0.45f;   // film grain
-    fxOn[3] = 0; fxAmt[3] = 0.50f;   // low fog, off: it fights the flashlight-only darkness
-    fxOn[4] = 1; fxAmt[4] = 0.55f;   // cold grade
-    fxOn[5] = 1; fxAmt[5] = 0.20f;   // VHS glitch, low
-    fxOn[6] = 0; fxAmt[6] = 0.50f;   // bloom, off: 8 extra taps per pixel
-    fxOn[7] = 1; fxAmt[7] = 0.35f;   // screen curvature
+    // he asked for everything on and at full strength out of the box, and his card holds 60 fps
+    // at LOW with all of it, so that is the default now. Every one is still switchable.
+    for(int i = 0; i < FX_COUNT; i++){ fxOn[i] = 1; fxAmt[i] = 1.00f; }
   }
 
   bool anyFx() const {
@@ -126,6 +134,7 @@ struct Settings {
     fprintf(f, "preset %d\naa %d\nscale %.3f\nui %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\n", preset, aa, scale, uiScale, fov, brightness, fogFar);
     fprintf(f, "volume %d\nsfxvol %d\nmonvol %d\nsens %.2f\n", volume, sfxVol, monVol, sens);
     fprintf(f, "inverty %d\nbob %d\ncrosshair %d\nshowfps %d\nfull %d\n", (int)invertY, (int)bob, (int)crosshair, (int)showFps, (int)full);
+    fprintf(f, "uiauto %d\nresidx %d\n", (int)uiAuto, resIdx);
     for(int i = 0; i < A_COUNT; i++) fprintf(f, "key%d %d\n", i, keys[i]);
     for(int i = 0; i < 6; i++) if(bestSet[i]) fprintf(f, "best%d %.2f\n", i, best[i]);
     for(int i = 0; i < FX_COUNT; i++) fprintf(f, "fx%d %d %.3f\n", i, fxOn[i], fxAmt[i]);
@@ -157,6 +166,8 @@ struct Settings {
       else if(!strcmp(k, "crosshair")) crosshair = v != 0;
       else if(!strcmp(k, "showfps")) showFps = v != 0;
       else if(!strcmp(k, "full")) full = v != 0;
+      else if(!strcmp(k, "uiauto")) uiAuto = v != 0;
+      else if(!strcmp(k, "residx")) resIdx = (int)v;
       else if(!strncmp(k, "key", 3)){ int i = atoi(k + 3); if(i >= 0 && i < A_COUNT) keys[i] = (int)v; }
       else if(!strncmp(k, "best", 4)){ int i = atoi(k + 4); if(i >= 0 && i < 6){ best[i] = (float)v; bestSet[i] = true; } }
       else if(!strncmp(k, "fx", 2)){ int i = atoi(k + 2); if(i >= 0 && i < FX_COUNT){ fxOn[i] = v != 0 ? 1 : 0; if(got >= 3) fxAmt[i] = (float)v2; } }
@@ -179,6 +190,8 @@ struct Settings {
     if(sfxVol < 0) sfxVol = 0; if(sfxVol > 100) sfxVol = 100;
     if(monVol < 0) monVol = 0; if(monVol > 100) monVol = 100;
     sens = sens < 20.0f ? 20.0f : (sens > 200.0f ? 200.0f : sens);
+    if(resIdx < 0) resIdx = 0;
+    if(resIdx >= 6) resIdx = 5;
     for(int i = 0; i < A_COUNT; i++){
       if(keys[i] < -3) keys[i] = ACTION_DEFAULT_KEYS[i];
       if(keys[i] > 511) keys[i] = ACTION_DEFAULT_KEYS[i];

@@ -552,6 +552,11 @@ struct Game {
   Mat4 lastVP; Vec3 lastEye, lastRight, lastUp, lastFwd;
   void ensureDevTarget(int w, int h);
   void drawDevice3D();
+  float uiScaleNow(){
+    if(!st.uiAuto) return st.uiScale;
+    float f = (float)p->height / 1080.0f;              // the GUI keeps its share of the screen
+    return clampf(f, 0.70f, 1.80f);
+  }
   GLuint floorTex = 0, wallTex = 0, metalTex = 0;
   GLuint floorVao = 0, floorVbo = 0;
   GLuint msFbo = 0, msCol = 0, msDepth = 0;
@@ -583,7 +588,9 @@ struct Game {
   float timeSec = 0;
   int state = 0;              // 0 menu, 1 playing, 2 paused
   std::vector<uint8_t> visible;   // per-cell visibility from the camera cell
-  int visCellX = -1, visCellZ = -1;
+  int visCellX = -1, visCellZ = -1, visEyeX = -1, visEyeZ = -1;
+  int peekForce = 0; float peekLeanForce = 0.0f;
+  float peekRoom();
   int drawnChunks = 0, totalChunks = 0;
 
   // gameplay
@@ -900,20 +907,52 @@ void Game::emitNoise(float x, float z, float radius){
   }
 }
 
+// Peeking slides the eye sideways; next to a wall that would put the eye inside the wall, and
+// looking out from inside a solid cell is exactly what reads as "the culling is wrong": the
+// wall you are standing in is never drawn, so the world drops out for that lean. Cap the slide
+// so the eye always stays in an open cell.
+float Game::peekRoom(){
+#ifdef NO_PEEK_CAP
+  return 1.0f;                 // the old behaviour, kept only to shoot the before picture
+#endif
+  if(std::fabs(lean) < 0.001f) return 1.0f;
+  float rx = std::cos(yaw), rz = -std::sin(yaw);
+  float full = std::fabs(lean) * (hidden ? 0.34f : 0.62f);
+  float sign = lean > 0 ? 1.0f : -1.0f;
+  for(int i = 0; i < 6; i++){
+    float t = full * (1.0f - (float)i * 0.16f);
+    float ex = pos.x + rx * sign * t, ez = pos.z + rz * sign * t;
+    if(!maze.isWall((int)(ex / CELL), (int)(ez / CELL))) return t / (full + 1e-6f);
+  }
+  return 0.0f;
+}
+
 void Game::updateVisibility(){
+  // The set of drawn cells is a line-of-sight flood, and it has to be cast from the EYE, not
+  // from the body: leaning round a corner with the peek keys moves the eye most of a metre
+  // sideways, and casting from the body cell culled everything the lean had just revealed.
   int cx = (int)(pos.x / CELL), cz = (int)(pos.z / CELL);
-  if(cx == visCellX && cz == visCellZ && !visible.empty()) return;
-  visCellX = cx; visCellZ = cz;
+  float off = lean * (hidden ? 0.34f : 0.62f) * peekRoom();
+  float exf = pos.x + std::cos(yaw) * off, ezf = pos.z - std::sin(yaw) * off;
+  int ecx = (int)(exf / CELL), ecz = (int)(ezf / CELL);
+  if(ecx < 0) ecx = 0; if(ecz < 0) ecz = 0;
+  if(ecx >= maze.W) ecx = maze.W - 1; if(ecz >= maze.H) ecz = maze.H - 1;
+  if(cx == visCellX && cz == visCellZ && ecx == visEyeX && ecz == visEyeZ && !visible.empty()) return;
+  visCellX = cx; visCellZ = cz; visEyeX = ecx; visEyeZ = ecz;
   visible.assign((size_t)maze.W * maze.H, 0);
   const int R = 9;   // fog distance in cells
-  for(int dz = -R; dz <= R; dz++)
-    for(int dx = -R; dx <= R; dx++){
-      if(dx * dx + dz * dz > R * R) continue;
-      int x = cx + dx, z = cz + dz;
-      if(x < 0 || z < 0 || x >= maze.W || z >= maze.H) continue;
-      if(losClear(maze, cx, cz, x, z)) visible[maze.idx(x, z)] = 1;
-    }
-  visible[maze.idx(cx, cz)] = 1;
+  for(int pass = 0; pass < 2; pass++){
+    int ox = pass == 0 ? cx : ecx, oz = pass == 0 ? cz : ecz;
+    if(pass == 1 && ox == cx && oz == cz) break;      // no lean, no second flood
+    for(int dz = -R; dz <= R; dz++)
+      for(int dx = -R; dx <= R; dx++){
+        if(dx * dx + dz * dz > R * R) continue;
+        int x = ox + dx, z = oz + dz;
+        if(x < 0 || z < 0 || x >= maze.W || z >= maze.H) continue;
+        if(losClear(maze, ox, oz, x, z)) visible[maze.idx(x, z)] = 1;
+      }
+    visible[maze.idx(ox, oz)] = 1;
+  }
 }
 
 void Game::updatePlayer(float dt){
@@ -1694,7 +1733,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     // the same eye the view uses, rebuilt here because drawProps only gets the forward vector
     Vec3 r2(std::cos(yaw), 0, -std::sin(yaw));
     Vec3 u2 = cross(r2, fwd);
-    Vec3 eye2 = pos + r2 * (lean * (hidden ? 0.34f : 0.62f) + (hidden ? 0.0f : bobX));
+    Vec3 eye2 = pos + r2 * (lean * (hidden ? 0.34f : 0.62f) * peekRoom() + (hidden ? 0.0f : bobX));
     eye2.y += hidden ? 0.0f : (bobY + landDip);
     Vec3 toEye = eye2 - lockW;
     float len = std::sqrt(toEye.x * toEye.x + toEye.y * toEye.y + toEye.z * toEye.z);
@@ -1910,6 +1949,17 @@ void Game::ensureMsTarget(int w, int h){
 }
 
 void Game::render(){
+  if(peekForce){                       // --peek-shot: hold this exact peek pose for the capture
+    int bx = -1, bz = -1;
+    for(int z = 2; z + 2 < maze.H && bx < 0; z++)
+      for(int x = 2; x + 2 < maze.W; x++)
+        if(!maze.isWall(x, z) && maze.isWall(x + 1, z) && !maze.isWall(x, z - 1) && !maze.isWall(x, z - 2)){ bx = x; bz = z; break; }
+    if(bx >= 0) pos = Vec3(((float)bx + 1.0f) * CELL - 0.40f, 1.62f, ((float)bz + 0.5f) * CELL);
+    yaw = 0.0f; pitch = -0.02f; lean = peekLeanForce;
+    bobX = bobY = bobRoll = 0.0f; hidden = false;
+    updateVisibility();
+  }
+
   // menus, panels and the loading splash are opaque screens: drawing the maze behind
   // them cost a full world pass per frame and leaked walls through the slide fades.
   bool guiOnly = (state == 0 || state == 3 || state == 6 || state == 8 || state == 9) || loadT > 0.0f;
@@ -1925,7 +1975,7 @@ void Game::render(){
   Vec3 fwd(-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch));
   Vec3 right(std::cos(yaw), 0, -std::sin(yaw));
   Vec3 up0 = cross(right, fwd);
-  Vec3 eye = pos + right * (lean * (hidden ? 0.34f : 0.62f) + (hidden ? 0.0f : bobX));
+  Vec3 eye = pos + right * (lean * (hidden ? 0.34f : 0.62f) * peekRoom() + (hidden ? 0.0f : bobX));
   eye.y += hidden ? 0.0f : (bobY + landDip);
   float roll = -lean * (hidden ? 0.09f : 0.10f) + (hidden ? 0.0f : bobRoll);
   Vec3 up = up0 * std::cos(roll) + right * std::sin(roll);
@@ -2000,6 +2050,23 @@ void Game::render(){
   glBindVertexArray(0);
   drawProps(vp, fwd);
 
+  // the handheld goes into the scene, not on top of it: that way the screen effects (grain,
+  // grading, vignette, curvature, bloom) land on the device too
+  if(mapOpen){
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    ensureDevTarget(362, 372);
+    glBindFramebuffer(GL_FRAMEBUFFER, devFbo);
+    glViewport(0, 0, 362, 372);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    drawDevice(362.0f, 372.0f);
+    ui.flush(362, 372);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glViewport(0, 0, rw, rh);
+    drawDevice3D();
+  }
+
   // resolve the multisample target first when antialiasing is on
   if(st.aa){
     glBindFramebuffer(GL_READ_FRAMEBUFFER, msFbo);
@@ -2049,7 +2116,9 @@ void Game::render(){
 // ---------------------------------------------------------------- menu chrome
 // unbroken line from the eye to a point on the floor? walls block it
 bool Game::seesPoint(float x, float z, float maxDist){
-  float dx = x - pos.x, dz = z - pos.z;
+  float off = lean * (hidden ? 0.34f : 0.62f) * peekRoom();
+  float ex = pos.x + std::cos(yaw) * off, ez = pos.z - std::sin(yaw) * off;
+  float dx = x - ex, dz = z - ez;
   float len = std::sqrt(dx * dx + dz * dz);
   if(len < 0.01f) return true;
   if(len > maxDist) return false;
@@ -2158,23 +2227,30 @@ void Game::paperBox(float x, float y, float w, float h, float tilt){
 void Game::drawDevice(float W, float H){
   const float dw = 336.0f, dh = 352.0f;
   float dx = W - dw - 26.0f, dy = H - dh - 20.0f;
-  // body: dark shell, a lighter rim, a shadow under it
+  // body: a slab of dark metal, chamfered at the top corners, with a shadow under it
   for(int k = 7; k >= 1; k--) ui.quad(dx - (float)k * 3.0f, dy + 10.0f - (float)k * 3.0f, dw + (float)k * 6.0f, dh + (float)k * 6.0f, 0, 0, 0, 0.05f);
-  ui.quad(dx, dy, dw, dh, 0.062f, 0.070f, 0.055f, 1.0f);          // olive shell
-  ui.quad(dx + 3, dy + 3, dw - 6, 10, 0.115f, 0.126f, 0.100f, 1.0f); // lighter top plate
-  ui.frame(dx, dy, dw, dh, 1.0f, 0.165f, 0.180f, 0.140f, 1.0f);
-  ui.quad(dx + 8, dy + dh - 20, dw - 16, 2, 0.130f, 0.142f, 0.112f, 1.0f);   // a seam across the foot
+  ui.quad(dx, dy + 14.0f, dw, dh - 14.0f, 0.052f, 0.054f, 0.060f, 1.0f);       // steel body
+  ui.quad(dx + 14.0f, dy, dw - 28.0f, 16.0f, 0.052f, 0.054f, 0.060f, 1.0f);    // chamfered top
+  ui.tri(dx + 14.0f, dy + 16.0f, 16.0f, 3.14159265f, 0.052f, 0.054f, 0.060f, 1.0f);
+  ui.tri(dx + dw - 14.0f, dy + 16.0f, 16.0f, 0.0f, 0.052f, 0.054f, 0.060f, 1.0f);
+  ui.quad(dx + 4, dy + 4, dw - 8, 3, 0.120f, 0.125f, 0.135f, 0.55f);           // brushed highlight
+  ui.frame(dx, dy + 14.0f, dw, dh - 14.0f, 1.0f, 0.140f, 0.146f, 0.158f, 1.0f);
+  for(int i = 0; i < 10; i++)                                                   // hazard stripe
+    ui.quad(dx + 18.0f + (float)i * 30.0f, dy + dh - 30.0f, 14.0f, 5.0f, 0.560f, 0.180f, 0.110f, 0.85f);
+  ui.quad(dx + 8, dy + dh - 34.0f, dw - 16, 1, 0.150f, 0.155f, 0.165f, 1.0f);
   // grip ridges down the left edge, two screws, a speaker grille at the bottom
-  for(int i = 0; i < 7; i++) ui.quad(dx + 6, dy + 70.0f + (float)i * 22.0f, 5.0f, 12.0f, 0.140f, 0.152f, 0.120f, 1.0f);
-  ui.disc(dx + 14, dy + 20, 2.2f, 0.230f, 0.240f, 0.200f, 1.0f, 12);
-  ui.disc(dx + dw - 14, dy + 20, 2.2f, 0.230f, 0.240f, 0.200f, 1.0f, 12);
-  ui.disc(dx + 26, dy + 12, 2.6f, 0.949f, 0.784f, 0.376f, 1.0f, 12);           // power LED
-  for(int i = 0; i < 9; i++) ui.quad(dx + dw * 0.5f - 36.0f + (float)i * 8.0f, dy + dh - 12.0f, 4.0f, 4.0f, 0.115f, 0.126f, 0.100f, 1.0f);
+  for(int i = 0; i < 7; i++) ui.quad(dx + 6, dy + 70.0f + (float)i * 22.0f, 5.0f, 12.0f, 0.115f, 0.120f, 0.130f, 1.0f);
+  ui.disc(dx + 14, dy + 26, 2.4f, 0.210f, 0.215f, 0.225f, 1.0f, 12);            // corner rivets
+  ui.disc(dx + dw - 14, dy + 26, 2.4f, 0.210f, 0.215f, 0.225f, 1.0f, 12);
+  ui.disc(dx + 14, dy + dh - 44, 2.4f, 0.210f, 0.215f, 0.225f, 1.0f, 12);
+  ui.disc(dx + dw - 14, dy + dh - 44, 2.4f, 0.210f, 0.215f, 0.225f, 1.0f, 12);
+  ui.disc(dx + 26, dy + 12, 2.6f, 0.949f, 0.470f, 0.310f, 1.0f, 12);            // power LED, red
+  for(int i = 0; i < 9; i++) ui.quad(dx + dw * 0.5f - 36.0f + (float)i * 8.0f, dy + dh - 12.0f, 4.0f, 4.0f, 0.115f, 0.120f, 0.130f, 1.0f);
   // screen
   float sx = dx + 16.0f, sy = dy + 34.0f, sw = dw - 32.0f, sh = dh - 84.0f;
-  ui.quad(sx, sy, sw, sh, 0.012f, 0.030f, 0.018f, 1.0f);
-  ui.frame(sx, sy, sw, sh, 1.0f, 0.243f, 0.412f, 0.263f, 1.0f);
-  ui.quad(sx + 1, sy + 1, sw - 2, 1, 0.360f, 0.600f, 0.380f, 0.28f);
+  ui.quad(sx, sy, sw, sh, 0.055f, 0.030f, 0.014f, 1.0f);           // amber phosphor
+  ui.frame(sx, sy, sw, sh, 1.0f, 0.620f, 0.330f, 0.150f, 1.0f);
+  ui.quad(sx + 1, sy + 1, sw - 2, 1, 0.900f, 0.560f, 0.240f, 0.35f);
 
   // ---- header: heading arrow, and the two counts
   float hx = sx + 10.0f, hy = sy + 8.0f;
@@ -2198,7 +2274,7 @@ void Game::drawDevice(float W, float H){
     ui.quad(bxx + 18.0f, byy + 3.0f, 2.0f, 4.0f, 0.502f, 0.667f, 0.478f, 1.0f);
     ui.quad(bxx + 2.0f, byy + 2.0f, 14.0f * clampf(battery, 0.0f, 1.0f), 6.0f, 0.667f, 0.902f, 0.647f, 1.0f);
   }
-  ui.quad(sx + 8, sy + 46, sw - 16, 1, 0.180f, 0.300f, 0.200f, 1.0f);
+  ui.quad(sx + 8, sy + 46, sw - 16, 1, 0.560f, 0.300f, 0.140f, 1.0f);
 
   // ---- the scanner: a window of cells around the player, nothing further
   const int R = 11;
@@ -2207,13 +2283,13 @@ void Game::drawDevice(float W, float H){
   float ox = mx0 + (mw - cs * (float)(2 * R + 1)) * 0.5f;
   float oy = my0 + (mh - cs * (float)(2 * R + 1)) * 0.5f;
   int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
-  ui.quad(ox, oy, cs * (float)(2 * R + 1), cs * (float)(2 * R + 1), 0.008f, 0.020f, 0.012f, 1.0f);
+  ui.quad(ox, oy, cs * (float)(2 * R + 1), cs * (float)(2 * R + 1), 0.030f, 0.016f, 0.008f, 1.0f);
   for(int z = pcz - R; z <= pcz + R; z++)
     for(int x = pcx - R; x <= pcx + R; x++){
       if(x < 0 || z < 0 || x >= maze.W || z >= maze.H) continue;
       if(maze.grid[maze.idx(x, z)] != 1) continue;
       float px = ox + (float)(x - (pcx - R)) * cs, py = oy + (float)(z - (pcz - R)) * cs;
-      ui.quad(px, py, cs + 0.4f, cs + 0.4f, 0.196f, 0.412f, 0.243f, 1.0f);
+      ui.quad(px, py, cs + 0.4f, cs + 0.4f, 0.620f, 0.370f, 0.140f, 1.0f);
     }
   // the player, a small arrow at the middle
   float ccx = ox + cs * (float)R + cs * 0.5f, ccy = oy + cs * (float)R + cs * 0.5f;
@@ -2271,7 +2347,7 @@ void Game::drawDevice(float W, float H){
   // ---- footer
   char fb[64];
   snprintf(fb, sizeof fb, "KEYS %d/%d   -   TAB - PUT IT AWAY", keysTaken, keysNeeded);
-  ui.textTrackedCentered(dx + dw * 0.5f, dy + dh - 44.0f, fb, PXS(9.0f), 1.4f, 0.380f, 0.470f, 0.390f);
+  ui.textTrackedCentered(dx + dw * 0.5f, dy + dh - 46.0f, fb, PXS(9.0f), 1.4f, 0.560f, 0.400f, 0.300f);
 }
 
 void Game::statChip(float x, float y, float w, const char* val, const char* lab){
@@ -2434,6 +2510,10 @@ void Game::applySlider(int tab, int row, float t){
     audio.setVolumes(st.volume, st.sfxVol, st.monVol);
   } else if(tab == 2 && row == A_COUNT){
     st.sens = 20.0f + t * 180.0f;
+  } else if(tab == 4 && row < Settings::FX_COUNT){
+    st.fxAmt[row] = 0.02f + t * 0.98f;
+    if(st.fxAmt[row] > 0.02f) st.fxOn[row] = 1;
+    saveCfg();
   }
   saveCfg();
 }
@@ -2442,10 +2522,11 @@ void Game::drawHud(){
   // the GUI is laid out on a virtual canvas and scaled at upload, so one setting resizes the HUD,
   // the menus and the text together. The 3D scene always renders at the real window size.
   int RW = p->width, RH = p->height;
-  float W = (float)RW / st.uiScale, H = (float)RH / st.uiScale;
-  ui.setScale(st.uiScale);
+  float uis = uiScaleNow();
+  float W = (float)RW / uis, H = (float)RH / uis;
+  ui.setScale(uis);
   ui.totalVerts = 0;
-  mouseX = (float)p->in.mx / st.uiScale; mouseY = (float)p->in.my / st.uiScale; clickNow = p->in.mousePressed[0];
+  mouseX = (float)p->in.mx / uis; mouseY = (float)p->in.my / uis; clickNow = p->in.mousePressed[0];
   float udt = clampf((float)p->dt, 0.0f, 0.1f);
   if(!uiTimeFreeze) uiTime += udt;
   if(loadT > 0.0f) loadT -= udt; else if(fadeT > 0.0f) fadeT -= udt;   // #fader: opacity 1.1s
@@ -2779,20 +2860,6 @@ void Game::drawScreenState(float W, float H){
       ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 28.0f, "CLICK OR ESC - PUT IT DOWN", PXS(10.5f), 1.2f, 0.416f, 0.376f, 0.314f);
     }
     ui.flush(p->width, p->height);
-    if(mapOpen){
-      // draw the panel into its own texture, then hang it in front of the camera as a quad
-      ensureDevTarget(362, 372);
-      glBindFramebuffer(GL_FRAMEBUFFER, devFbo);
-      glViewport(0, 0, 362, 372);
-      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-      glClear(GL_COLOR_BUFFER_BIT);
-      drawDevice(362.0f, 372.0f);
-      ui.flush(362, 372);
-      glBindFramebuffer(GL_FRAMEBUFFER, p->targetFbo());
-      glViewport(0, 0, p->width, p->height);
-      drawDevice3D();
-    }
-    ui.flush(p->width, p->height);
     // ---- #breathOverlay
     ui.flush(p->width, p->height);
     if(enc.active){
@@ -3100,7 +3167,7 @@ void Game::saveCfg(){
 
 static int tabRows(int tab){
   switch(tab){
-    case 0: return 9;   // preset, render scale, GUI scale, distance, fov, brightness, antialiasing, fullscreen, reset
+    case 0: return 10;  // preset, render scale, GUI scale, distance, fov, brightness, antialiasing, fullscreen, resolution, reset
     case 1: return 4;   // master, effects, monster, test
     case 2: return A_COUNT + 2;   // bindings, sensitivity, invert
     case 3: return 4;  // bob, crosshair, fps, reset
@@ -3129,13 +3196,29 @@ void Game::settingsInput(){
   if(setTab == 0){
     if(setRow == 0 && dir){ st.applyPreset(st.preset + dir); saveCfg(); }
     else if(setRow == 1 && dir){ st.scale = clampf(st.scale + dir * 0.05f, 0.40f, 1.0f); saveCfg(); }
-    else if(setRow == 2 && dir){ st.uiScale = clampf(st.uiScale + dir * 0.05f, 0.75f, 1.50f); saveCfg(); }
+    else if(setRow == 2 && (dir || enter)){
+      if(st.uiAuto){ st.uiAuto = false; st.uiScale = clampf(uiScaleNow(), 0.75f, 1.50f); }
+      else if(enter){ st.uiAuto = true; }
+      else st.uiScale = clampf(st.uiScale + dir * 0.05f, 0.75f, 1.50f);
+      saveCfg();
+    }
     else if(setRow == 3 && dir){ st.fogFar = clampf(st.fogFar + dir * 2.0f, 16.0f, 60.0f); saveCfg(); }
     else if(setRow == 4 && dir){ st.fov = clampf(st.fov + dir * 1.0f, 60.0f, 100.0f); saveCfg(); }
     else if(setRow == 5 && dir){ st.brightness = clampf(st.brightness + dir * 0.05f, 0.50f, 1.80f); saveCfg(); }
     else if(setRow == 6 && (enter || dir)){ st.aa = st.aa ? 0 : 1; saveCfg(); }
-    else if(setRow == 7 && (enter || dir)){ st.full = !st.full; p->setFullscreen(st.full); st.full = p->fullscreen(); saveCfg(); }
-    else if(setRow == 8 && enter){ st.defaults(); p->setFullscreen(false); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
+    else if(setRow == 7 && (enter || dir)){
+      st.full = !st.full;
+      p->setFullscreen(st.full);
+      st.full = p->fullscreen();
+      if(st.full) p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h);
+      saveCfg();
+    }
+    else if(setRow == 8 && dir && st.full){
+      st.resIdx = (st.resIdx + dir + RES_COUNT) % RES_COUNT;
+      p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h);
+      saveCfg();
+    }
+    else if(setRow == 9 && enter){ st.defaults(); p->setFullscreen(false); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
   } else if(setTab == 1){
     if(setRow == 0 && dir){ st.volume = (int)clampf((float)st.volume + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
     else if(setRow == 1 && dir){ st.sfxVol = (int)clampf((float)st.sfxVol + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
@@ -3163,8 +3246,9 @@ void Game::settingsInput(){
 
 void Game::drawSettings(){
   int RW = p->width, RH = p->height;
-  float W = (float)RW / st.uiScale, H = (float)RH / st.uiScale;
-  ui.setScale(st.uiScale);
+  float uis = uiScaleNow();
+  float W = (float)RW / uis, H = (float)RH / uis;
+  ui.setScale(uis);
   char buf[160], kb[32];
   screenBg(W, H, 1.0f);
   float pw = std::min(760.0f, W * 0.94f);
@@ -3228,16 +3312,23 @@ void Game::drawSettings(){
     float slider = -1.0f;
     bool toggle = false, isKey = false, pillOn = false;
     if(setTab == 0){
-      const char* lb[9] = { "QUALITY PRESET", "RENDER SCALE", "GUI SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "FULLSCREEN", "RESET DEFAULTS" };
+      const char* lb[10] = { "QUALITY PRESET", "RENDER SCALE", "GUI SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "FULLSCREEN", "RESOLUTION", "RESET DEFAULTS" };
       label = lb[r];
       if(r == 0) snprintf(val, sizeof val, "%s", PRESET_NAMES[st.preset]);
       else if(r == 1){ snprintf(val, sizeof val, "%d%%", (int)(st.scale * 100 + 0.5f)); slider = (st.scale - 0.40f) / 0.60f; }
-      else if(r == 2){ snprintf(val, sizeof val, "%d%%", (int)(st.uiScale * 100 + 0.5f)); slider = (st.uiScale - 0.75f) / 0.75f; }
+      else if(r == 2){
+        if(st.uiAuto) snprintf(val, sizeof val, "AUTO %d%%", (int)(uiScaleNow() * 100.0f + 0.5f));
+        else { snprintf(val, sizeof val, "%d%%", (int)(st.uiScale * 100 + 0.5f)); slider = (st.uiScale - 0.75f) / 0.75f; }
+      }
       else if(r == 3){ snprintf(val, sizeof val, "%d m", (int)(st.fogFar + 0.5f)); slider = (st.fogFar - 16.0f) / 44.0f; }
       else if(r == 4){ snprintf(val, sizeof val, "%d deg", (int)(st.fov + 0.5f)); slider = (st.fov - 60.0f) / 40.0f; }
       else if(r == 5){ snprintf(val, sizeof val, "%d%%", (int)(st.brightness * 100 + 0.5f)); slider = (st.brightness - 0.50f) / 1.30f; }
       else if(r == 6){ toggle = true; snprintf(val, sizeof val, "%s", st.aa ? "ON" : "OFF"); }
       else if(r == 7){ toggle = true; snprintf(val, sizeof val, "%s", st.full ? "ON" : "OFF"); }
+      else if(r == 8){
+        if(st.full) snprintf(val, sizeof val, "%s  %dx%d", RES_MODES[st.resIdx].label, RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h);
+        else snprintf(val, sizeof val, "NEEDS FULLSCREEN");
+      }
       else snprintf(val, sizeof val, "CLICK TO RESET");
     } else if(setTab == 1){
       const char* lb[4] = { "MASTER VOLUME", "EFFECTS VOLUME", "MONSTER VOLUME", "PLAY A TEST SOUND" };
@@ -3280,7 +3371,23 @@ void Game::drawSettings(){
     }
     ui.textTracked(rowL + 10, y + 4, label, PXS(11.5f), 1.6f, sel ? 0.910f : 0.659f, sel ? 0.875f : 0.620f, sel ? 0.839f : 0.580f);
     float rightEdge = rowL + rowW - 12.0f;
-    if(slider >= 0.0f){
+    if(setTab == 4 && r < Settings::FX_COUNT){
+      // strength bar on the left, switch on the right: drag the bar, click the switch
+      float barW = 170.0f, barX = rightEdge - 74.0f - barW;
+      float t = clampf(st.fxAmt[r], 0.0f, 1.0f);
+      ui.quad(barX, y + 9.0f, barW, 3.0f, 0.227f, 0.196f, 0.227f, 1.0f);
+      ui.quad(barX, y + 9.0f, barW * t, 3.0f, AMB_R, AMB_G, AMB_B, pillOn ? 0.9f : 0.35f);
+      float thx = barX + barW * t;
+      ui.disc(thx, y + 10.5f, 6.5f, 0.753f, 0.224f, 0.169f, 1.0f, 18);
+      char pc[16];
+      snprintf(pc, sizeof pc, "%d%%", (int)(t * 100.0f + 0.5f));
+      ui.textTracked(barX - 8.0f - ui.trackedWidth(pc, PXS(10.5f), 1.0f), y + 3.5f, pc, PXS(10.5f), 1.0f, 0.847f, 0.784f, 0.714f);
+      togglePill(rightEdge - 64.0f, y + 1.0f, pillOn);
+      bool onBar2 = mouseX >= barX - 8.0f && mouseX <= barX + barW + 8.0f;
+      bool onPill = mouseX >= rightEdge - 70.0f && mouseX <= rightEdge + 6.0f;
+      if(hovRow && clickNow && onPill) uiClickRow = r;
+      else if(hovRow && (clickNow || p->in.mouse[0]) && onBar2) applySlider(4, r, (mouseX - barX) / barW);
+    } else if(slider >= 0.0f){
       float barW = 190.0f, barX = rightEdge - barW - 58.0f;
       ui.quad(barX, y + 9.0f, barW, 3.0f, 0.227f, 0.196f, 0.227f, 1.0f);
       ui.quad(barX, y + 9.0f, barW * clampf(slider, 0.0f, 1.0f), 3.0f, AMB_R, AMB_G, AMB_B, 0.9f);
@@ -3290,10 +3397,6 @@ void Game::drawSettings(){
       bool onBar = mouseX >= barX - 8.0f && mouseX <= barX + barW + 8.0f;
       if(hovRow && onBar && (clickNow || p->in.mouse[0])) applySlider(setTab, r, (mouseX - barX) / barW);
     } else if(toggle){
-      if(setTab == 4 && r < Settings::FX_COUNT && pillOn){
-        // the strength sits left of the switch, so the whole row reads at a glance
-        ui.textTracked(rightEdge - 76.0f - ui.trackedWidth(val, PXS(11.0f), 1.0f), y + 3.0f, val, PXS(11.0f), 1.0f, 0.847f, 0.784f, 0.714f);
-      }
       togglePill(rightEdge - 64.0f, y + 1.0f, pillOn || (val[0] == 'O' && val[1] == 'N'));
       if(hovRow && clickNow) uiClickRow = r;
     } else if(isKey){
@@ -3321,13 +3424,15 @@ int gameRun(Platform* p, int argc, char** argv){
   bool controlsShot = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
   bool verifyStage5 = false, noteShot = false, mapShot = false, invShot = false, aaShot = false;
-  bool verifyKeys = false, verifyBob = false, verifyDoor = false, behindKeyShot = false;
+  bool verifyKeys = false, verifyBob = false, verifyPeek = false, verifyPeekEye = false, peekShotOn = false;
+  bool verifyDoor = false, behindKeyShot = false;
   bool verifyHunters = false, verifySearch = false, verifyAudio = false, verifyLight = false, torchOffShot = false;
   int fxAll = -1, fxSolo = -1;
   std::string audioOut = "/tmp/hunter_audio.wav";
   int diffOverride = -1;
   float insertShot = -1.0f;
-  uint32_t seedOverride = 0; bool haveSeed = false;
+  uint32_t seedOverride = 0;
+  float peekShotLean = 0.0f; bool haveSeed = false;
   const char* dumpSteps = nullptr;
   const char* dumpCues = nullptr;
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
@@ -3390,6 +3495,9 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--inv")) invShot = true;
     else if(!strcmp(argv[i], "--verify-keys")) verifyKeys = true;
     else if(!strcmp(argv[i], "--verify-bob")) verifyBob = true;
+    else if(!strcmp(argv[i], "--verify-peek")) verifyPeek = true;
+    else if(!strcmp(argv[i], "--verify-peek-eye")) verifyPeekEye = true;
+    else if(!strcmp(argv[i], "--peek-shot") && i + 1 < argc){ peekShotOn = true; peekShotLean = (float)atof(argv[++i]); }
     else if(!strcmp(argv[i], "--verify-door")) verifyDoor = true;
     else if(!strcmp(argv[i], "--verify-hunters")) verifyHunters = true;
     else if(!strcmp(argv[i], "--verify-search")) verifySearch = true;
@@ -3447,6 +3555,7 @@ int gameRun(Platform* p, int argc, char** argv){
   }
   if(pauseSelOverride >= 0) g.pauseSel = pauseSelOverride;
   if(endSelOverride >= 0) g.endSel = endSelOverride;
+  if(peekShotOn){ g.peekForce = 1; g.peekLeanForce = peekShotLean; }
   if(autorun){ if(haveSeed) g.startRun(true); else g.startRun(); }
   if(autorun){
     if(!shot.empty()){ g.loadT = 0.0f; g.torchOn = true; }   // captures show the game lit, never the loading splash
@@ -3514,6 +3623,23 @@ int gameRun(Platform* p, int argc, char** argv){
       g.pitch = -0.05f;
     }
     if(lookDown) g.pitch = -0.55f;
+    if(peekShotOn){
+      // stand a hand's width from a wall on the right, face down the corridor, and lean
+      int bx = -1, bz = -1;
+      for(int z = 2; z + 2 < g.maze.H && bx < 0; z++)
+        for(int x = 2; x + 2 < g.maze.W; x++)
+          if(!g.maze.isWall(x, z) && g.maze.isWall(x + 1, z) && !g.maze.isWall(x, z - 1) && !g.maze.isWall(x, z - 2)){
+            bx = x; bz = z; break;
+          }
+      if(bx < 0){ bx = (int)(g.pos.x / CELL); bz = (int)(g.pos.z / CELL); }
+      g.pos = Vec3(((float)bx + 1.0f) * CELL - 0.40f, 1.62f, ((float)bz + 0.5f) * CELL);
+      g.eyeY = 1.62f; g.yaw = 0.0f; g.pitch = -0.02f;
+      g.lean = peekShotLean; g.bobX = g.bobY = g.bobRoll = 0.0f;
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      if(peekShotLean > 0.5f) p->in.down[g.st.keys[A_PEEK_R]] = true;
+      if(peekShotLean < -0.5f) p->in.down[g.st.keys[A_PEEK_L]] = true;
+      fprintf(stderr, "peek-shot: cell (%d,%d) lean %.1f eye %.2f,%.2f\n", bx, bz, g.lean, g.pos.x, g.pos.z);
+    }
     if(atNoteShot && !g.notes.empty()){
       const Note& n = g.notes[0];
       int nx = (int)(n.x / CELL), nz = (int)(n.z / CELL);
@@ -4231,6 +4357,91 @@ int gameRun(Platform* p, int argc, char** argv){
             (int)g.keys.size(), losSpots, losDrawn, wallSpots, wallDrawn, wallCulled);
     return 0;
   }
+  if(verifyPeek){
+  // peek culling: leaning must never cull a cell the player could already see, and it must
+  // add the cells the leaned eye can see round the corner that the body cell could not.
+  {
+    int bx0 = 0, bz0 = 0, bestOpen = -1;
+    for(int z = 1; z + 1 < g.maze.H; z++)
+      for(int x = 1; x + 1 < g.maze.W; x++){
+        if(g.maze.isWall(x, z)) continue;
+        // a corner: open ahead (+x) and open left (+z), wall behind-right, so a lean right
+        // looks past the wall corner into the next corridor
+        int openN = (!g.maze.isWall(x+1,z)) + (!g.maze.isWall(x-1,z)) + (!g.maze.isWall(x,z+1)) + (!g.maze.isWall(x,z-1));
+        if(openN >= 3 && openN > bestOpen){ bestOpen = openN; bx0 = x; bz0 = z; }
+      }
+    g.diffSel = 2; g.startRun(false); g.loadT = 0.0f;
+    g.pos = Vec3(((float)bx0 + 0.5f) * CELL, 1.62f, ((float)bz0 + 0.5f) * CELL);
+    g.yaw = 0.0f; g.pitch = 0.0f; g.hidden = false;
+    int n = g.maze.W * g.maze.H;
+    auto flood = [&](int ox, int oz, std::vector<unsigned char>& out){
+      out.assign((size_t)n, 0);
+      const int R = 9;
+      for(int dz = -R; dz <= R; dz++) for(int dx = -R; dx <= R; dx++){
+        if(dx*dx + dz*dz > R*R) continue;
+        int x = ox + dx, z = oz + dz;
+        if(x < 0 || z < 0 || x >= g.maze.W || z >= g.maze.H) continue;
+        if(losClear(g.maze, ox, oz, x, z)) out[g.maze.idx(x, z)] = 1;
+      }
+      out[g.maze.idx(ox, oz)] = 1;
+    };
+    int cx = (int)(g.pos.x / CELL), cz = (int)(g.pos.z / CELL);
+    std::vector<unsigned char> body, centre, left, right;
+    flood(cx, cz, body); centre = body;
+    auto cnt = [](const std::vector<unsigned char>& v){ int c = 0; for(unsigned char b : v) c += b ? 1 : 0; return c; };
+    auto runLean = [&](float lv, std::vector<unsigned char>& out, int& eyeCell){
+      g.lean = lv;
+      g.visCellX = g.visCellZ = g.visEyeX = g.visEyeZ = -1;
+      g.updateVisibility();
+      out = g.visible;
+      float off = lv * 0.62f;
+      eyeCell = (int)((g.pos.z - std::sin(g.yaw) * off) / CELL) * g.maze.W + (int)((g.pos.x + std::cos(g.yaw) * off) / CELL);
+    };
+    int ec0 = 0, ecL = 0, ecR = 0;
+    runLean(0.0f, centre, ec0);
+    runLean(-1.0f, left, ecL);
+    runLean(1.0f, right, ecR);
+    int lostL = 0, lostR = 0, gainL = 0, gainR = 0;
+    for(int i = 0; i < n; i++){
+      if(centre[i] && !left[i]) lostL++;
+      if(centre[i] && !right[i]) lostR++;
+      if(!centre[i] && left[i]) gainL++;
+      if(!centre[i] && right[i]) gainR++;
+    }
+    fprintf(stderr, "verify-peek cull: cell (%d,%d)  cells drawn  centre %d  peek-left %d  peek-right %d\n",
+            cx, cz, cnt(centre), cnt(left), cnt(right));
+    fprintf(stderr, "verify-peek cull: peek-left loses %d gains %d | peek-right loses %d gains %d\n",
+            lostL, gainL, lostR, gainR);
+    fprintf(stderr, "verify-peek cull: body-only flood %d cells vs eye-aware %d (peek-left) %d (peek-right)\n",
+            cnt(body), cnt(left), cnt(right));
+    g.lean = 0.0f;
+  }
+  return 0;
+}
+  if(verifyPeekEye){
+    // hugging a wall and leaning into it used to put the eye inside the solid cell, and a solid
+    // cell is never drawn: you looked straight out of the wall. Measure how often that happens.
+    g.diffSel = 2; g.startRun(false); g.loadT = 0.0f;
+    int spots = 0, insideRaw = 0, insideCapped = 0;
+    for(int z = 1; z + 1 < g.maze.H; z++)
+      for(int x = 1; x + 1 < g.maze.W; x++){
+        if(g.maze.isWall(x, z)) continue;
+        if(!g.maze.isWall(x + 1, z)) continue;          // a wall on the right, +x
+        spots++;
+        g.pos = Vec3(((float)x + 1.0f) * CELL - 0.40f, 1.62f, ((float)z + 0.5f) * CELL);
+        g.yaw = 0.0f; g.pitch = 0.0f; g.hidden = false; g.lean = 1.0f;
+        float rx = std::cos(g.yaw), rz = -std::sin(g.yaw);
+        float ex = g.pos.x + rx * 0.62f, ez = g.pos.z + rz * 0.62f;
+        if(g.maze.isWall((int)(ex / CELL), (int)(ez / CELL))) insideRaw++;
+        float t = 0.62f * g.peekRoom();
+        ex = g.pos.x + rx * t; ez = g.pos.z + rz * t;
+        if(g.maze.isWall((int)(ex / CELL), (int)(ez / CELL))) insideCapped++;
+      }
+    fprintf(stderr, "verify-peek eye: %d wall-hug spots, eye inside the wall uncapped %d, with the cap %d\n",
+            spots, insideRaw, insideCapped);
+    g.lean = 0.0f;
+    return 0;
+  }
   if(verifyBob){
     g.diffSel = 2;
     g.startRun(false);
@@ -4346,7 +4557,8 @@ int gameRun(Platform* p, int argc, char** argv){
     } else if(g.state == 1){
       // the paper map is an overlay, not a pause: TAB folds it out and you keep playing
       if(p->in.pressed[KEY_TAB] && !g.noteOpen) g.mapOpen = !g.mapOpen;
-      if(g.mapOpen && p->in.pressed[KEY_ESC]){ g.mapOpen = false; p->in.pressed[KEY_ESC] = false; }
+      // ESC pauses whether or not the device is up; it also puts the device away on the way
+      if(p->in.pressed[KEY_ESC]) g.mapOpen = false;
       if(g.noteOpen){
         if(p->in.pressed[KEY_ESC] || p->in.pressed[KEY_E] || p->in.pressed[KEY_ENTER]) g.noteOpen = false;
       } else {

@@ -88,6 +88,18 @@ struct GlfwPlatform : Platform {
     g_full = on;
   }
   bool fullscreen() override { return g_full; }
+  void setResolution(int w, int h) override {
+    if(!g_win || w < 64 || h < 64) return;
+    if(g_full){
+      GLFWmonitor* mon = glfwGetPrimaryMonitor();
+      if(!mon) return;
+      const GLFWvidmode* vm = glfwGetVideoMode(mon);
+      if(!vm) return;
+      glfwSetWindowMonitor(g_win, mon, 0, 0, w, h, vm->refreshRate);
+    } else {
+      glfwSetWindowSize(g_win, w, h);
+    }
+  }
   void requestClose() override { if(g_win) glfwSetWindowShouldClose(g_win, GLFW_TRUE); }
   void beginFrame() override {
     in.newFrame();

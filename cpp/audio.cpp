@@ -119,28 +119,37 @@ static float synth(Voice& v, float dt){
       return v.lp * std::exp(-t * 42.0f) * 0.55f;
     }
     case CUE_STEP_WALK: {
-      // a soft heel-to-toe on concrete: a short scuff, then a low body
+      // a heel on a hard floor: a sharp click first, then the body of the step, then the thud
       float n = frand(v.seed);
-      v.lp += (n - v.lp) * 0.16f;
-      float scuff = v.lp * std::exp(-t * 46.0f);
-      float body = std::sin(6.2831853f * 96.0f * t) * std::exp(-t * 30.0f) * 0.30f;
-      return (scuff * 0.75f + body) * 0.55f;
+      v.lp += (n - v.lp) * 0.62f;
+      float hiss = n - v.lp;                       // highpassed: the hard edge, not dirt
+      float click = hiss * std::exp(-t * 170.0f) * 0.95f;
+      float ring = std::sin(6.2831853f * 2600.0f * t) * std::exp(-t * 190.0f) * 0.30f;
+      float body = v.lp * std::exp(-t * 55.0f) * 0.42f;
+      float thud = std::sin(6.2831853f * 128.0f * t) * std::exp(-t * 34.0f) * 0.45f;
+      return (click + ring + body + thud) * 0.62f;
     }
     case CUE_STEP_RUN: {
-      // heavier: more noise, a deeper thud, a longer tail
+      // the same floor, hit harder: more click, a deeper thud, a short ring-out
       float n = frand(v.seed);
-      v.lp += (n - v.lp) * 0.26f;
-      v.lp2 += (v.lp - v.lp2) * 0.10f;
-      float scuff = v.lp * std::exp(-t * 30.0f);
-      float thud = std::sin(6.2831853f * 68.0f * t) * std::exp(-t * 19.0f) * 0.55f;
-      float tail = v.lp2 * std::exp(-t * 9.0f) * 0.35f;
-      return (scuff * 0.85f + thud + tail) * 0.72f;
+      v.lp += (n - v.lp) * 0.70f;
+      float hiss = n - v.lp;
+      float click = hiss * std::exp(-t * 140.0f) * 1.10f;
+      float ring = std::sin(6.2831853f * 2150.0f * t) * std::exp(-t * 150.0f) * 0.34f;
+      float body = v.lp * std::exp(-t * 40.0f) * 0.50f;
+      float thud = std::sin(6.2831853f * 104.0f * t) * std::exp(-t * 26.0f) * 0.70f;
+      v.lp2 += (hiss - v.lp2) * 0.06f;
+      float tail = v.lp2 * std::exp(-t * 22.0f) * 0.55f;
+      return (click + ring + body + thud + tail) * 0.66f;
     }
     case CUE_STEP_CROUCH: {
-      // almost silent: heavily muffled, no thud at all
+      // careful on the same floor: the click is there but soft, no thud
       float n = frand(v.seed);
-      v.lp += (n - v.lp) * 0.045f;
-      return v.lp * std::exp(-t * 60.0f) * 0.30f;
+      v.lp += (n - v.lp) * 0.50f;
+      float hiss = n - v.lp;
+      float click = hiss * std::exp(-t * 220.0f) * 0.34f;
+      float body = v.lp * std::exp(-t * 80.0f) * 0.20f;
+      return (click + body) * 0.55f;
     }
     case CUE_KEY: {
       float a = std::sin(6.2831853f * 880.0f * t) + 0.6f * std::sin(6.2831853f * 1320.0f * t);
@@ -324,24 +333,13 @@ void Audio::footstep(int mode){
   if(muted) return;
   // every step gets a little variation so it never sounds like a loop
   float jitter = ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.10f;
-  if(!g_steps.empty() && g_devOk){
-    // the recorded stone step pack: a different take every step, so it never repeats
-    const Sample* st = &g_steps[rand() % (int)g_steps.size()];
-    Voice* v = allocVoice(mode == 2 ? CUE_STEP_CROUCH : (mode == 1 ? CUE_STEP_RUN : CUE_FOOT));
-    v->smp = st; v->dur = 1.0f;
-    if(mode == 2){ v->vol = 0.34f; v->rate = 0.90f + jitter; v->lpc = 0.12f; }   // muffled and quiet
-    else if(mode == 1){ v->vol = 0.95f; v->rate = 1.12f + jitter; }               // the same foot, running
-    else { v->vol = 0.72f; v->rate = 1.0f + jitter; }
-    return;
-  }
+  // synthesised, always: the recorded pack is what sounded like dirt underfoot
   if(mode == 2){
-    oneShot(CUE_STEP_CROUCH, -1, 0.32f, 0.45f, 0.94f + jitter);
+    oneShot(CUE_STEP_CROUCH, -1, 0.30f, 0.42f, 0.96f + jitter);
   } else if(mode == 1){
-    oneShot(CUE_STEP_RUN, -1, 0.46f, 0.90f, 0.90f + jitter);
-  } else if(g_smp[SMP_FOOT].ok){
-    oneShot(CUE_FOOT, SMP_FOOT, 0.40f, 0.65f, 1.0f + jitter);   // a supplied clip, if the assets have one
+    oneShot(CUE_STEP_RUN, -1, 0.42f, 0.92f, 1.06f + jitter);
   } else {
-    oneShot(CUE_STEP_WALK, -1, 0.36f, 0.92f, 0.97f + jitter);
+    oneShot(CUE_STEP_WALK, -1, 0.36f, 0.80f, 1.0f + jitter);
   }
 }
 
@@ -357,8 +355,8 @@ bool Audio::dumpFootsteps(const char* path){
   for(int c = 0; c < 3; c++){
     for(int rep = 0; rep < 3; rep++){
       int n = (int)(seg * SR);
-      if(!g_steps.empty()){
-        const Sample& st = g_steps[(c * 2 + rep) % (int)g_steps.size()];
+      if(false){
+        const Sample& st = g_steps[0];
         float pos = 0.0f, lpS = 0.0f;
         for(int i = 0; i < n; i++){
           float val = 0.0f;
@@ -503,16 +501,9 @@ void Audio::hunterStep(float dist, float pan, float occl){
   if(!g_devOk || muted) return;
   float vol = hunterStepGain(dist, occl);
   float cut = hunterStepCutoff(dist, occl);
-  Voice* v;
-  if(!g_steps.empty()){
-    v = allocVoice(CUE_STEP_RUN);
-    v->smp = &g_steps[rand() % (int)g_steps.size()];
-    v->rate = 0.80f + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.06f;   // heavier, slower than yours
-    v->dur = 1.0f;
-  } else {
-    v = allocVoice(CUE_STEP_RUN);
-    v->dur = 0.55f;
-  }
+  Voice* v = allocVoice(CUE_STEP_RUN);
+  v->dur = 0.55f;
+  v->rate = 0.82f + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.06f;   // heavier and slower than yours
   v->vol = vol; v->pan = pan; v->lpc = cut;
 }
 
