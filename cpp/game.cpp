@@ -632,6 +632,7 @@ struct Game {
   float fps = 0.0f, bobT = 0.0f, bobOff = 0.0f;
   // head bob, one curve per movement state
   float bobPhase = 0.0f, bobY = 0.0f, bobX = 0.0f, bobRoll = 0.0f, landDip = 0.0f, landVel = 0.0f;
+  float moveF = 0.0f, moveS = 0.0f;      // smoothed walk input, for a body that eases
   // carried items and the pickup under the crosshair
   int invKeys = 0, invBatteries = 0;
   int lookKey = -1, lookBatt = -1;
@@ -857,19 +858,10 @@ void Game::updateAtmosphere(float dt){
     ambT = 6.0f + ((float)(rand() % 1000) / 1000.0f) * 11.0f;
     if(rand() % 100 < 55) audio.creak(); else audio.drip();
   }
-  // your own breathing, harder when you are winded or hiding
-  breathT -= dt;
-  if(breathT <= 0.0f){
-    float winded = 1.0f - stamina;
-    bool want = winded > 0.45f || enc.active || (danger > 0.5f);
-    if(want){ audio.breath(1.0f); breathT = 1.9f + (1.0f - winded) * 1.2f; }
-    else breathT = 1.2f;
-  }
-  // the hunter breathing on the other side of the vent
-  if(enc.active){
-    monBreathT -= dt;
-    if(monBreathT <= 0.0f){ audio.breath(0.62f); monBreathT = 2.4f; }
-  } else monBreathT = 0.0f;
+  // breathing is gone: no breath sound from you, and none from a hunter on the other side
+  // of a vent. The cues stay in the mixer so nothing else has to change.
+  breathT = 0.0f;
+  monBreathT = 0.0f;
   // dust motes: they drift down and are recycled around you
   for(auto& m : motes){
     m.ph += dt * 0.6f;
@@ -975,13 +967,22 @@ void Game::updatePlayer(float dt){
   bool wantCrouch = st.down(p->in.down, p->in.mouse, A_CROUCH);
   if(hidden) wantCrouch = true;
   crouching = wantCrouch;
-  bool wantSprint = st.down(p->in.down, p->in.mouse, A_RUN) && !wantCrouch && stamina > 0.02f && fw > 0.0f;
+  bool wantSprint = st.down(p->in.down, p->in.mouse, A_RUN) && !wantCrouch && fw > 0.0f;   // no stamina limit
   float sp = wantCrouch ? crouchSpeed : (wantSprint ? sprint : speed);
   if(!grounded) sp *= 0.7f;
-  stamina = clampf(stamina + (wantSprint ? -0.22f : 0.14f) * dt, 0.0f, 1.0f);
+  stamina = 1.0f;                     // there is no stamina limit any more
+  // the body eases into and out of a walk instead of snapping to full speed: forward and
+  // strafe input are smoothed with their own time constant, and the acceleration is capped
+  {
+    float ka = 1.0f - std::exp(-clampf(dt, 0.0f, 0.1f) * 7.0f);      // ~140 ms to reach speed
+    moveF += (fw - moveF) * ka;
+    moveS += (strafe - moveS) * ka;
+    if(std::fabs(moveF) < 0.002f) moveF = 0.0f;
+    if(std::fabs(moveS) < 0.002f) moveS = 0.0f;
+  }
   float sy = std::sin(yaw), cy = std::cos(yaw);
-  float vx = (-sy * fw + cy * strafe) * sp * dt;
-  float vz = (-cy * fw - sy * strafe) * sp * dt;
+  float vx = (-sy * moveF + cy * moveS) * sp * dt;
+  float vz = (-cy * moveF - sy * moveS) * sp * dt;
   // axis-separated collision against the grid
   if(!solidAt(pos.x + vx + (vx > 0 ? PLAYER_R : -PLAYER_R), pos.z)) pos.x += vx;
   if(!solidAt(pos.x, pos.z + vz + (vz > 0 ? PLAYER_R : -PLAYER_R))) pos.z += vz;
@@ -996,7 +997,7 @@ void Game::updatePlayer(float dt){
       emitNoise(pos.x, pos.z, NOISE_LAND);
     }
   } else {
-    eyeY += (targetEye - eyeY) * clampf(dt * 10.0f, 0.0f, 1.0f);
+    eyeY += (targetEye - eyeY) * clampf(dt * 6.0f, 0.0f, 1.0f);
   }
   if(st.pressed(p->in.pressed, p->in.mousePressed, A_JUMP) && grounded && !hidden){
     vy = 4.6f; grounded = false;
@@ -1038,7 +1039,7 @@ void Game::updatePlayer(float dt){
   aimYaw -= (float)p->in.dx * msens;
   aimPitch = clampf(aimPitch - (float)p->in.dy * msens * (st.invertY ? -1.0f : 1.0f), -1.35f, 1.35f);
   {
-    float k = 1.0f - std::exp(-clampf((float)p->dt, 0.0f, 0.1f) * 16.0f);   // ~60 ms to settle
+    float k = 1.0f - std::exp(-clampf((float)p->dt, 0.0f, 0.1f) * 5.5f);    // ~200 ms to settle
     float dy = aimYaw - yaw;
     while(dy > 3.14159265f) dy -= 6.2831853f;
     while(dy < -3.14159265f) dy += 6.2831853f;
@@ -1056,22 +1057,22 @@ void Game::updatePlayer(float dt){
     if(on){
       float rate = wantCrouch ? 5.6f : (wantSprint ? 10.2f : 7.6f);
       bobPhase += dt * rate;
-      float amp = wantCrouch ? 0.013f : (wantSprint ? 0.052f : 0.027f);
+      float amp = wantCrouch ? 0.010f : (wantSprint ? 0.038f : 0.020f);
       float tgtY = std::sin(bobPhase * 2.0f) * amp;               // two dips per stride
       float tgtX = std::cos(bobPhase) * amp * 0.62f;              // weight shifting side to side
       float tgtR = std::cos(bobPhase) * (wantSprint ? 0.017f : 0.009f);
-      bobY += (tgtY - bobY) * clampf(dt * 22.0f, 0.0f, 1.0f);
-      bobX += (tgtX - bobX) * clampf(dt * 18.0f, 0.0f, 1.0f);
-      bobRoll += (tgtR - bobRoll) * clampf(dt * 16.0f, 0.0f, 1.0f);
+      bobY += (tgtY - bobY) * clampf(dt * 7.0f, 0.0f, 1.0f);
+      bobX += (tgtX - bobX) * clampf(dt * 6.0f, 0.0f, 1.0f);
+      bobRoll += (tgtR - bobRoll) * clampf(dt * 5.0f, 0.0f, 1.0f);
     } else {
-      bobY += (0.0f - bobY) * clampf(dt * 9.0f, 0.0f, 1.0f);
-      bobX += (0.0f - bobX) * clampf(dt * 9.0f, 0.0f, 1.0f);
-      bobRoll += (0.0f - bobRoll) * clampf(dt * 9.0f, 0.0f, 1.0f);
+      bobY += (0.0f - bobY) * clampf(dt * 4.5f, 0.0f, 1.0f);
+      bobX += (0.0f - bobX) * clampf(dt * 4.5f, 0.0f, 1.0f);
+      bobRoll += (0.0f - bobRoll) * clampf(dt * 4.5f, 0.0f, 1.0f);
     }
     bobOff = bobY;
     // landing: a spring dip that overshoots once and settles
     if(landVel != 0.0f || landDip != 0.0f){
-      landVel += (-landDip * 220.0f - landVel * 22.0f) * dt;
+      landVel += (-landDip * 110.0f - landVel * 15.0f) * dt;
       landDip += landVel * dt;
       if(std::fabs(landDip) < 0.0015f && std::fabs(landVel) < 0.02f){ landDip = 0.0f; landVel = 0.0f; }
     }
@@ -1388,8 +1389,8 @@ void Game::updateGame(float dt){
     if(state != 1) return;                      // caught: stop simulating this frame
 
     mn.animT += dt;
-    // ---- its own sound: footsteps while it walks, breathing while it stands, placed in the
-    // stereo field by bearing so the player knows which side it is on before he sees it
+    // ---- its own sound: footsteps only. The breathing is gone, from you and from it.
+    // Steps are placed in the stereo field by bearing, so you hear which side it is on
     {
       float pdx = mn.x - pos.x, pdz = mn.z - pos.z;
       float pdist = std::sqrt(pdx * pdx + pdz * pdz);
@@ -1409,14 +1410,8 @@ void Game::updateGame(float dt){
             float spd = (mn.state == 1) ? d.chase : d.patrol;
             mn.stepT = clampf(1.05f / std::max(0.6f, spd), 0.14f, 1.4f);
           }
-          mn.breathT = 0.5f;
-        } else {
-          mn.breathT -= dt;
-          if(mn.breathT <= 0.0f){
-            audio.hunterBreath(pdist, pan, occl);
-            mn.breathT = (mn.state == 1) ? 1.25f : (2.1f + ((float)(rand() % 1000) / 1000.0f) * 1.3f);
-          }
         }
+        // no breathing: the hunter is heard by its steps and nothing else
       }
     }
     // a hunter that reached its patrol target stands and listens for a moment
@@ -1563,7 +1558,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     if(!seesPoint(k.x, k.z, 30.0f)){ dbgKeyCulled++; if(ki < 32) dbgKeyCullMask |= (1u << ki); continue; }
     dbgKeyDrawn++; if(ki < 32) dbgKeyMask |= (1u << ki);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 2.6f);
-    glUniform3f(uTintCol, 1.0f, 0.78f, 0.30f);
+    glUniform3f(uTintCol, 1.0f, 0.95f, 0.15f);      // keys are yellow
     if(mKey.ok){
       float bob = std::sin(propT * 2.0f + k.x * 0.7f + k.z * 1.3f) * 0.045f;
       float sc = 0.30f / mKey.height;
@@ -1686,7 +1681,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     if(vis){
       glBindTexture(GL_TEXTURE_2D, metalTex);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), doorOpen ? 0.85f : 1.05f);
-      glUniform3f(uTintCol, doorOpen ? 0.60f : 1.0f, doorOpen ? 0.90f : 0.76f, doorOpen ? 0.68f : 0.46f);
+      glUniform3f(uTintCol, doorOpen ? 0.30f : 0.45f, doorOpen ? 1.0f : 1.0f, doorOpen ? 0.35f : 0.40f);   // the exit is green
       {
         // a built frame fills the cell face: two posts and a header, and the opening between
         // them is exactly what the leaf has to seal when it is shut
@@ -1922,7 +1917,7 @@ void Game::drawDevice3D(){
   float bx = bobX * 0.55f, by = (bobY + landDip) * 0.45f;
   float dist = 0.42f;
   Vec3 c = lastEye + lastFwd * dist + lastRight * (0.205f + bx) - lastUp * (0.128f - by);
-  float a = 0.20f;                          // swing the screen towards the middle
+  float a = -0.20f;                         // swing the screen towards the middle
   float tilt = 0.13f;                       // and tip the top back a touch
   Vec3 r2 = lastRight * std::cos(a) + lastFwd * std::sin(a);
   Vec3 u2 = lastUp * std::cos(tilt) + lastFwd * std::sin(tilt);
@@ -2253,12 +2248,12 @@ void Game::paperBox(float x, float y, float w, float h, float tilt){
 
 // ---------------------------------------------------------------------------
 // The handheld unit (TAB): a local scanner, not the whole map. It shows the cells
-// around you, the keys it can see, and an arrow on its edge for every key that is
-// out of range. Keys, batteries and the way out live here now, not on the HUD.
+// around you and the keys it can see. There are no arrows anywhere on it - every
+// marker is a plain shape. Keys, batteries and the way out live here now, not on the HUD.
 // ---------------------------------------------------------------------------
 void Game::drawDevice(float W, float H){
   // Layout taken from the reference shot: a dark translucent tablet with a cyan rim light,
-  // a header of three badges (red circular arrow, big white counter, red segmented bars) and
+  // a header of three badges (red ring, big white counter, red segmented bars) and
   // a purple wireframe maze under it with a red dot for the player.
   const float dw = 452.0f, dh = 496.0f;
   float dx = (W - dw) * 0.5f, dy = (H - dh) * 0.5f;
@@ -2305,38 +2300,14 @@ void Game::drawDevice(float W, float H){
     }
   }
 
-  // ---- header: red circular arrow, big white counter, red segmented bars
+  // ---- header: plain red ring, big white counter, red segmented bars
   const float hy = dy + 20.0f, hh = 92.0f;
   {
     float bcx = dx + 66.0f, bcy = hy + hh * 0.5f, br = 34.0f;
     ui.disc(bcx, bcy, br, 0.075f, 0.058f, 0.075f, 0.95f, 24);
-    // the arrow: an open ring that ends in a head, the way the reference badge reads
-    const float rr = br - 5.0f, th = 4.2f;
-    for(int k = 0; k < 26; k++){
-      float a0 = 0.75f + 4.55f * (float)k / 26.0f;
-      float a1 = 0.75f + 4.55f * (float)(k + 1) / 26.0f;
-      float x0 = bcx + std::cos(a0) * rr, y0 = bcy + std::sin(a0) * rr;
-      float x1 = bcx + std::cos(a1) * rr, y1 = bcy + std::sin(a1) * rr;
-      float ex = x1 - x0, ey = y1 - y0, len = std::sqrt(ex * ex + ey * ey);
-      if(len < 0.001f) continue;
-      float nx = -ey / len * th, ny = ex / len * th;
-      UiVert v0{x0 + nx, y0 + ny, 0.900f, 0.190f, 0.230f, 1.0f};
-      UiVert v1{x1 + nx, y1 + ny, 0.900f, 0.190f, 0.230f, 1.0f};
-      UiVert v2{x1 - nx, y1 - ny, 0.900f, 0.190f, 0.230f, 1.0f};
-      UiVert v3{x0 - nx, y0 - ny, 0.900f, 0.190f, 0.230f, 1.0f};
-      ui.v.push_back(v0); ui.v.push_back(v1); ui.v.push_back(v2);
-      ui.v.push_back(v0); ui.v.push_back(v2); ui.v.push_back(v3);
-    }
-    {   // head at the open end of the arc, pointing along the turn
-      float ah = 0.75f;
-      float hx2 = bcx + std::cos(ah) * rr, hy2 = bcy + std::sin(ah) * rr;
-      float tx = -std::sin(ah), ty = std::cos(ah);          // tangent, the direction of travel
-      float nx2 = std::cos(ah), ny2 = std::sin(ah);
-      UiVert tip{hx2 + tx * 13.0f, hy2 + ty * 13.0f, 0.900f, 0.190f, 0.230f, 1.0f};
-      UiVert l{hx2 + nx2 * 11.0f - tx * 3.0f, hy2 + ny2 * 11.0f - ty * 3.0f, 0.900f, 0.190f, 0.230f, 1.0f};
-      UiVert r{hx2 - nx2 * 11.0f - tx * 3.0f, hy2 - ny2 * 11.0f - ty * 3.0f, 0.900f, 0.190f, 0.230f, 1.0f};
-      ui.v.push_back(tip); ui.v.push_back(l); ui.v.push_back(r);
-    }
+    ui.disc(bcx, bcy, br, 0.900f, 0.190f, 0.230f, 1.0f, 24);         // plain red ring, no arrow
+    ui.disc(bcx, bcy, br - 6.0f, 0.075f, 0.058f, 0.075f, 1.0f, 24);
+    ui.disc(bcx, bcy, br * 0.30f, 0.900f, 0.190f, 0.230f, 1.0f, 16);  // and a dot in the middle
   }
   {
     char nb[24];
@@ -2393,24 +2364,18 @@ void Game::drawDevice(float W, float H){
     }
   // the player: a red dot with a soft glow, at the middle of the window
   float ccx = ox + (float)(pcx - x0) * cs + cs * 0.5f, ccy = oy + (float)(pcz - z0) * cs + cs * 0.5f;
-  ui.discFade(ccx, ccy, cs * 1.6f, 1.0f, 0.220f, 0.240f, 0.55f, 18);
-  ui.disc(ccx, ccy, cs * 0.62f, 1.0f, 0.220f, 0.240f, 1.0f, 18);
-  // keys: a pale dot in range, an arrow at the edge when out of range
-  float edge = std::min(mw, mh) * 0.5f - 8.0f;
-  int arrows = 0;
+  ui.discFade(ccx, ccy, cs * 1.6f, 1.0f, 1.0f, 1.0f, 0.55f, 18);      // you: white
+  ui.disc(ccx, ccy, cs * 0.62f, 1.0f, 1.0f, 1.0f, 1.0f, 18);
+  // keys: a pale dot when in range, nothing when it is not - the device has no arrows
   for(auto& k : keys){
     if(k.taken) continue;
     int kx = (int)(k.x / CELL), kz = (int)(k.z / CELL);
     if(std::abs(kx - pcx) <= R && std::abs(kz - pcz) <= R){
       float px = ox + (float)(kx - x0) * cs + cs * 0.5f;
       float py = oy + (float)(kz - z0) * cs + cs * 0.5f;
-      ui.disc(px, py, std::max(1.8f, cs * 0.28f), 0.960f, 0.930f, 0.700f, 1.0f, 12);
-    } else if(arrows < 64){
-      float ax = k.x - pos.x, az = k.z - pos.z;
-      float ang = std::atan2(ax, -az);
-      ui.tri(ccx + std::sin(ang) * edge, ccy - std::cos(ang) * edge, 6.0f, ang, 0.960f, 0.930f, 0.700f, 0.95f);
-      arrows++;
+      ui.disc(px, py, std::max(1.8f, cs * 0.28f), 1.0f, 0.900f, 0.150f, 1.0f, 12);   // keys: yellow
     }
+    // keys out of range show nothing on the edge: there are no arrows on the device
   }
   // hunters on the easy difficulties, exactly as before, in red
   if(diffSel >= 1 && diffSel <= 3){
@@ -2420,27 +2385,19 @@ void Game::drawDevice(float W, float H){
         float px = ox + (float)(hx2 - x0) * cs + cs * 0.5f;
         float py = oy + (float)(hz2 - z0) * cs + cs * 0.5f;
         float r0 = std::max(2.6f, cs * 0.42f);
-        ui.tri(px, py - r0, r0, 3.14159265f, 0.900f, 0.230f, 0.270f, 1.0f);
-        ui.tri(px, py + r0, r0, 0.0f, 0.900f, 0.230f, 0.270f, 1.0f);
-      } else {
-        float ax = mn.x - pos.x, az = mn.z - pos.z;
-        float ang = std::atan2(ax, -az);
-        ui.tri(ccx + std::sin(ang) * (edge - 5.0f), ccy - std::cos(ang) * (edge - 5.0f), 6.0f, ang, 0.900f, 0.230f, 0.270f, 0.95f);
+        ui.disc(px, py, r0, 1.0f, 0.140f, 0.170f, 1.0f, 14);   // hunters: red dot, not an arrow
       }
     }
   }
-  // the way out: a cyan dot in range, a cyan arrow at the edge when it is not
+  // the way out: a green square when in range, nothing when it is not
   {
     int ex = maze.exitX, ez = maze.exitZ;
     if(std::abs(ex - pcx) <= R && std::abs(ez - pcz) <= R){
       float px = ox + (float)(ex - x0) * cs + cs * 0.5f;
       float py = oy + (float)(ez - z0) * cs + cs * 0.5f;
-      ui.quad(px - cs * 0.38f, py - cs * 0.38f, cs * 0.76f, cs * 0.76f, 0.380f, 0.930f, 1.0f, 1.0f);
-    } else {
-      float ax = (maze.exitX + 0.5f) * CELL - pos.x, az = (maze.exitZ + 0.5f) * CELL - pos.z;
-      float ang = std::atan2(ax, -az);
-      ui.tri(ccx + std::sin(ang) * (edge - 11.0f), ccy - std::cos(ang) * (edge - 11.0f), 6.5f, ang, 0.380f, 0.930f, 1.0f, 0.95f);
+      ui.quad(px - cs * 0.38f, py - cs * 0.38f, cs * 0.76f, cs * 0.76f, 0.250f, 0.950f, 0.330f, 1.0f);  // exit: green
     }
+    // out of range the exit shows nothing: no arrows on the device
   }
   // ---- footer
   char fb[64];
@@ -2770,12 +2727,12 @@ void Game::drawScreenState(float W, float H){
           if(maze.grid[maze.idx(x, z)] != 1) continue;
           ui.quad(px + x * ps, py + z * ps, ps + 0.5f, ps + 0.5f, 0.157f, 0.196f, 0.231f, 1.0f);
         }
-      ui.quad(px + maze.spawnX * ps - 1, py + maze.spawnZ * ps - 1, ps * 2.0f, ps * 2.0f, 0.110f, 0.227f, 0.416f, 1.0f);
-      ui.quad(px + maze.exitX * ps - 1, py + maze.exitZ * ps - 1, ps * 2.0f, ps * 2.0f, 0.850f, 0.180f, 0.150f, 1.0f);
+      ui.quad(px + maze.spawnX * ps - 1, py + maze.spawnZ * ps - 1, ps * 2.0f, ps * 2.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+      ui.quad(px + maze.exitX * ps - 1, py + maze.exitZ * ps - 1, ps * 2.0f, ps * 2.0f, 0.250f, 0.950f, 0.330f, 1.0f);
       const Diff& d2 = DIFFS[diffSel];
       for(int i = 0; i < d2.keys && i < (int)maze.keyCells.size(); i++){
         int c = maze.keyCells[i];
-        ui.quad(px + (c % maze.W) * ps, py + (c / maze.W) * ps, ps + 0.4f, ps + 0.4f, AMB_R, AMB_G, AMB_B, 1.0f);
+        ui.quad(px + (c % maze.W) * ps, py + (c / maze.W) * ps, ps + 0.4f, ps + 0.4f, 1.0f, 0.900f, 0.150f, 1.0f);
       }
     }
     // .arrowBtn either side of the stage
