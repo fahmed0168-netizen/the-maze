@@ -589,6 +589,7 @@ struct Game {
   int state = 0;              // 0 menu, 1 playing, 2 paused
   std::vector<uint8_t> visible;   // per-cell visibility from the camera cell
   int visCellX = -1, visCellZ = -1, visEyeX = -1, visEyeZ = -1;
+  bool msOk = true;                 // false once the driver refuses a 4x multisample target
   int peekForce = 0; float peekLeanForce = 0.0f;
   float peekRoom();
   int drawnChunks = 0, totalChunks = 0;
@@ -1903,12 +1904,12 @@ void Game::drawDevice3D(){
   // carries the head bob, so it moves with him instead of sitting on the glass
   float bx = bobX * 0.55f, by = (bobY + landDip) * 0.45f;
   float dist = 0.46f;
-  Vec3 c = lastEye + lastFwd * dist + lastRight * (0.155f + bx) - lastUp * (0.128f - by);
-  float a = 0.30f;                          // swing the screen towards the middle
+  Vec3 c = lastEye + lastFwd * dist - lastRight * (0.155f - bx) - lastUp * (0.128f - by);
+  float a = -0.30f;                         // swing the screen towards the middle
   float tilt = 0.10f;                       // and tip the top back a touch
   Vec3 r2 = lastRight * std::cos(a) + lastFwd * std::sin(a);
   Vec3 u2 = lastUp * std::cos(tilt) + lastFwd * std::sin(tilt);
-  float w = 0.285f, h = 0.293f;             // metres: 362 x 372 panel
+  float w = 0.330f, h = 0.340f;             // metres: 512 x 528 canvas
   Vec3 tl = c - r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 tr = c + r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 br = c + r2 * (w * 0.5f) - u2 * (h * 0.5f);
@@ -1936,6 +1937,7 @@ void Game::drawDevice3D(){
 
 void Game::ensureMsTarget(int w, int h){
   if(w == msW && h == msH && msFbo) return;
+  if(!msOk){ st.aa = 0; return; }
   msW = w; msH = h;
   if(!msFbo){ glGenFramebuffers(1, &msFbo); glGenRenderbuffers(1, &msCol); glGenRenderbuffers(1, &msDepth); }
   glBindRenderbuffer(GL_RENDERBUFFER, msCol);
@@ -1945,6 +1947,15 @@ void Game::ensureMsTarget(int w, int h){
   glBindFramebuffer(GL_FRAMEBUFFER, msFbo);
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msCol);
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, msDepth);
+  // old drivers can refuse a 4x multisample target. If they do, drop to no MSAA and keep going:
+  // a game that opens without anti-aliasing beats a game that does not open.
+  if(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE){
+    fprintf(stderr, "msaa: 4x target incomplete, falling back to no anti-aliasing\n");
+    msOk = false;
+    st.aa = 0;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return;
+  }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
@@ -1988,8 +1999,10 @@ void Game::render(){
   lastVP = vp; lastEye = eye; lastRight = right; lastUp = up; lastFwd = fwd;
   frustum.fromMatrix(vp);
 
-  if(st.aa){ ensureMsTarget(rw, rh); glBindFramebuffer(GL_FRAMEBUFFER, msFbo); }
-  else glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
+  if(st.aa){
+    ensureMsTarget(rw, rh);
+    glBindFramebuffer(GL_FRAMEBUFFER, st.aa ? msFbo : sceneFbo);   // ensureMsTarget may have dropped it
+  } else glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
   glViewport(0, 0, rw, rh);
   glClearColor(0.02f, 0.03f, 0.045f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -2055,13 +2068,15 @@ void Game::render(){
   if(mapOpen){
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-    ensureDevTarget(362, 372);
+    ensureDevTarget(512, 528);
     glBindFramebuffer(GL_FRAMEBUFFER, devFbo);
-    glViewport(0, 0, 362, 372);
+    glViewport(0, 0, 512, 528);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    drawDevice(362.0f, 372.0f);
-    ui.flush(362, 372);
+    ui.setScale(1.0f);                       // the device has its own canvas: never the HUD scale
+    drawDevice(512.0f, 528.0f);
+    ui.flush(512, 528);
+    ui.setScale(uiScaleNow());
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
     glViewport(0, 0, rw, rh);
     drawDevice3D();
@@ -2225,129 +2240,174 @@ void Game::paperBox(float x, float y, float w, float h, float tilt){
 // out of range. Keys, batteries and the way out live here now, not on the HUD.
 // ---------------------------------------------------------------------------
 void Game::drawDevice(float W, float H){
-  const float dw = 336.0f, dh = 352.0f;
-  float dx = W - dw - 26.0f, dy = H - dh - 20.0f;
-  // body: a slab of dark metal, chamfered at the top corners, with a shadow under it
-  for(int k = 7; k >= 1; k--) ui.quad(dx - (float)k * 3.0f, dy + 10.0f - (float)k * 3.0f, dw + (float)k * 6.0f, dh + (float)k * 6.0f, 0, 0, 0, 0.05f);
-  ui.quad(dx, dy + 14.0f, dw, dh - 14.0f, 0.052f, 0.054f, 0.060f, 1.0f);       // steel body
-  ui.quad(dx + 14.0f, dy, dw - 28.0f, 16.0f, 0.052f, 0.054f, 0.060f, 1.0f);    // chamfered top
-  ui.tri(dx + 14.0f, dy + 16.0f, 16.0f, 3.14159265f, 0.052f, 0.054f, 0.060f, 1.0f);
-  ui.tri(dx + dw - 14.0f, dy + 16.0f, 16.0f, 0.0f, 0.052f, 0.054f, 0.060f, 1.0f);
-  ui.quad(dx + 4, dy + 4, dw - 8, 3, 0.120f, 0.125f, 0.135f, 0.55f);           // brushed highlight
-  ui.frame(dx, dy + 14.0f, dw, dh - 14.0f, 1.0f, 0.140f, 0.146f, 0.158f, 1.0f);
-  for(int i = 0; i < 10; i++)                                                   // hazard stripe
-    ui.quad(dx + 18.0f + (float)i * 30.0f, dy + dh - 30.0f, 14.0f, 5.0f, 0.560f, 0.180f, 0.110f, 0.85f);
-  ui.quad(dx + 8, dy + dh - 34.0f, dw - 16, 1, 0.150f, 0.155f, 0.165f, 1.0f);
-  // grip ridges down the left edge, two screws, a speaker grille at the bottom
-  for(int i = 0; i < 7; i++) ui.quad(dx + 6, dy + 70.0f + (float)i * 22.0f, 5.0f, 12.0f, 0.115f, 0.120f, 0.130f, 1.0f);
-  ui.disc(dx + 14, dy + 26, 2.4f, 0.210f, 0.215f, 0.225f, 1.0f, 12);            // corner rivets
-  ui.disc(dx + dw - 14, dy + 26, 2.4f, 0.210f, 0.215f, 0.225f, 1.0f, 12);
-  ui.disc(dx + 14, dy + dh - 44, 2.4f, 0.210f, 0.215f, 0.225f, 1.0f, 12);
-  ui.disc(dx + dw - 14, dy + dh - 44, 2.4f, 0.210f, 0.215f, 0.225f, 1.0f, 12);
-  ui.disc(dx + 26, dy + 12, 2.6f, 0.949f, 0.470f, 0.310f, 1.0f, 12);            // power LED, red
-  for(int i = 0; i < 9; i++) ui.quad(dx + dw * 0.5f - 36.0f + (float)i * 8.0f, dy + dh - 12.0f, 4.0f, 4.0f, 0.115f, 0.120f, 0.130f, 1.0f);
-  // screen
-  float sx = dx + 16.0f, sy = dy + 34.0f, sw = dw - 32.0f, sh = dh - 84.0f;
-  ui.quad(sx, sy, sw, sh, 0.055f, 0.030f, 0.014f, 1.0f);           // amber phosphor
-  ui.frame(sx, sy, sw, sh, 1.0f, 0.620f, 0.330f, 0.150f, 1.0f);
-  ui.quad(sx + 1, sy + 1, sw - 2, 1, 0.900f, 0.560f, 0.240f, 0.35f);
-
-  // ---- header: heading arrow, and the two counts
-  float hx = sx + 10.0f, hy = sy + 8.0f;
-  ui.tri(hx + 12.0f, hy + 12.0f, 8.0f, -yaw, 0.855f, 0.318f, 0.251f, 1.0f);
-  char nb[32];
-  snprintf(nb, sizeof nb, "%d", invKeys);
-  ui.textTracked(hx + 34.0f, hy - 2.0f, nb, PXS(26.0f), 1.5f, 0.949f, 0.941f, 0.973f);
-  snprintf(nb, sizeof nb, "/%d", keysNeeded);
-  ui.textTracked(hx + 34.0f + ui.trackedWidth(nb, PXS(11.0f), 1.5f) + 34.0f, hy + 8.0f, nb, PXS(11.0f), 1.5f, 0.545f, 0.478f, 0.612f);
-  // key glyph beside the count
-  ui.quad(hx + 30.0f, hy + 22.0f, 7.0f, 2.0f, 0.949f, 0.784f, 0.376f, 1.0f);
-  ui.quad(hx + 36.0f, hy + 22.0f, 2.0f, 4.0f, 0.949f, 0.784f, 0.376f, 1.0f);
-  // battery count, right side
-  {
-    char bb[16];
-    snprintf(bb, sizeof bb, "%d", invBatteries);
-    float bw2 = ui.textWidth(bb, PXS(15.0f));
-    ui.text(sx + sw - 34.0f - bw2, hy + 2.0f, bb, PXS(15.0f), 0.667f, 0.902f, 0.647f);
-    float bxx = sx + sw - 28.0f, byy = hy + 4.0f;
-    ui.frame(bxx, byy, 18.0f, 10.0f, 1.0f, 0.502f, 0.667f, 0.478f, 1.0f);
-    ui.quad(bxx + 18.0f, byy + 3.0f, 2.0f, 4.0f, 0.502f, 0.667f, 0.478f, 1.0f);
-    ui.quad(bxx + 2.0f, byy + 2.0f, 14.0f * clampf(battery, 0.0f, 1.0f), 6.0f, 0.667f, 0.902f, 0.647f, 1.0f);
+  // Layout taken from the reference shot: a dark translucent tablet with a cyan rim light,
+  // a header of three badges (red circular arrow, big white counter, red segmented bars) and
+  // a purple wireframe maze under it with a red dot for the player.
+  const float dw = 452.0f, dh = 496.0f;
+  float dx = (W - dw) * 0.5f, dy = (H - dh) * 0.5f;
+  const float rad = 26.0f;
+  auto rrect = [&](float x, float y, float w, float h, float r, float cr, float cg, float cb, float ca){
+    ui.quad(x + r, y, w - 2.0f * r, h, cr, cg, cb, ca);
+    ui.quad(x, y + r, r, h - 2.0f * r, cr, cg, cb, ca);
+    ui.quad(x + w - r, y + r, r, h - 2.0f * r, cr, cg, cb, ca);
+    ui.disc(x + r, y + r, r, cr, cg, cb, ca, 12);
+    ui.disc(x + w - r, y + r, r, cr, cg, cb, ca, 12);
+    ui.disc(x + r, y + h - r, r, cr, cg, cb, ca, 12);
+    ui.disc(x + w - r, y + h - r, r, cr, cg, cb, ca, 12);
+  };
+  // cyan bloom outside the rim, then the slab itself
+  for(int k = 7; k >= 1; k--)
+    rrect(dx - (float)k * 2.0f, dy - (float)k * 2.0f, dw + (float)k * 4.0f, dh + (float)k * 4.0f,
+          rad + (float)k * 2.0f, 0.34f, 0.88f, 1.0f, 0.012f + 0.008f * (float)(7 - k));
+  rrect(dx, dy, dw, dh, rad, 0.010f, 0.014f, 0.022f, 0.94f);          // dark translucent glass
+  rrect(dx + 4.0f, dy + 4.0f, dw - 8.0f, dh - 8.0f, rad - 4.0f, 0.018f, 0.030f, 0.044f, 0.55f);
+  // the rim light: four straight runs plus a ring at each rounded corner
+  ui.quad(dx + rad, dy, dw - 2.0f * rad, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
+  ui.quad(dx + rad, dy + dh - 2.0f, dw - 2.0f * rad, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
+  ui.quad(dx, dy + rad, 2.0f, dh - 2.0f * rad, 0.44f, 0.93f, 1.0f, 0.95f);
+  ui.quad(dx + dw - 2.0f, dy + rad, 2.0f, dh - 2.0f * rad, 0.44f, 0.93f, 1.0f, 0.95f);
+  for(int i = 0; i < 4; i++){
+    float ccx2 = (i & 1) ? dx + dw - rad : dx + rad;
+    float ccy2 = (i & 2) ? dy + dh - rad : dy + rad;
+    // just the outer arc of the corner, so the rim runs into the curve without a knob
+    for(int k = 0; k < 8; k++){
+      float a0 = 3.14159265f * 0.5f * (float)k / 8.0f + (float)((i & 1) ? 1 : 2) * 1.5707963f;
+      float a1 = 3.14159265f * 0.5f * (float)(k + 1) / 8.0f + (float)((i & 1) ? 1 : 2) * 1.5707963f;
+      float x0 = ccx2 + std::cos(a0) * rad, y0 = ccy2 + std::sin(a0) * rad;
+      float x1 = ccx2 + std::cos(a1) * rad, y1 = ccy2 + std::sin(a1) * rad;
+      float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
+      float ex = x1 - x0, ey = y1 - y0, len = std::sqrt(ex * ex + ey * ey);
+      if(len < 0.001f) continue;
+      float nx = -ey / len * 1.1f, ny = ex / len * 1.1f;
+      UiVert v0{x0 + nx, y0 + ny, 0.44f, 0.93f, 1.0f, 0.95f};
+      UiVert v1{x1 + nx, y1 + ny, 0.44f, 0.93f, 1.0f, 0.95f};
+      UiVert v2{x1 - nx, y1 - ny, 0.44f, 0.93f, 1.0f, 0.95f};
+      UiVert v3{x0 - nx, y0 - ny, 0.44f, 0.93f, 1.0f, 0.95f};
+      ui.v.push_back(v0); ui.v.push_back(v1); ui.v.push_back(v2);
+      ui.v.push_back(v0); ui.v.push_back(v2); ui.v.push_back(v3);
+    }
   }
-  ui.quad(sx + 8, sy + 46, sw - 16, 1, 0.560f, 0.300f, 0.140f, 1.0f);
 
-  // ---- the scanner: a window of cells around the player, nothing further
+  // ---- header: red circular arrow, big white counter, red segmented bars
+  const float hy = dy + 20.0f, hh = 92.0f;
+  {
+    float bcx = dx + 66.0f, bcy = hy + hh * 0.5f, br = 34.0f;
+    ui.disc(bcx, bcy, br, 0.075f, 0.058f, 0.075f, 0.95f, 24);
+    ui.disc(bcx, bcy, br, 0.900f, 0.190f, 0.230f, 1.0f, 24);         // red ring
+    ui.disc(bcx, bcy, br - 5.0f, 0.075f, 0.058f, 0.075f, 1.0f, 24);
+    ui.quad(bcx - 2.0f, bcy - 16.0f, 17.0f, 6.0f, 0.900f, 0.190f, 0.230f, 1.0f);   // arrow tail
+    ui.quad(bcx + 9.0f, bcy - 16.0f, 6.0f, 14.0f, 0.900f, 0.190f, 0.230f, 1.0f);
+    ui.tri(bcx - 7.0f, bcy - 11.0f, 10.0f, 3.6f, 0.900f, 0.190f, 0.230f, 1.0f);    // arrow head
+    ui.disc(bcx + 11.0f, bcy + 11.0f, 3.6f, 0.900f, 0.190f, 0.230f, 1.0f, 12);
+  }
+  {
+    char nb[24];
+    snprintf(nb, sizeof nb, "%d", invKeys);
+    float nw = ui.trackedWidth(nb, PXS(62.0f), 2.0f);
+    ui.textTracked(dx + dw * 0.5f - nw * 0.5f, hy + 2.0f, nb, PXS(62.0f), 2.0f, 0.985f, 0.988f, 1.0f);
+    char sb[24];
+    snprintf(sb, sizeof sb, "OF %d", keysNeeded);
+    ui.textTrackedCentered(dx + dw * 0.5f, hy + 70.0f, sb, PXS(15.0f), 1.8f, 0.780f, 0.880f, 0.940f);
+  }
+  {
+    float rcx = dx + dw - 66.0f, rcy = hy + hh * 0.5f;
+    ui.quad(rcx - 33.0f, rcy - 30.0f, 66.0f, 60.0f, 0.070f, 0.055f, 0.070f, 0.95f);
+    ui.frame(rcx - 33.0f, rcy - 30.0f, 66.0f, 60.0f, 3.0f, 0.900f, 0.190f, 0.230f, 1.0f);
+    int bars = (int)(clampf(battery, 0.0f, 1.0f) * 3.0f + 0.999f);
+    for(int i = 0; i < 3; i++){
+      float a = i < bars ? 0.950f : 0.220f;
+      ui.quad(rcx - 21.0f, rcy - 18.0f + (float)i * 13.0f, 42.0f, 7.0f, 0.900f, 0.190f, 0.230f, a);
+    }
+  }
+
+  // ---- the maze, drawn as a wireframe: purple walls, a cyan corner tick here and there
   const int R = 11;
-  float mx0 = sx + 8.0f, my0 = sy + 52.0f, mw = sw - 16.0f, mh = sh - 76.0f;
+  float mx0 = dx + 16.0f, my0 = hy + hh + 6.0f;
+  float mw = dw - 32.0f, mh = dy + dh - 26.0f - my0;
   float cs = std::min(mw / (float)(2 * R + 1), mh / (float)(2 * R + 1));
   float ox = mx0 + (mw - cs * (float)(2 * R + 1)) * 0.5f;
   float oy = my0 + (mh - cs * (float)(2 * R + 1)) * 0.5f;
   int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
-  ui.quad(ox, oy, cs * (float)(2 * R + 1), cs * (float)(2 * R + 1), 0.030f, 0.016f, 0.008f, 1.0f);
-  for(int z = pcz - R; z <= pcz + R; z++)
-    for(int x = pcx - R; x <= pcx + R; x++){
+  // the window follows the player but never runs off the edge of the maze: near a corner it
+  // slides instead of showing a black band
+  int x0 = pcx - R, z0 = pcz - R;
+  if(x0 < 0) x0 = 0;
+  if(z0 < 0) z0 = 0;
+  if(x0 > maze.W - (2 * R + 1)) x0 = std::max(0, maze.W - (2 * R + 1));
+  if(z0 > maze.H - (2 * R + 1)) z0 = std::max(0, maze.H - (2 * R + 1));
+  ui.quad(ox, oy, cs * (float)(2 * R + 1), cs * (float)(2 * R + 1), 0.018f, 0.012f, 0.034f, 0.92f);
+  const float t = 3.4f;
+  for(int z = z0; z <= z0 + 2 * R; z++)
+    for(int x = x0; x <= x0 + 2 * R; x++){
       if(x < 0 || z < 0 || x >= maze.W || z >= maze.H) continue;
-      if(maze.grid[maze.idx(x, z)] != 1) continue;
-      float px = ox + (float)(x - (pcx - R)) * cs, py = oy + (float)(z - (pcz - R)) * cs;
-      ui.quad(px, py, cs + 0.4f, cs + 0.4f, 0.620f, 0.370f, 0.140f, 1.0f);
+      float px = ox + (float)(x - x0) * cs, py = oy + (float)(z - z0) * cs;
+      if(maze.grid[maze.idx(x, z)] != 1){
+        ui.quad(px, py, cs, cs, 0.105f, 0.055f, 0.200f, 0.70f);        // open floor, violet glow
+        continue;
+      }
+      ui.quad(px, py, cs, cs, 0.028f, 0.020f, 0.070f, 0.90f);
+      if(!maze.isWall(x, z - 1)) ui.quad(px, py, cs, t, 0.800f, 0.460f, 1.0f, 1.0f);
+      if(!maze.isWall(x, z + 1)) ui.quad(px, py + cs - t, cs, t, 0.800f, 0.460f, 1.0f, 1.0f);
+      if(!maze.isWall(x - 1, z)) ui.quad(px, py, t, cs, 0.800f, 0.460f, 1.0f, 1.0f);
+      if(!maze.isWall(x + 1, z)) ui.quad(px + cs - t, py, t, cs, 0.800f, 0.460f, 1.0f, 1.0f);
+      if(((x * 7 + z * 3) & 7) == 0)
+        ui.quad(px + cs * 0.5f - 1.8f, py + cs * 0.5f - 1.8f, 3.6f, 3.6f, 0.400f, 0.950f, 1.0f, 0.85f);
     }
-  // the player, a small arrow at the middle
-  float ccx = ox + cs * (float)R + cs * 0.5f, ccy = oy + cs * (float)R + cs * 0.5f;
-  ui.tri(ccx, ccy, cs * 0.55f, -yaw, 0.976f, 0.973f, 0.988f, 1.0f);
-  // keys: a dot in range, an arrow on the edge when out of range
+  // the player: a red dot with a soft glow, at the middle of the window
+  float ccx = ox + (float)(pcx - x0) * cs + cs * 0.5f, ccy = oy + (float)(pcz - z0) * cs + cs * 0.5f;
+  ui.discFade(ccx, ccy, cs * 1.6f, 1.0f, 0.220f, 0.240f, 0.55f, 18);
+  ui.disc(ccx, ccy, cs * 0.62f, 1.0f, 0.220f, 0.240f, 1.0f, 18);
+  // keys: a pale dot in range, an arrow at the edge when out of range
   float edge = std::min(mw, mh) * 0.5f - 8.0f;
   int arrows = 0;
   for(auto& k : keys){
     if(k.taken) continue;
     int kx = (int)(k.x / CELL), kz = (int)(k.z / CELL);
     if(std::abs(kx - pcx) <= R && std::abs(kz - pcz) <= R){
-      float px = ox + (float)(kx - (pcx - R)) * cs + cs * 0.5f;
-      float py = oy + (float)(kz - (pcz - R)) * cs + cs * 0.5f;
-      ui.disc(px, py, std::max(2.0f, cs * 0.30f), 0.976f, 0.792f, 0.361f, 1.0f, 12);
-    } else if(arrows < 64){        // every key out of range gets its own arrow
+      float px = ox + (float)(kx - x0) * cs + cs * 0.5f;
+      float py = oy + (float)(kz - z0) * cs + cs * 0.5f;
+      ui.disc(px, py, std::max(1.8f, cs * 0.28f), 0.960f, 0.930f, 0.700f, 1.0f, 12);
+    } else if(arrows < 64){
       float ax = k.x - pos.x, az = k.z - pos.z;
-      float ang = std::atan2(ax, -az);        // 0 = straight ahead on the screen's up axis
-      float rr = edge;
-      ui.tri(ccx + std::sin(ang) * rr, ccy - std::cos(ang) * rr, 6.0f, ang, 0.976f, 0.792f, 0.361f, 0.95f);
+      float ang = std::atan2(ax, -az);
+      ui.tri(ccx + std::sin(ang) * edge, ccy - std::cos(ang) * edge, 6.0f, ang, 0.960f, 0.930f, 0.700f, 0.95f);
       arrows++;
     }
   }
-  // hunters: shown on the device only on EASY, NORMAL and HARD, where the difficulty is
-  // meant to help you find them. Nightmare and Hell leave you on your own.
+  // hunters on the easy difficulties, exactly as before, in red
   if(diffSel >= 1 && diffSel <= 3){
     for(auto& mn : monsters){
       int hx2 = (int)(mn.x / CELL), hz2 = (int)(mn.z / CELL);
       if(std::abs(hx2 - pcx) <= R && std::abs(hz2 - pcz) <= R){
-        float px = ox + (float)(hx2 - (pcx - R)) * cs + cs * 0.5f;
-        float py = oy + (float)(hz2 - (pcz - R)) * cs + cs * 0.5f;
+        float px = ox + (float)(hx2 - x0) * cs + cs * 0.5f;
+        float py = oy + (float)(hz2 - z0) * cs + cs * 0.5f;
         float r0 = std::max(2.6f, cs * 0.42f);
-        ui.tri(px, py - r0, r0, 3.14159265f, 0.898f, 0.243f, 0.278f, 1.0f);
-        ui.tri(px, py + r0, r0, 0.0f, 0.898f, 0.243f, 0.278f, 1.0f);
+        ui.tri(px, py - r0, r0, 3.14159265f, 0.900f, 0.230f, 0.270f, 1.0f);
+        ui.tri(px, py + r0, r0, 0.0f, 0.900f, 0.230f, 0.270f, 1.0f);
       } else {
         float ax = mn.x - pos.x, az = mn.z - pos.z;
         float ang = std::atan2(ax, -az);
-        float rr = edge - 5.0f;
-        ui.tri(ccx + std::sin(ang) * rr, ccy - std::cos(ang) * rr, 6.0f, ang, 0.898f, 0.243f, 0.278f, 0.95f);
+        ui.tri(ccx + std::sin(ang) * (edge - 5.0f), ccy - std::cos(ang) * (edge - 5.0f), 6.0f, ang, 0.900f, 0.230f, 0.270f, 0.95f);
       }
     }
   }
-  // the way out: red dot in range, red arrow on the edge when it is not
+  // the way out: a cyan dot in range, a cyan arrow at the edge when it is not
   {
     int ex = maze.exitX, ez = maze.exitZ;
     if(std::abs(ex - pcx) <= R && std::abs(ez - pcz) <= R){
-      float px = ox + (float)(ex - (pcx - R)) * cs + cs * 0.5f;
-      float py = oy + (float)(ez - (pcz - R)) * cs + cs * 0.5f;
-      ui.quad(px - cs * 0.4f, py - cs * 0.4f, cs * 0.8f, cs * 0.8f, 0.855f, 0.216f, 0.157f, 1.0f);
+      float px = ox + (float)(ex - x0) * cs + cs * 0.5f;
+      float py = oy + (float)(ez - z0) * cs + cs * 0.5f;
+      ui.quad(px - cs * 0.38f, py - cs * 0.38f, cs * 0.76f, cs * 0.76f, 0.380f, 0.930f, 1.0f, 1.0f);
     } else {
       float ax = (maze.exitX + 0.5f) * CELL - pos.x, az = (maze.exitZ + 0.5f) * CELL - pos.z;
       float ang = std::atan2(ax, -az);
-      ui.tri(ccx + std::sin(ang) * (edge - 11.0f), ccy - std::cos(ang) * (edge - 11.0f), 6.5f, ang, 0.855f, 0.216f, 0.157f, 0.95f);
+      ui.tri(ccx + std::sin(ang) * (edge - 11.0f), ccy - std::cos(ang) * (edge - 11.0f), 6.5f, ang, 0.380f, 0.930f, 1.0f, 0.95f);
     }
   }
   // ---- footer
   char fb[64];
   snprintf(fb, sizeof fb, "KEYS %d/%d   -   TAB - PUT IT AWAY", keysTaken, keysNeeded);
-  ui.textTrackedCentered(dx + dw * 0.5f, dy + dh - 46.0f, fb, PXS(9.0f), 1.4f, 0.560f, 0.400f, 0.300f);
+  ui.textTrackedCentered(dx + dw * 0.5f, dy + dh - 22.0f, fb, PXS(12.0f), 1.5f, 0.520f, 0.760f, 0.840f);
 }
 
 void Game::statChip(float x, float y, float w, const char* val, const char* lab){
