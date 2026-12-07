@@ -374,6 +374,11 @@ struct Game {
   float winT = 0;
   Audio audio;
   ObjMesh monMesh[3];
+  ObjMesh mKey, mDoor, mBattery, mCan, mGrate, mKeypad, mNote;   // CC0 prop models
+  float propT = 0.0f;      // clock for the prop animation
+  float doorAnim = 0.0f;   // 0 shut, 1 fully swung open
+  float doorYaw = 0.0f;    // turns the whole door assembly to face the corridor
+  float grateAnim = 0.0f;  // the vent grille over the player's head, 0 shut 1 lifted
   Settings st;
   std::string cfgPath;
   float fps = 0.0f, bobT = 0.0f, bobOff = 0.0f;
@@ -759,6 +764,39 @@ void Game::updatePlayer(float dt){
   updateVisibility();
 }
 
+// pick a floor cell a short walk from (tx,tz) that can see it: used by the screenshot cameras
+static bool standOffCell(const Maze& m, int tx, int tz, int prefer, float& ox, float& oz){
+  int W = m.W, H = m.H;
+  if(tx < 0 || tz < 0 || tx >= W || tz >= H) return false;
+  std::vector<int> dist((size_t)(W * H), -1);
+  std::vector<int> q;
+  q.push_back(tz * W + tx); dist[(size_t)(tz * W + tx)] = 0;
+  for(size_t qi = 0; qi < q.size(); qi++){
+    int c = q[qi], cx = c % W, cz = c / W;
+    if(dist[(size_t)c] >= 6) continue;
+    static const int nbx[4] = { 1, -1, 0, 0 }, nbz[4] = { 0, 0, 1, -1 };
+    for(int k = 0; k < 4; k++){
+      int nx = cx + nbx[k], nz = cz + nbz[k];
+      if(nx < 0 || nz < 0 || nx >= W || nz >= H) continue;
+      if(m.isWall(nx, nz)) continue;
+      int ni = nz * W + nx;
+      if(dist[(size_t)ni] >= 0) continue;
+      dist[(size_t)ni] = dist[(size_t)c] + 1;
+      q.push_back(ni);
+    }
+  }
+  float best = -1e9f; bool found = false;
+  for(size_t c = 0; c < dist.size(); c++){
+    int d = dist[c];
+    if(d < 1) continue;
+    int cx = (int)(c % (size_t)W), cz = (int)(c / (size_t)W);
+    if(!losClear(m, cx, cz, tx, tz)) continue;
+    float score = -std::fabs((float)d - (float)prefer);
+    if(score > best){ best = score; found = true; ox = (cx + 0.5f) * CELL; oz = (cz + 0.5f) * CELL; }
+  }
+  return found;
+}
+
 static Mat4 modelForRot(float x, float y, float z, float s, float yaw){
   float c = std::cos(yaw), sn = std::sin(yaw);
   Mat4 m;
@@ -768,6 +806,11 @@ static Mat4 modelForRot(float x, float y, float z, float s, float yaw){
   m.m[12] = x; m.m[13] = y; m.m[14] = z;
   return m;
 }
+
+static Mat4 matT(float x, float y, float z){ Mat4 m; m.m[12] = x; m.m[13] = y; m.m[14] = z; return m; }
+static Mat4 matRy(float a){ Mat4 m; float c = std::cos(a), s = std::sin(a); m.m[0] = c; m.m[2] = -s; m.m[8] = s; m.m[10] = c; return m; }
+static Mat4 matRx(float a){ Mat4 m; float c = std::cos(a), s = std::sin(a); m.m[5] = c; m.m[6] = s; m.m[9] = -s; m.m[10] = c; return m; }
+static Mat4 matS(float s){ Mat4 m; m.m[0] = m.m[5] = m.m[10] = s; return m; }
 
 Mat4 Game::modelFor(float x, float y, float z, float sx, float sy, float sz){
   Mat4 m;
@@ -837,6 +880,9 @@ void Game::updateEncounter(float dt){
 
 void Game::updateGame(float dt){
   const Diff& d = DIFFS[diffSel];
+  propT += dt;
+  doorAnim = doorOpen ? std::min(1.0f, doorAnim + dt * 1.1f) : std::max(0.0f, doorAnim - dt * 2.0f);
+  grateAnim += ((hidden ? 1.0f : 0.0f) - grateAnim) * std::min(1.0f, dt * 7.0f);
   // key pickup
   for(auto& k : keys){
     if(k.taken) continue;
@@ -975,16 +1021,26 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
   glBindTexture(GL_TEXTURE_2D, wallTex);
   glBindVertexArray(cubeVao);
   GLint uModel = glGetUniformLocation(propProg, "uModel");
-  // keys: a small gold block plus a floating marker above it
+  // keys: the CC0 key model, turning slowly and floating just off the floor
   for(auto& k : keys){
     if(k.taken) continue;
     bool vis = visible[maze.idx((int)(k.x / CELL), (int)(k.z / CELL))];
     if(!vis) continue;
-    Mat4 m = modelFor(k.x, 0.55f, k.z, 0.26f, 0.26f, 0.26f);
-    glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 2.6f);
     glUniform3f(uTintCol, 1.0f, 0.78f, 0.30f);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
+    if(mKey.ok){
+      float bob = std::sin(propT * 2.0f + k.x * 0.7f + k.z * 1.3f) * 0.045f;
+      float sc = 0.30f / mKey.height;
+      Mat4 m = modelForRot(k.x, 0.34f + bob, k.z, sc, propT * 1.2f + k.z);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glBindVertexArray(mKey.vao);
+      glDrawArrays(GL_TRIANGLES, 0, mKey.count);
+      glBindVertexArray(cubeVao);
+    } else {
+      Mat4 m = modelFor(k.x, 0.55f, k.z, 0.26f, 0.26f, 0.26f);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
@@ -1018,16 +1074,25 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     }
     glBindTexture(GL_TEXTURE_2D, wallTex);
   }
-  // notes lying on the floor
+  // notes: a printed sheet lying on the floor, each at its own angle
   for(auto& n : notes){
     int nx = (int)(n.x / CELL), nz = (int)(n.z / CELL);
     if(nx < 0 || nz < 0 || nx >= maze.W || nz >= maze.H) continue;
     if(!visible[maze.idx(nx, nz)]) continue;
-    Mat4 m = modelFor(n.x, 0.02f, n.z, 0.34f, 0.012f, 0.46f);
-    glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.9f);
     glUniform3f(uTintCol, 0.82f, 0.78f, 0.66f);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
+    if(mNote.ok){
+      float sc = 0.46f / 0.301f;             // the sheet's long side is 0.301 in model units
+      Mat4 m = matT(n.x, 0.012f, n.z) * matRy(n.x * 0.37f + n.z * 0.11f) * matS(sc);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glBindVertexArray(mNote.vao);
+      glDrawArrays(GL_TRIANGLES, 0, mNote.count);
+      glBindVertexArray(cubeVao);
+    } else {
+      Mat4 m = modelFor(n.x, 0.02f, n.z, 0.34f, 0.012f, 0.46f);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
@@ -1037,11 +1102,22 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     int bx = (int)(b.x / CELL), bz = (int)(b.z / CELL);
     if(bx < 0 || bz < 0 || bx >= maze.W || bz >= maze.H) continue;
     if(!visible[maze.idx(bx, bz)]) continue;
-    Mat4 m = modelFor(b.x, 0.30f, b.z, 0.16f, 0.30f, 0.16f);
-    glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.5f);
     glUniform3f(uTintCol, 0.55f, 0.85f, 0.45f);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
+    if(mBattery.ok){
+      // the cell model is authored lying down, so it gets stood up and turned slowly on the spot
+      float bob = std::sin(propT * 1.7f + b.x) * 0.02f;
+      float sc = 0.30f / 0.068f;
+      Mat4 m = matT(b.x, 0.04f + bob, b.z) * matRy(propT * 0.9f + b.z) * matRx(-1.5707964f) * matS(sc);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glBindVertexArray(mBattery.vao);
+      glDrawArrays(GL_TRIANGLES, 0, mBattery.count);
+      glBindVertexArray(cubeVao);
+    } else {
+      Mat4 m = modelFor(b.x, 0.30f, b.z, 0.16f, 0.30f, 0.16f);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
@@ -1050,11 +1126,20 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     int ccx = (int)(c.x / CELL), ccz = (int)(c.z / CELL);
     if(ccx < 0 || ccz < 0 || ccx >= maze.W || ccz >= maze.H) continue;
     if(!visible[maze.idx(ccx, ccz)]) continue;
-    Mat4 m = modelForRot(c.x, c.y, c.z, 0.14f, c.spin);
-    glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.6f);
     glUniform3f(uTintCol, 0.78f, 0.78f, 0.72f);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
+    if(mCan.ok){
+      float sc = 0.13f / mCan.height;
+      Mat4 m = matT(c.x, c.y - mCan.minY * sc, c.z) * matRy(c.spin) * matRx(c.spin * 0.6f) * matS(sc);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glBindVertexArray(mCan.vao);
+      glDrawArrays(GL_TRIANGLES, 0, mCan.count);
+      glBindVertexArray(cubeVao);
+    } else {
+      Mat4 m = modelForRot(c.x, c.y, c.z, 0.14f, c.spin);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
@@ -1063,13 +1148,53 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     bool vis = visible[maze.idx(maze.exitX, maze.exitZ)];
     if(vis){
       glBindTexture(GL_TEXTURE_2D, metalTex);
-      Mat4 m = modelFor(doorX, WALL_H * 0.5f, doorZ, 2.4f, WALL_H, 0.35f);
-      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
-      glUniform1f(glGetUniformLocation(propProg, "uTint"), doorOpen ? 0.9f : 1.4f);
-      glUniform3f(uTintCol, doorOpen ? 0.55f : 1.0f, doorOpen ? 0.85f : 0.62f, doorOpen ? 0.65f : 0.28f);
-      glDrawArrays(GL_TRIANGLES, 0, 36);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), doorOpen ? 0.85f : 1.05f);
+      glUniform3f(uTintCol, doorOpen ? 0.60f : 1.0f, doorOpen ? 0.90f : 0.76f, doorOpen ? 0.68f : 0.46f);
+      if(mDoor.ok){
+        // the vault door sits in a built frame so the round leaf reads as a door and not a disc:
+        // two posts and a header fill the cell face, the leaf swings on the left post
+        const float leaf = 2.30f;                  // leaf diameter inside the frame opening
+        Mat4 base = matT(doorX, 0.0f, doorZ) * matRy(doorYaw);
+        auto box = [&](float lx, float ly, float lz, float sx, float sy, float sz){
+          Mat4 mm = base * matT(lx, ly, lz) * modelFor(0, 0, 0, sx, sy, sz);
+          glUniformMatrix4fv(uModel, 1, GL_FALSE, mm.m);
+          glDrawArrays(GL_TRIANGLES, 0, 36);
+        };
+        box(-1.31f, WALL_H * 0.5f, 0.0f, 0.30f, WALL_H, 0.36f);
+        box( 1.31f, WALL_H * 0.5f, 0.0f, 0.30f, WALL_H, 0.36f);
+        box( 0.0f, (leaf + WALL_H) * 0.5f, 0.0f, 2.62f, WALL_H - leaf, 0.36f);
+        // the leaf: the model is 0.53 thick, 2.0 tall and 2.14 wide in its own units
+        float sX = 0.30f / 0.53f, sY = leaf / 2.0f, sZ = leaf / 2.137f;
+        Mat4 full = base * matT(-leaf * 0.5f, 0.0f, 0.0f) * matRy(-doorAnim * 1.55f)
+                  * matT(leaf * 0.5f, 0.0f, 0.0f) * matRy(1.5707964f);
+        full.m[0] *= sX; full.m[1] *= sX; full.m[2] *= sX; full.m[3] *= sX;
+        full.m[4] *= sY; full.m[5] *= sY; full.m[6] *= sY; full.m[7] *= sY;
+        full.m[8] *= sZ; full.m[9] *= sZ; full.m[10] *= sZ; full.m[11] *= sZ;
+        glUniformMatrix4fv(uModel, 1, GL_FALSE, full.m);
+        glBindVertexArray(mDoor.vao);
+        glDrawArrays(GL_TRIANGLES, 0, mDoor.count);
+        glBindVertexArray(cubeVao);
+      } else {
+        Mat4 m = modelFor(doorX, WALL_H * 0.5f, doorZ, 2.4f, WALL_H, 0.35f);
+        glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+        glDrawArrays(GL_TRIANGLES, 0, 36);
+      }
       glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+      // the keypad beside the door: lit while the code panel is open in front of you
+      if(mKeypad.ok){
+        float sc2 = 0.42f / mKeypad.height;
+        float glow = keypadOpen ? 2.2f : 0.85f;
+        Mat4 km = matT(doorX, 0.0f, doorZ) * matRy(doorYaw) * matT(-1.72f, 1.22f, 0.22f) * matS(sc2);
+        glUniformMatrix4fv(uModel, 1, GL_FALSE, km.m);
+        glUniform1f(glGetUniformLocation(propProg, "uTint"), glow);
+        glUniform3f(uTintCol, 0.62f, 0.86f, 0.70f);
+        glBindVertexArray(mKeypad.vao);
+        glDrawArrays(GL_TRIANGLES, 0, mKeypad.count);
+        glBindVertexArray(cubeVao);
+        glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+        glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+      }
       glBindTexture(GL_TEXTURE_2D, wallTex);
     }
   }
@@ -1104,15 +1229,29 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
-  // vents: a dark grate on the floor
+  // vents: a metal grate, which lifts and tilts while you are down inside it
   for(auto& v : vents){
     bool vis = visible[maze.idx((int)(v.x / CELL), (int)(v.z / CELL))];
     if(!vis) continue;
     glBindTexture(GL_TEXTURE_2D, metalTex);
-    Mat4 m = modelFor(v.x, 0.055f, v.z, 1.7f, 0.11f, 1.7f);
-    glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
-    glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.30f);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
+    float mine = 0.0f;
+    if(grateAnim > 0.01f){
+      float ddx = v.x - pos.x, ddz = v.z - pos.z;
+      if(ddx * ddx + ddz * ddz < 1.3f) mine = grateAnim;
+    }
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.34f);
+    if(mGrate.ok){
+      float sc = 1.7f / 2.0f;
+      Mat4 m = matT(v.x, 0.02f + mine * 0.26f, v.z) * matRy(0.0f) * matRx(-mine * 1.15f) * matS(sc);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glBindVertexArray(mGrate.vao);
+      glDrawArrays(GL_TRIANGLES, 0, mGrate.count);
+      glBindVertexArray(cubeVao);
+    } else {
+      Mat4 m = modelFor(v.x, 0.055f, v.z, 1.7f, 0.11f, 1.7f);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
   glBindTexture(GL_TEXTURE_2D, wallTex);
@@ -1383,7 +1522,7 @@ void Game::drawHud(){
         ui.text(bx + 172, y, tb, 1.2f, st.bestSet[i] ? 0.92f : 0.36f, st.bestSet[i] ? 0.72f : 0.36f, st.bestSet[i] ? 0.36f : 0.40f);
       }
     }
-    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.6.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
+    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.7.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 44, "SELECT MODE", 2.2f, 6.0f, 0.88f, 0.85f, 0.81f);
@@ -1672,6 +1811,17 @@ void Game::startRun(bool keepMaze){
   }
   doorX = (maze.exitX + 0.5f) * CELL;
   doorZ = (maze.exitZ + 0.5f) * CELL;
+  // the exit cell has one open side: that corridor is the way in, so the door faces it
+  doorYaw = 0.0f;
+  {
+    static const int nbx[4] = { 1, -1, 0, 0 }, nbz[4] = { 0, 0, 1, -1 };
+    for(int k = 0; k < 4; k++){
+      if(!maze.isWall(maze.exitX + nbx[k], maze.exitZ + nbz[k])){
+        if(nbx[k] != 0) doorYaw = 1.5707964f;   // corridor runs along X: face the door that way
+        break;
+      }
+    }
+  }
   doorOpen = false;
   monsters.clear();
   for(int i = 0; i < d.monsters && i < (int)maze.monsterCells.size(); i++){
@@ -1805,6 +1955,13 @@ void Game::init(Platform* pl){
   floorTex = texFromFile("assets/textures/floor.jpg", makeFloorTexture());
   wallTex = texFromFile("assets/textures/wall.jpg", makeWallTexture());
   metalTex = texFromFile("assets/textures/metal.jpg", wallTex);
+  objLoad(g_assetRoot + "assets/models/key.obj", mKey);
+  objLoad(g_assetRoot + "assets/models/door.obj", mDoor);
+  objLoad(g_assetRoot + "assets/models/battery.obj", mBattery);
+  objLoad(g_assetRoot + "assets/models/can.obj", mCan);
+  objLoad(g_assetRoot + "assets/models/grate.obj", mGrate);
+  objLoad(g_assetRoot + "assets/models/keypad.obj", mKeypad);
+  objLoad(g_assetRoot + "assets/models/note.obj", mNote);
   objLoad(g_assetRoot + "assets/models/skeleton.obj", monMesh[0]);
   objLoad(g_assetRoot + "assets/models/bat.obj", monMesh[1]);
   objLoad(g_assetRoot + "assets/models/slime.obj", monMesh[2]);
@@ -1987,6 +2144,7 @@ int gameRun(Platform* p, int argc, char** argv){
   const char* dumpSteps = nullptr;
   const char* dumpCues = nullptr;
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
+  bool atNoteShot = false, atDoorShot = false, doorOpenShot = false;
   bool verifyInteract = false, verifyMap = false, verifyHunter = false;
   bool click2At = false; float click2PX = 0, click2PY = 0;
   float uiScaleOverride = -1.0f;
@@ -2022,6 +2180,9 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-stage4")) verifyStage4 = true;
     else if(!strcmp(argv[i], "--verify-stage5")) verifyStage5 = true;
     else if(!strcmp(argv[i], "--note")) noteShot = true;
+    else if(!strcmp(argv[i], "--at-note")) atNoteShot = true;
+    else if(!strcmp(argv[i], "--at-door")) atDoorShot = true;
+    else if(!strcmp(argv[i], "--door-open")) doorOpenShot = true;
     else if(!strcmp(argv[i], "--map")) mapShot = true;
     else if(!strcmp(argv[i], "--keypad")) keypadShot = true;
     else if(!strcmp(argv[i], "--crouch")) crouchHold = true;
@@ -2080,12 +2241,12 @@ int gameRun(Platform* p, int argc, char** argv){
             if(g.maze.isWall(x, z)) continue;
             if(!losClear(g.maze, x, z, kx, kz)) continue;
             float d = (float)(dx * dx + dz * dz);
-            if(d < 4.0f) continue;                 // stand a few cells back so the key is in view
-            float score = std::fabs(d - 9.0f);
+            if(d < 2.0f) continue;                 // stand a few cells back so the key is in view
+            float score = std::fabs(d - 1.0f);
             if(score < bestD){ bestD = score; g.pos = Vec3((x + 0.5f) * CELL, 1.62f, (z + 0.5f) * CELL); }
           }
       g.yaw = std::atan2(-(k.x - g.pos.x), -(k.z - g.pos.z));
-      g.pitch = -0.18f;
+      g.pitch = -0.42f;
     }
     if(atVent && !g.vents.empty()){
       const Vent& v = g.vents[0];
@@ -2096,7 +2257,7 @@ int gameRun(Platform* p, int argc, char** argv){
         if(!g.maze.isWall(vx + dx, vz + dz)){
           g.pos = Vec3(v.x + dx * 1.05f, 1.62f, v.z + dz * 1.05f);
           g.yaw = std::atan2(-(v.x - g.pos.x), -(v.z - g.pos.z));
-          g.pitch = -0.42f;
+          g.pitch = -0.55f;
           break;
         }
       }
@@ -2120,6 +2281,57 @@ int gameRun(Platform* p, int argc, char** argv){
       g.pitch = -0.05f;
     }
     if(lookDown) g.pitch = -0.55f;
+    if(atNoteShot && !g.notes.empty()){
+      const Note& n = g.notes[0];
+      int nx = (int)(n.x / CELL), nz = (int)(n.z / CELL);
+      float ox = g.pos.x, oz = g.pos.z;
+      if(standOffCell(g.maze, nx, nz, 1, ox, oz)) g.pos = Vec3(ox, 1.62f, oz);
+      g.yaw = std::atan2(-(n.x - g.pos.x), -(n.z - g.pos.z));
+      g.pitch = -0.62f;
+      {
+        int cidx = g.maze.idx((int)(g.notes[0].x / CELL), (int)(g.notes[0].z / CELL));
+        fprintf(stderr, "at-note: notes=%d pos=%.1f,%.1f cell=%d vis=%d mesh=%d\n", (int)g.notes.size(),
+                g.notes[0].x, g.notes[0].z, cidx, cidx >= 0 && cidx < (int)g.visible.size() ? g.visible[cidx] : -1, (int)g.mNote.ok);
+      }
+    }
+    if(atDoorShot || doorOpenShot){
+      g.keysTaken = g.keysNeeded;
+      int dx0 = (int)(g.doorX / CELL), dz0 = (int)(g.doorZ / CELL);
+      // walk the corridor out from the exit cell and stand as far back as the maze allows
+      {
+        int W = g.maze.W, H = g.maze.H;
+        std::vector<int> dist((size_t)(W * H), -1);
+        std::vector<int> q; q.push_back(dz0 * W + dx0); dist[(size_t)(dz0 * W + dx0)] = 0;
+        for(size_t qi = 0; qi < q.size(); qi++){
+          int c = q[qi], cx = c % W, cz = c / W;
+          if(dist[(size_t)c] >= 5) continue;
+          static const int nbx[4] = { 1, -1, 0, 0 }, nbz[4] = { 0, 0, 1, -1 };
+          for(int k = 0; k < 4; k++){
+            int nx2 = cx + nbx[k], nz2 = cz + nbz[k];
+            if(nx2 < 0 || nz2 < 0 || nx2 >= W || nz2 >= H) continue;
+            if(g.maze.isWall(nx2, nz2)) continue;
+            int ni = nz2 * W + nx2;
+            if(dist[(size_t)ni] >= 0) continue;
+            dist[(size_t)ni] = dist[(size_t)c] + 1;
+            q.push_back(ni);
+          }
+        }
+        float bestD = -1.0f;
+        for(size_t c = 0; c < dist.size(); c++){
+          int d = dist[c];
+          if(d < 2) continue;
+          int cx = (int)(c % (size_t)W), cz = (int)(c / (size_t)W);
+          if(!losClear(g.maze, cx, cz, dx0, dz0)) continue;
+          float dd = -std::fabs((float)d - 2.0f);   // two cells back: close enough to read the detail
+          if(dd > bestD){ bestD = dd; g.pos = Vec3((cx + 0.5f) * CELL, 1.62f, (cz + 0.5f) * CELL); }
+        }
+        if(bestD < 0.0f) g.pos = Vec3(g.doorX + std::sin(g.doorYaw) * 2.0f, 1.62f, g.doorZ + std::cos(g.doorYaw) * 2.0f);
+        fprintf(stderr, "at-door: corridorDist=%.0f\n", bestD);
+      }
+      g.yaw = std::atan2(-(g.doorX - g.pos.x), -(g.doorZ - g.pos.z));
+      g.pitch = -0.04f;
+      if(doorOpenShot){ g.doorOpen = true; g.doorAnim = 1.0f; }
+    }
     if(noteShot && !g.notes.empty()){ g.noteIdx = 0; g.noteOpen = true; g.codeKnown = true; }
     if(mapShot) g.mapOpen = true;
     if(keypadShot){
@@ -2151,9 +2363,9 @@ int gameRun(Platform* p, int argc, char** argv){
       for(int dd = 0; dd < 4; dd++){
         int dx = (dd == 0) - (dd == 1), dz = (dd == 2) - (dd == 3);
         if(!g.maze.isWall(bx + dx, bz + dz)){
-          g.pos = Vec3(b.x + dx * 1.9f, 1.62f, b.z + dz * 1.9f);
+          g.pos = Vec3(b.x + dx * 1.15f, 1.62f, b.z + dz * 1.15f);
           g.yaw = std::atan2(-(b.x - g.pos.x), -(b.z - g.pos.z));
-          g.pitch = -0.45f;
+          g.pitch = -0.62f;
           break;
         }
       }
@@ -2162,10 +2374,11 @@ int gameRun(Platform* p, int argc, char** argv){
       // drop a can on the floor a couple of metres ahead so the shot shows one
       float cp = std::cos(g.pitch);
       Can c;
-      c.x = g.pos.x - std::sin(g.yaw) * cp * 2.4f;
+      c.x = g.pos.x - std::sin(g.yaw) * cp * 1.55f;
       c.z = g.pos.z - std::cos(g.yaw) * cp * 2.4f;
       c.y = 0.07f; c.landed = true; c.t = 0.0f; c.spin = 0.6f;
       g.cans.push_back(c);
+      g.pitch = -0.50f;
     }
     if(wantPause) g.state = 2;
   }

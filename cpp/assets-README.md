@@ -64,10 +64,23 @@ hot-linked; the files ship in `assets/` and are loaded from disk next to the exe
 | `assets/models/skeleton.obj` | Animated Monster Pack | Quaternius (quaternius.com) | CC0 1.0 |
 | `assets/models/bat.obj` | Animated Monster Pack | Quaternius (quaternius.com) | CC0 1.0 |
 | `assets/models/slime.obj` | Animated Monster Pack | Quaternius (quaternius.com) | CC0 1.0 |
+| `assets/models/key.obj` | Key - low poly, https://opengameart.org/content/key-low-poly | codeinfernogames | CC0 1.0 |
+| `assets/models/door.obj` | vault door, https://opengameart.org/content/vault-door (door only, decimated to 1599 faces) | tbbk | CC0 1.0 |
+| `assets/models/can.obj` | Cans_1, https://opengameart.org/content/cans1 (one can of the set) | loafbrr_1 | CC0 1.0 |
+| `assets/models/battery.obj` | AA Battery, https://grab3d.com/models/electronics/aa-battery/ | Grab3D | CC0 1.0 |
+| `assets/models/grate.obj` | Dungeon floor grate, https://grab3d.com/dl/dungeon-floor-grate/dungeon-floor-grate.glb | Grab3D | CC0 1.0 |
+| `assets/models/keypad.obj` | Sci-fi terminal, https://grab3d.com/models/sci-fi/sci-fi-terminal/ | Grab3D | CC0 1.0 |
+| `assets/models/note.obj` | Newspaper, https://grab3d.com/models/props/newspaper/ | Grab3D | CC0 1.0 |
 
 The pack's own licence text ships alongside them as `assets/models/LICENSE-Quaternius.txt`.
 Only the static OBJ meshes are used: the hunters bob and turn as they walk (procedural motion),
 they are not skinned to the pack's animation clips.
+
+The prop models (key, door, can, battery, grate, keypad, note) are all CC0 and all static meshes;
+their motion is procedural too: keys spin and bob, the door swings on a hinge, the vent grate lifts
+and tilts, the battery turns on the spot. The door's frame around the vault leaf is plain geometry
+built in code, not an asset. Meshes were recentred and stood on y=0 before shipping; nothing is
+downloaded at run time.
 
 ### Sound
 
