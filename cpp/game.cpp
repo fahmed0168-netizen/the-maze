@@ -2009,7 +2009,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     }
   }
-  glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
+  glDisable(GL_CULL_FACE);          // and it stays off for everything drawn after the cubes
   // monsters
   int mi = (diffSel >= 4) ? 1 : (diffSel >= 2 ? 0 : 2);   // bats, skeletons, slimes
   for(auto& mn : monsters){
@@ -2326,8 +2326,10 @@ void Game::render(){
   glEnable(GL_DEPTH_TEST);
   glDepthMask(GL_TRUE);
 
-  // the scene pass culls back faces; the HUD pass below draws 2D quads and must not
-  glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
+  // Culling stays OFF for the whole scene pass. The floor quad and the device panel are wound the
+  // other way round from the room walls, so back-face culling hides both of them: that is what
+  // turned the ground black and made the device disappear in v3.19.11.
+  glDisable(GL_CULL_FACE);
   glUseProgram(worldProg);
   glUniformMatrix4fv(glGetUniformLocation(worldProg, "uVP"), 1, GL_FALSE, vp.m);
   glUniform3f(glGetUniformLocation(worldProg, "uCam"), eye.x, eye.y, eye.z);
