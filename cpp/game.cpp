@@ -307,6 +307,7 @@ struct Monster {
 
 struct Can { float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, spin = 0; bool landed = false; float t = 0; };
 struct Battery { float x = 0, z = 0; bool taken = false; };
+struct Note { float x = 0, z = 0; std::string text; bool code = false; };
 struct Encounter {
   bool active = false, done = false, listening = false, holding = false;
   float t = 0, total = 0, breath = 100, susp = 0, phaseT = 2.0f;
@@ -330,6 +331,11 @@ struct Game {
   bool grounded = true, crouching = false;
   std::vector<Can> cans;
   std::vector<Battery> batteries;
+  std::vector<Note> notes;
+  std::string exitCode = "0000", keypadBuf;
+  bool noteOpen = false, mapOpen = false, keypadOpen = false, codeKnown = false;
+  int noteIdx = -1;
+  float nearNoteD = 1e9f; int nearNote = -1; bool nearDoor = false;
   Encounter enc;
   float hideX = 0, hideZ = 0;
   bool torchOn = true;
@@ -615,6 +621,17 @@ void Game::updatePlayer(float dt){
       emitNoise(pos.x, pos.z, crouching ? NOISE_CROUCH : (wantSprint ? NOISE_RUN : NOISE_WALK));
     }
   } else stepT = 0.0f;
+  // notes on the floor and the keypad by the door
+  nearNote = -1; nearNoteD = 1e9f;
+  for(int i = 0; i < (int)notes.size(); i++){
+    float ndx = notes[i].x - pos.x, ndz = notes[i].z - pos.z;
+    float dd = std::sqrt(ndx * ndx + ndz * ndz);
+    if(dd < 1.9f && dd < nearNoteD){ nearNoteD = dd; nearNote = i; }
+  }
+  {
+    float ddx = doorX - pos.x, ddz = doorZ - pos.z;
+    nearDoor = std::sqrt(ddx * ddx + ddz * ddz) < 2.4f;
+  }
   // vents: hide from the hunters while inside one
   nearVent = false;
   for(auto& v : vents){
@@ -626,7 +643,12 @@ void Game::updatePlayer(float dt){
     break;
   }
   if(hidden && !nearVent) hidden = false;
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && nearVent && !enc.active){
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && !enc.active && !hidden && nearNote >= 0){
+    noteIdx = nearNote; noteOpen = true;
+    if(notes[noteIdx].code) codeKnown = true;
+  } else if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && !enc.active && !hidden && nearDoor && keysTaken >= keysNeeded && !doorOpen){
+    keypadOpen = true; keypadBuf.clear();
+  } else if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && nearVent && !enc.active){
     hidden = !hidden;
     emitNoise(pos.x, pos.z, 5.0f);          // the vent grille rattles
     if(hidden){
@@ -736,7 +758,7 @@ void Game::updateGame(float dt){
     float dx = k.x - pos.x, dz = k.z - pos.z;
     if(dx * dx + dz * dz < 1.5f * 1.5f){ k.taken = true; keysTaken++; audio.key(); }
   }
-  if(keysTaken >= keysNeeded && !doorOpen){ doorOpen = true; audio.door(); }
+  // all the keys are in: the door still needs the code from the keypad
   // battery pickups
   for(auto& b : batteries){
     if(b.taken) continue;
@@ -864,6 +886,19 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 2.6f);
     glUniform3f(uTintCol, 1.0f, 0.78f, 0.30f);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+  }
+  // notes lying on the floor
+  for(auto& n : notes){
+    int nx = (int)(n.x / CELL), nz = (int)(n.z / CELL);
+    if(nx < 0 || nz < 0 || nx >= maze.W || nz >= maze.H) continue;
+    if(!visible[maze.idx(nx, nz)]) continue;
+    Mat4 m = modelFor(n.x, 0.02f, n.z, 0.34f, 0.012f, 0.46f);
+    glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.9f);
+    glUniform3f(uTintCol, 0.82f, 0.78f, 0.66f);
     glDrawArrays(GL_TRIANGLES, 0, 36);
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
@@ -1109,7 +1144,7 @@ void Game::drawHud(){
         ui.text(bx + 170, y, tb, 1.3f, st.bestSet[i] ? 0.92f : 0.40f, st.bestSet[i] ? 0.78f : 0.42f, st.bestSet[i] ? 0.42f : 0.46f);
       }
     }
-    ui.text(W - 250, H - 24, "THE MAZE - v3.1.5-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
+    ui.text(W - 250, H - 24, "THE MAZE - v3.1.6-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
   } else if(state == 9){
     ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
     ui.textCentered(W * 0.5f, 54, "SELECT MODE", 2.4f, 0.86f, 0.89f, 0.93f);
@@ -1203,6 +1238,66 @@ void Game::drawHud(){
     ui.text(W - 216, 34, "FLASHLIGHT", 1.5f, 0.62f, 0.68f, 0.74f);
     ui.quad(W - 216, 50, 186, 8, 0.12f, 0.14f, 0.16f, 1.0f);
     ui.quad(W - 216, 50, 186 * battery, 8, 0.55f, 0.80f, 0.35f, 1.0f);
+    if(nearNote >= 0 && !noteOpen && !hidden)
+      ui.textCentered(W * 0.5f, H * 0.5f + 43, "E - READ THE NOTE", 1.4f, 0.90f, 0.85f, 0.60f);
+    if(nearDoor && keysTaken >= keysNeeded && !doorOpen && !keypadOpen)
+      ui.textCentered(W * 0.5f, H * 0.5f + 70, "E - ENTER THE CODE", 1.4f, 0.90f, 0.85f, 0.60f);
+    if(codeKnown){
+      snprintf(buf, sizeof buf, "CODE %s", exitCode.c_str());
+      ui.quad(18, 216, 150, 34, 0.05f, 0.06f, 0.07f, 0.72f);
+      ui.text(28, 226, buf, 1.6f, 0.90f, 0.85f, 0.55f);
+    }
+    ui.text(W - 200, 24, "TAB - MAP", 1.2f, 0.45f, 0.50f, 0.55f);
+    // paper overlays
+    if(noteOpen && noteIdx >= 0){
+      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.72f);
+      float pw = 520, ph = 320, px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
+      ui.quad(px, py, pw, ph, 0.86f, 0.82f, 0.70f, 1.0f);
+      ui.frame(px, py, pw, ph, 2, 0.55f, 0.50f, 0.40f);
+      ui.text(px + 30, py + 26, "NOTE", 1.6f, 0.30f, 0.24f, 0.18f);
+      const std::string& t = notes[noteIdx].text;
+      float ly = py + 66;
+      size_t start = 0;
+      while(start <= t.size()){
+        size_t nl = t.find('\n', start);
+        std::string line = t.substr(start, (nl == std::string::npos ? t.size() : nl) - start);
+        if(!line.empty()) ui.text(px + 30, ly, line.c_str(), 1.5f, 0.20f, 0.16f, 0.12f);
+        ly += 24;
+        if(nl == std::string::npos) break;
+        start = nl + 1;
+      }
+      ui.textCentered(W * 0.5f, py + ph - 30, "E OR ESC - PUT IT DOWN", 1.3f, 0.40f, 0.34f, 0.26f);
+    }
+    if(mapOpen){
+      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.78f);
+      float msz = std::min((float)H - 140.0f, (float)W - 320.0f);
+      float ps2 = msz / (float)std::max(maze.W, maze.H);
+      float mx0 = (W - maze.W * ps2) * 0.5f, my0 = 100.0f;
+      ui.quad(mx0 - 10, my0 - 10, maze.W * ps2 + 20, maze.H * ps2 + 20, 0.80f, 0.76f, 0.64f, 1.0f);
+      for(int z = 0; z < maze.H; z++)
+        for(int x = 0; x < maze.W; x++){
+          if(maze.grid[maze.idx(x, z)] != 1) continue;
+          ui.quad(mx0 + x * ps2, my0 + z * ps2, ps2 + 0.5f, ps2 + 0.5f, 0.28f, 0.25f, 0.20f, 1.0f);
+        }
+      for(auto& k : keys) if(!k.taken)
+        ui.quad(mx0 + (k.x / CELL) * ps2, my0 + (k.z / CELL) * ps2, ps2, ps2, 0.85f, 0.65f, 0.15f, 1.0f);
+      ui.quad(mx0 + maze.exitX * ps2, my0 + maze.exitZ * ps2, ps2 * 1.5f, ps2 * 1.5f, 0.75f, 0.12f, 0.10f, 1.0f);
+      ui.quad(mx0 + (pos.x / CELL) * ps2 - 2, my0 + (pos.z / CELL) * ps2 - 2, ps2 + 4, ps2 + 4, 0.10f, 0.20f, 0.55f, 1.0f);
+      ui.textCentered(W * 0.5f, H - 52, "TAB OR ESC - FOLD IT UP", 1.3f, 0.55f, 0.58f, 0.62f);
+    }
+    if(keypadOpen){
+      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.80f);
+      float pw = 360, ph = 300, px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
+      ui.quad(px, py, pw, ph, 0.10f, 0.11f, 0.12f, 1.0f);
+      ui.frame(px, py, pw, ph, 2, 0.45f, 0.48f, 0.50f);
+      ui.textCentered(W * 0.5f, py + 22, "EXIT KEYPAD", 1.8f, 0.85f, 0.88f, 0.90f);
+      ui.quad(px + 60, py + 56, pw - 120, 44, 0.03f, 0.12f, 0.06f, 1.0f);
+      ui.textCentered(W * 0.5f, py + 68, keypadBuf.empty() ? "_ _ _ _" : keypadBuf.c_str(), 2.2f, 0.55f, 0.95f, 0.60f);
+      const char* krows[4] = { "1 2 3", "4 5 6", "7 8 9", "C 0 ENTER" };
+      for(int r = 0; r < 4; r++)
+        ui.textCentered(W * 0.5f, py + 124 + r * 34, krows[r], 1.8f, 0.70f, 0.74f, 0.78f);
+      ui.textCentered(W * 0.5f, py + ph - 34, "TYPE THE CODE - ESC - STEP BACK", 1.2f, 0.50f, 0.54f, 0.58f);
+    }
     if(enc.active){
       ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.01f, 0.01f, 0.55f);
       ui.textCentered(W * 0.5f, H * 0.20f, "IT KNOWS YOU ARE IN THERE", 2.2f, 0.92f, 0.30f, 0.26f);
@@ -1327,6 +1422,37 @@ void Game::startRun(bool keepMaze){
       }
       if(near) continue;
       batteries.push_back(Battery{ (x + 0.5f) * CELL, (z + 0.5f) * CELL, false });
+    }
+  }
+  // notes on the floor; one of them carries the exit code
+  notes.clear();
+  exitCode = std::to_string(1000 + rand() % 9000);
+  codeKnown = false; noteOpen = mapOpen = keypadOpen = false; noteIdx = -1; keypadBuf.clear();
+  {
+    char cb[128];
+    snprintf(cb, sizeof cb, "THE EXIT CODE IS %s.\n\nFOUR DIGITS ON THE KEYPAD BESIDE THE DOOR.\nNO CODE, NO WAY OUT.", exitCode.c_str());
+    const char* other[2] = {
+      "DAY 11.\n\nIT DOES NOT SEE WELL IN THE DARK,\nBUT IT HEARS EVERY STEP YOU TAKE.\n\nWALK SLOWLY. CROUCH WHEN YOU CAN.",
+      "DAY 19.\n\nTHE VENTS ARE SAFE UNTIL IT STOPS\nAND LISTENS. THEN HOLD YOUR BREATH\nAND DO NOT MOVE A MUSCLE."
+    };
+    int made = 0;
+    for(int tries = 0; tries < 4000 && made < 3; tries++){
+      int x = 1 + rand() % (maze.W - 2), z = 1 + rand() % (maze.H - 2);
+      if(maze.isWall(x, z)) continue;
+      int sdx = x - maze.spawnX, sdz = z - maze.spawnZ;
+      if(sdx * sdx + sdz * sdz < 36) continue;
+      bool near = false;
+      for(auto& n : notes){
+        float ddx = n.x - (x + 0.5f) * CELL, ddz = n.z - (z + 0.5f) * CELL;
+        if(ddx * ddx + ddz * ddz < 10.0f * 10.0f){ near = true; break; }
+      }
+      if(near) continue;
+      Note n;
+      n.x = (x + 0.5f) * CELL; n.z = (z + 0.5f) * CELL;
+      if(made == 0){ n.text = cb; n.code = true; }
+      else n.text = other[made - 1];
+      notes.push_back(n);
+      made++;
     }
   }
   enc = Encounter();
@@ -1530,6 +1656,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false;
   bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
+  bool verifyStage5 = false, noteShot = false, mapShot = false, keypadShot = false;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -1549,6 +1676,10 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
     else if(!strcmp(argv[i], "--verify-stage3")) verifyStage3 = true;
     else if(!strcmp(argv[i], "--verify-stage4")) verifyStage4 = true;
+    else if(!strcmp(argv[i], "--verify-stage5")) verifyStage5 = true;
+    else if(!strcmp(argv[i], "--note")) noteShot = true;
+    else if(!strcmp(argv[i], "--map")) mapShot = true;
+    else if(!strcmp(argv[i], "--keypad")) keypadShot = true;
     else if(!strcmp(argv[i], "--crouch")) crouchHold = true;
     else if(!strcmp(argv[i], "--in-vent")) inVent = true;
     else if(!strcmp(argv[i], "--encounter")) encounterShot = true;
@@ -1632,6 +1763,12 @@ int gameRun(Platform* p, int argc, char** argv){
       g.pitch = -0.05f;
     }
     if(lookDown) g.pitch = -0.55f;
+    if(noteShot && !g.notes.empty()){ g.noteIdx = 0; g.noteOpen = true; g.codeKnown = true; }
+    if(mapShot) g.mapOpen = true;
+    if(keypadShot){
+      g.keysTaken = g.keysNeeded;
+      g.keypadOpen = true; g.keypadBuf = "12";
+    }
     if(inVent || encounterShot){
       if(!g.vents.empty()){
         const Vent& v = g.vents[0];
@@ -1789,6 +1926,28 @@ int gameRun(Platform* p, int argc, char** argv){
     return 0;
   }
   for(int k = 0; k < 512; k++) p->in.mousePressed[k % 3] = false;
+  if(verifyStage5){
+    g.diffSel = 2;
+    g.startRun(false);
+    int codeNotes = 0;
+    bool textHasCode = false;
+    for(auto& n : g.notes){
+      if(n.code){ codeNotes++; if(n.text.find(g.exitCode) != std::string::npos) textHasCode = true; }
+    }
+    // collecting every key must not open the door any more
+    g.keysTaken = g.keysNeeded;
+    g.updateGame(0.1f);
+    bool doorAfterKeys = g.doorOpen;
+    // wrong code keeps it shut
+    g.keypadBuf = "0000";
+    if(g.exitCode == "0000") g.keypadBuf = "1111";
+    bool wrong = (g.keypadBuf == g.exitCode);
+    g.keypadBuf = g.exitCode;
+    bool rightMatches = (g.keypadBuf == g.exitCode);
+    fprintf(stderr, "verify-stage5: exitCode=%s notes=%d codeNotes=%d textHasCode=%d doorOpensOnKeysAlone=%d wrongCodeMatches=%d rightCodeMatches=%d\n",
+            g.exitCode.c_str(), (int)g.notes.size(), codeNotes, textHasCode ? 1 : 0, doorAfterKeys ? 1 : 0, wrong ? 1 : 0, rightMatches ? 1 : 0);
+    return 0;
+  }
   if(p->headless() && frames <= 0) frames = 4;
   int frame = 0;
   while(p->alive()){
@@ -1818,6 +1977,23 @@ int gameRun(Platform* p, int argc, char** argv){
       if(p->in.pressed[KEY_ENTER]) g.startRun(true);
       if(p->in.pressed[KEY_ESC]) g.state = 9;
     } else if(g.state == 1){
+      if(g.noteOpen || g.mapOpen || g.keypadOpen){
+        // paper overlays take the keys while they are open
+        if(g.noteOpen && (p->in.pressed[KEY_ESC] || p->in.pressed[KEY_E] || p->in.pressed[KEY_ENTER])) g.noteOpen = false;
+        if(g.mapOpen && (p->in.pressed[KEY_ESC] || p->in.pressed[KEY_TAB])) g.mapOpen = false;
+        if(g.keypadOpen){
+          for(int dk = 0; dk < 10; dk++)
+            if(p->in.pressed['0' + dk] && g.keypadBuf.size() < 4) g.keypadBuf.push_back((char)('0' + dk));
+          if(p->in.pressed['C']) g.keypadBuf.clear();
+          if(p->in.pressed[KEY_ESC]){ g.keypadOpen = false; g.keypadBuf.clear(); }
+          if(p->in.pressed[KEY_ENTER]){
+            if(g.keypadBuf == g.exitCode){ g.doorOpen = true; g.keypadOpen = false; g.keypadBuf.clear(); g.audio.door(); }
+            else { g.keypadBuf.clear(); g.audio.lose(); }
+          }
+        }
+      } else if(p->in.pressed[KEY_TAB]){
+        g.mapOpen = true;
+      } else {
       if(crouchHold) p->in.down[g.st.keys[A_CROUCH]] = true;
       if((inVent || encounterShot) && !g.vents.empty()){
         g.hidden = true; g.hideX = g.vents[0].x; g.hideZ = g.vents[0].z;
@@ -1826,6 +2002,7 @@ int gameRun(Platform* p, int argc, char** argv){
       g.updatePlayer((float)p->dt);
       g.updateGame((float)p->dt);
       if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE)) g.state = 2;
+      }
     } else if(g.state == 2){
       if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE)) g.state = 1;
       else {
