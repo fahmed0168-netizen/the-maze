@@ -29,7 +29,7 @@ static const int MW = 81, MH = 81;
 static const float PLAYER_R = 0.42f;
 // key codes match GLFW's (letters are ASCII); the game never includes GLFW itself
 enum { KEY_A=65, KEY_D=68, KEY_F=70, KEY_S=83, KEY_W=87, KEY_Q=81, KEY_E=69,
-       KEY_M=77, KEY_TAB=258, KEY_SPACE=32, KEY_ESC=256, KEY_ENTER=257, KEY_RIGHT=262, KEY_LEFT=263, KEY_DOWN=264, KEY_UP=265, KEY_LSHIFT=340,
+       KEY_M=77, KEY_C=67, KEY_1=49, KEY_2=50, KEY_3=51, KEY_4=52, KEY_TAB=258, KEY_SPACE=32, KEY_ESC=256, KEY_ENTER=257, KEY_RIGHT=262, KEY_LEFT=263, KEY_DOWN=264, KEY_UP=265, KEY_LSHIFT=340,
        KEY_R=82, KEY_F1=290, KEY_F11=300, KEY_LALT=342 };
 
 struct Rng {
@@ -262,7 +262,12 @@ static void generateMaze(Maze& m, uint32_t seed){
 // ---------------------------------------------------------------- textures
 static GLuint texFromPixels(int w, int h, const unsigned char* px);
 static std::string g_assetRoot = "";
-static float devAnimHold = -1.0f;  // capture hook: hold the device slide at a fixed point
+static float devAnimHold = -1.0f;
+static int atRoomShot = -1;         // capture hook: stand in the middle of room N
+static int atItemShot = -1;         // capture hook: stand in front of room item N and look at it
+static int verifyPick = 0;          // verifier: pick a room item up through the real path and report
+static int giveItem = -1;           // capture hook: put item kind N in slot 1 for a HUD shot
+static float zoomHold = -1.0f;      // capture hook: hold the zoom at a fixed point  // capture hook: hold the device slide at a fixed point
 static bool g_calmShot = false;   // screenshot only: holds the hunters in their patrol state
 static GLuint texFromFile(const char* rel, GLuint fallback){
   if(g_assetRoot.empty() && rel == nullptr) return fallback;
@@ -518,6 +523,10 @@ static const Diff DIFFS[6] = {
 static float g_shotNoise = -1.0f;        // capture hook: hold the noise meter at a level
 static bool g_aimAtMonster = false;      // capture hook: keep the camera on the nearest hunter
 static float g_shotBattery = -1.0f;      // capture hook: hold the torch charge at a level
+// the five things you can carry: one per slot, four slots
+enum { IT_BATTERY = 0, IT_BOTTLE, IT_FLASH, IT_TIMER, IT_ENERGY, IT_COUNT };
+static const char* ITEM_NAME[IT_COUNT] = { "BATTERY", "BOTTLE", "ULTRAFLASH", "EGG TIMER", "ENERGY CAN" };
+
 static const float NOISE_WALK = 4.5f, NOISE_RUN = 10.0f, NOISE_CROUCH = 1.6f,
                    NOISE_JUMP = 6.0f, NOISE_LAND = 7.5f, NOISE_DROP = 9.0f;
 
@@ -541,7 +550,7 @@ struct Monster {
   float stepT = 0, breathT = 0;
 };
 
-struct Can { float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, spin = 0; bool landed = false; float t = 0; };
+struct Can { float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, spin = 0; bool landed = false; float t = 0; int kind = 0; float fuse = 0; };   // kind 1 bottle, 2 egg timer
 struct Battery { float x = 0, z = 0; bool taken = false; };
 struct Note { float x = 0, z = 0; std::string text; bool code = false; };
 struct Encounter {
@@ -598,9 +607,21 @@ struct Game {
   std::vector<Battery> batteries;
   std::vector<Note> notes;
   bool noteOpen = false, mapOpen = false;
+  // four slot pack, one item per slot
+  int inv[4] = { -1, -1, -1, -1 };
+  int invSel = 0;
+  struct RoomItem { float x, z, fx, fz; int kind; int type; bool taken; bool open; float openT; };
+  std::vector<RoomItem> roomItems;
+  float roomRegenT[64] = {0};
+  int roomLeft[64] = {0};
+  unsigned irng = 987654321u;
+  float zoomT = 0.0f, boostT = 0.0f, flashT = 0.0f;
+  float effFov = 70.0f;
   float devAnim = 0.0f;            // 0 parked under the bottom edge, 1 up in his hand
   int noteIdx = -1;
   float nearNoteD = 1e9f; int nearNote = -1; bool nearDoor = false;
+  int lookItem = -1;
+  int searchIdx = -1; float searchT = 0.0f, searchX = 0.0f, searchZ = 0.0f;
   struct Toast { std::string text; float t = 0.0f; };
   std::vector<Toast> toasts;
   struct Mote { float x = 0, y = 0, z = 0, vy = 0, ph = 0; };
@@ -664,7 +685,14 @@ struct Game {
   int invKeys = 0, invBatteries = 0;
   int lookKey = -1, lookBatt = -1;
   void drawDevice(float W, float H);
+  void drawInventory(float W, float H);
+  int roomAt(float x, float z);
+  void spawnRoomItems(bool all);
+  void spawnOneRoom(int r);
+  void updateRoomItems(float dt);
+  float frand(){ irng = irng * 1664525u + 1013904223u; return (float)(irng >> 8) / 16777216.0f; }
   bool seesPoint(float x, float z, float maxDist);
+  bool takeRoomItem(int idx);
   bool aimedAtNearestVent(){
     float bestD = 1e9f, bx = 0, bz = 0;
     for(auto& v : vents){
@@ -865,6 +893,7 @@ void Game::updateAtmosphere(float dt){
   // noise meter: shows how loud you were a moment ago
   noiseLevel = std::max(0.0f, noiseLevel - dt * 0.9f);
   if(g_shotNoise >= 0.0f) noiseLevel = g_shotNoise;   // a capture cannot walk, so it can hold a level
+  updateRoomItems(dt);
   // danger: a hunter that can see you, or is hunting where you just were
   float dmax = 0.0f;
   for(auto& mn : monsters){
@@ -1022,6 +1051,7 @@ void Game::updatePlayer(float dt){
   crouching = wantCrouch;
   bool wantSprint = st.down(p->in.down, p->in.mouse, A_RUN) && !wantCrouch && fw > 0.0f;   // no stamina limit
   float sp = wantCrouch ? crouchSpeed : (wantSprint ? sprint : speed);
+  if(boostT > 0.0f) sp *= 1.5f;                      // energy can: one minute at half again the pace
   if(!grounded) sp *= 0.7f;
   stamina = 1.0f;                     // there is no stamina limit any more
   // the body eases into and out of a walk instead of snapping to full speed: forward and
@@ -1059,7 +1089,41 @@ void Game::updatePlayer(float dt){
   pos.y = eyeY;
   // throw a can: it clatters where it lands and pulls the hunter there
   canCooldown = std::max(0.0f, canCooldown - dt);
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_THROW) && canCooldown <= 0.0f && !hidden){
+  // the throw key uses whatever is in the selected slot
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_THROW) && canCooldown <= 0.0f && !hidden && inv[invSel] >= 0){
+    int it = inv[invSel];
+    inv[invSel] = -1;
+    canCooldown = 0.9f;
+    if(it == IT_BATTERY){ battery = clampf(battery + 0.5f, 0.0f, 1.0f); toast("CHARGE TOPPED UP"); }
+    else if(it == IT_ENERGY){ boostT = 60.0f; toast("ENERGY CAN: ONE MINUTE"); }
+    else if(it == IT_FLASH){
+      flashT = 0.75f;
+      for(auto& mn : monsters){
+        float mdx = mn.x - pos.x, mdz = mn.z - pos.z;
+        if(mdx * mdx + mdz * mdz < 18.0f * 18.0f){
+          mn.state = 2; mn.unseenT = 0.0f; mn.searchT = 4.0f; mn.path.clear(); mn.pathI = 0;
+          mn.goalX = mn.goalZ = -1; mn.listenT = 0.0f;
+        }
+      }
+      toast("FLASH: IT LOOKS AWAY");
+    }
+    else if(it == IT_BOTTLE){
+      float cp = std::cos(pitch);
+      float fx = -std::sin(yaw) * cp, fy = std::sin(pitch), fz = -std::cos(yaw) * cp;
+      Can c; c.kind = 1;
+      c.x = pos.x + fx * 0.4f; c.z = pos.z + fz * 0.4f; c.y = eyeY - 0.15f;
+      c.vx = fx * 9.0f; c.vy = 2.4f + fy * 3.0f; c.vz = fz * 9.0f;
+      cans.push_back(c);
+      toast("BOTTLE THROWN");
+    }
+    else if(it == IT_TIMER){
+      Can c; c.kind = 2; c.fuse = 30.0f;
+      c.x = pos.x; c.z = pos.z; c.y = 0.07f; c.landed = true; c.t = 0.0f;
+      cans.push_back(c);
+      toast("EGG TIMER SET: 30 SECONDS");
+    }
+  }
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_THROW) && canCooldown <= 0.0f && !hidden && inv[invSel] < 0){
     canCooldown = 1.4f;
     float cp = std::cos(pitch);
     float fx = -std::sin(yaw) * cp, fy = std::sin(pitch), fz = -std::cos(yaw) * cp;
@@ -1069,7 +1133,18 @@ void Game::updatePlayer(float dt){
     cans.push_back(c);
   }
   for(auto& c : cans){
-    if(c.landed){ c.t += dt; continue; }
+    if(c.landed){
+      c.t += dt;
+      if(c.kind == 2){
+        c.fuse -= dt;
+        if(c.fuse <= 0.0f && c.t < 40.0f){
+          emitNoise(c.x, c.z, 16.0f);
+          audio.creak();
+          c.fuse = 1e9f;
+        }
+      }
+      continue;
+    }
     c.vy -= 14.0f * dt;
     float nx = c.x + c.vx * dt, nz = c.z + c.vz * dt;
     if(!solidAt(nx, nz)){ c.x = nx; c.z = nz; }
@@ -1078,15 +1153,27 @@ void Game::updatePlayer(float dt){
     c.spin += dt * 9.0f;
     if(c.y <= 0.07f){
       c.landed = true; c.y = 0.07f; c.t = 0.0f;
-      emitNoise(c.x, c.z, NOISE_DROP);
+      emitNoise(c.x, c.z, c.kind == 1 ? 14.0f : NOISE_DROP);
     }
   }
-  cans.erase(std::remove_if(cans.begin(), cans.end(), [](const Can& c){ return c.landed && c.t > 5.0f; }), cans.end());
+  cans.erase(std::remove_if(cans.begin(), cans.end(), [](const Can& c){ return c.landed && c.t > 5.0f && c.kind != 2; }), cans.end());
 
   // camera: the mouse sets an aim point and the view eases onto it, like a camera on a
   // gimbal instead of the view being welded to the mouse. Small moves read as a slow settle,
   // big flicks still land quickly because the easing is exponential.
-  float msens = 0.0026f * (st.sens / 100.0f);
+  // C held: the view narrows to about 2.2x and the mouse slows with it, so zoomed aim stays steady
+  {
+    bool wantZoom = p->in.down[KEY_C] && !noteOpen && !hidden;
+    if(zoomHold >= 0.0f) zoomT = zoomHold;
+    float zPrev = zoomT;
+    if(zoomHold < 0.0f) zoomT = clampf(zoomT + (wantZoom ? 7.0f : -9.0f) * dt, 0.0f, 1.0f);
+    if(zPrev <= 0.0f && zoomT > 0.0f) audio.zoom();          // the lens starts running out
+    if(zPrev >= 1.0f && zoomT < 1.0f) audio.zoom();          // and back in again
+    effFov = st.fov / (1.0f + 1.35f * zoomT);
+    if(boostT > 0.0f) boostT = std::max(0.0f, boostT - dt);
+    if(flashT > 0.0f) flashT = std::max(0.0f, flashT - dt);
+  }
+  float msens = 0.0026f * (st.sens / 100.0f) / (1.0f + 1.35f * zoomT);   // zoomed in, the mouse slows down with the view
   if(std::fabs(aimYaw - yaw) > 0.60f) aimYaw = yaw;          // something set yaw directly: resync
   if(std::fabs(aimPitch - pitch) > 0.60f) aimPitch = pitch;
   aimYaw -= (float)p->in.dx * msens;
@@ -1182,6 +1269,26 @@ void Game::updatePlayer(float dt){
       bestD = dd; lookBatt = i;
     }
   }
+  // pick a slot: 1 to 4, or the wheel
+  if(p->in.pressed[KEY_1]) invSel = 0;
+  if(p->in.pressed[KEY_2]) invSel = 1;
+  if(p->in.pressed[KEY_3]) invSel = 2;
+  if(p->in.pressed[KEY_4]) invSel = 3;
+  if(p->in.wheel != 0){ invSel = (invSel + (p->in.wheel > 0 ? 1 : 3)) & 3; }
+  // what the crosshair is on: a dropped item you can pick up
+  lookItem = -1;
+  {
+    float bestD = 1e9f;
+    for(int i = 0; i < (int)roomItems.size(); i++){
+      if(roomItems[i].taken) continue;
+      float dx = roomItems[i].x - pos.x, dz = roomItems[i].z - pos.z;
+      float dd = std::sqrt(dx * dx + dz * dz);
+      if(roomItems[i].open) continue;
+      if(dd > 2.2f || dd >= bestD) continue;
+      if(!aimedAt(roomItems[i].x, roomItems[i].z, 0.95f)) continue;
+      bestD = dd; lookItem = i;
+    }
+  }
   bool interactNow = st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT);
   if(interactNow && !enc.active && !hidden && nearNote >= 0 && aimedAt(notes[nearNote].x, notes[nearNote].z, 0.966f)){
     noteIdx = nearNote; noteOpen = true;
@@ -1196,6 +1303,22 @@ void Game::updatePlayer(float dt){
     batteries[lookBatt].taken = true; invBatteries++;
     audio.key();
     toast("BATTERY TAKEN");
+  } else if(interactNow && !enc.active && !hidden && lookItem >= 0){
+    searchIdx = lookItem; searchT = 0.0f; searchX = pos.x; searchZ = pos.z;
+  }
+  if(searchIdx >= 0){
+    bool gone = searchIdx >= (int)roomItems.size() || roomItems[searchIdx].open || roomItems[searchIdx].taken;
+    float mvx = pos.x - searchX, mvz = pos.z - searchZ;
+    if(gone || mvx * mvx + mvz * mvz > 0.36f){ searchIdx = -1; searchT = 0.0f; }
+    else {
+      searchT += (float)p->dt;
+      if(searchT >= 1.2f){
+        roomItems[searchIdx].open = true;
+        emitNoise(roomItems[searchIdx].x, roomItems[searchIdx].z, 5.0f);
+        takeRoomItem(searchIdx);
+        searchIdx = -1; searchT = 0.0f;
+      }
+    }
   } else if(interactNow && nearVent && !enc.active && aimedAtNearestVent()){
     hidden = !hidden;
     emitNoise(pos.x, pos.z, 5.0f);          // the vent grille rattles
@@ -1822,6 +1945,71 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
+  // the things lying about in the big rooms: one small lit block each, coloured by what it is
+  glDisable(GL_CULL_FACE);          // the unit cube is wound inwards
+  glUniform1f(glGetUniformLocation(propProg, "uVC"), 0.0f);
+  {
+    // the four kinds of furniture, built from boxes: a filing cabinet, a desk, a bookshelf and a
+    // wardrobe. Each one holds one item and each one opens when it is searched, so open always
+    // means searched. The open part is a drawer or a door slid out of its own footprint, and it
+    // is never a collider, so it cannot block him and cannot reach through a wall.
+    auto part = [&](const RoomItem& it, float along, float y, float across, float depth, float hgt, float wid,
+                    float cr, float cg, float cb){
+      float px = it.x + it.fx * along - it.fz * across;
+      float pz = it.z + it.fz * along + it.fx * across;
+      float sx = std::fabs(it.fx) * depth + std::fabs(it.fz) * wid;
+      float sz = std::fabs(it.fz) * depth + std::fabs(it.fx) * wid;
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.6f);
+      glUniform3f(uTintCol, cr, cg, cb);
+      Mat4 m = modelFor(px, y, pz, sx, hgt, sz);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glBindVertexArray(cubeVao);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+    };
+    for(auto& it : roomItems){
+      int bx = (int)(it.x / CELL), bz = (int)(it.z / CELL);
+      if(bx < 0 || bz < 0 || bx >= maze.W || bz >= maze.H) continue;
+      if(!visible[maze.idx(bx, bz)]) continue;
+      if(!seesPoint(it.x, it.z, 24.0f)) continue;
+      float o = it.openT;
+      if(it.type == 0){
+        part(it, 0.0f, 0.62f, 0.0f, 0.46f, 1.24f, 0.56f, 0.40f, 0.43f, 0.47f);
+        part(it, 0.20f * o, 0.86f, 0.0f, 0.06f, 0.26f, 0.50f, 0.52f, 0.56f, 0.60f);
+        part(it, 0.20f * o, 0.44f, 0.0f, 0.06f, 0.26f, 0.50f, 0.46f, 0.50f, 0.54f);
+      } else if(it.type == 1){
+        part(it, 0.0f, 0.74f, 0.0f, 0.62f, 0.07f, 1.15f, 0.42f, 0.31f, 0.22f);
+        for(int sx2 = -1; sx2 <= 1; sx2 += 2)
+          for(int sz2 = -1; sz2 <= 1; sz2 += 2)
+            part(it, 0.0f, 0.35f, (float)sx2 * 0.51f, (float)sz2 * 0.24f, 0.70f, 0.07f, 0.34f, 0.25f, 0.17f);
+        part(it, 0.20f * o, 0.56f, 0.0f, 0.42f, 0.18f, 0.52f, 0.38f, 0.28f, 0.20f);
+      } else if(it.type == 2){
+        part(it, 0.0f, 0.90f, 0.0f, 0.30f, 1.80f, 0.95f, 0.34f, 0.25f, 0.18f);
+        for(int i2 = 0; i2 < 3; i2++) part(it, 0.02f, 0.42f + (float)i2 * 0.52f, 0.0f, 0.34f, 0.04f, 0.88f, 0.44f, 0.33f, 0.23f);
+        part(it, 0.22f * o, 0.28f, 0.0f, 0.34f, 0.24f, 0.60f, 0.46f, 0.34f, 0.22f);
+      } else {
+        part(it, 0.0f, 0.95f, 0.0f, 0.52f, 1.90f, 0.98f, 0.30f, 0.23f, 0.17f);
+        part(it, 0.27f, 0.95f, -0.46f * o, 0.05f, 1.74f, 0.47f, 0.38f, 0.29f, 0.21f);
+        part(it, 0.27f, 0.95f,  0.46f * o, 0.05f, 1.74f, 0.47f, 0.36f, 0.27f, 0.20f);
+      }
+      if(!it.taken && it.openT > 0.55f){
+        static const float ic[IT_COUNT][3] = {
+          { 0.45f, 0.95f, 0.50f }, { 0.95f, 0.70f, 0.30f }, { 0.75f, 0.45f, 1.00f },
+          { 0.40f, 0.90f, 0.95f }, { 0.95f, 0.55f, 0.20f },
+        };
+        int kk = it.kind < 0 ? 0 : (it.kind >= IT_COUNT ? 0 : it.kind);
+        glUniform1f(glGetUniformLocation(propProg, "uTint"), 6.0f);
+        glUniform3f(uTintCol, ic[kk][0], ic[kk][1], ic[kk][2]);
+        float px = it.x + it.fx * 0.22f, pz = it.z + it.fz * 0.22f;
+        Mat4 m = modelFor(px, 0.42f, pz, 0.16f, 0.16f, 0.16f);
+        glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+        glBindVertexArray(cubeVao);
+        glDrawArrays(GL_TRIANGLES, 0, 36);
+      }
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+      glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+    }
+  }
+  glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
   // monsters
   int mi = (diffSel >= 4) ? 1 : (diffSel >= 2 ? 0 : 2);   // bats, skeletons, slimes
   for(auto& mn : monsters){
@@ -1974,7 +2162,7 @@ void Game::drawDevice3D(){
   float s = clampf(st.devScale, 0.70f, 1.60f);
   const float canvasAspect = 512.0f / 586.0f;
   const float d = 0.42f;                     // how far the panel sits from the eye
-  float tanHalf = std::tan(0.5f * st.fov * 3.14159265f / 180.0f);
+  float tanHalf = std::tan(0.5f * effFov * 3.14159265f / 180.0f);
   float aspect = (float)p->width / (float)std::max(1, p->height);
   // how much of the frame it covers, as a fraction of the frame: it grows with DEVICE SIZE, but
   // never past the margins, so the whole panel and its footer stay inside the picture
@@ -2108,7 +2296,7 @@ void Game::render(){
   int rw = (int)((float)p->width * st.scale); if(rw < 320) rw = 320;
   int rh = (int)((float)p->height * st.scale); if(rh < 180) rh = 180;
   ensureSceneTarget(rw, rh);
-  Mat4 proj = Mat4::perspective(st.fov, (float)rw / (float)rh, 0.06f, st.fogFar + 8.0f);
+  Mat4 proj = Mat4::perspective(effFov, (float)rw / (float)rh, 0.06f, st.fogFar + 8.0f);
   Mat4 vp = proj * view;
   lastVP = vp; lastEye = eye; lastRight = right; lastUp = up; lastFwd = fwd;
   frustum.fromMatrix(vp);
@@ -2130,7 +2318,7 @@ void Game::render(){
   glUniform3f(glGetUniformLocation(skyProg, "uUp"), up.x, up.y, up.z);
   Vec3 moonDir = Vec3(-0.35f, 0.42f, -0.84f).norm();
   glUniform3f(glGetUniformLocation(skyProg, "uMoonDir"), moonDir.x, moonDir.y, moonDir.z);
-  glUniform1f(glGetUniformLocation(skyProg, "uTanHalf"), std::tan(st.fov * 3.14159265f / 360.0f));
+  glUniform1f(glGetUniformLocation(skyProg, "uTanHalf"), std::tan(effFov * 3.14159265f / 360.0f));
   glUniform1f(glGetUniformLocation(skyProg, "uAspect"), (float)rw / (float)rh);
   glBindVertexArray(skyVao);
   glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -2138,6 +2326,8 @@ void Game::render(){
   glEnable(GL_DEPTH_TEST);
   glDepthMask(GL_TRUE);
 
+  // the scene pass culls back faces; the HUD pass below draws 2D quads and must not
+  glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
   glUseProgram(worldProg);
   glUniformMatrix4fv(glGetUniformLocation(worldProg, "uVP"), 1, GL_FALSE, vp.m);
   glUniform3f(glGetUniformLocation(worldProg, "uCam"), eye.x, eye.y, eye.z);
@@ -2263,6 +2453,21 @@ bool Game::seesPoint(float x, float z, float maxDist){
   return true;
 }
 
+// put the room item in the first free slot. The key press and the verifier both come through here.
+bool Game::takeRoomItem(int idx){
+  if(idx < 0 || idx >= (int)roomItems.size()) return false;
+  if(roomItems[idx].taken) return false;
+  int free = -1;
+  for(int i = 0; i < 4; i++) if(inv[i] < 0){ free = i; break; }
+  if(free < 0){ toast("THE PACK IS FULL"); return false; }
+  inv[free] = roomItems[idx].kind;
+  roomItems[idx].taken = true;
+  roomItems[idx].open = true;
+  audio.key();
+  char tb2[64]; snprintf(tb2, sizeof tb2, "%s TAKEN", ITEM_NAME[inv[free]]); toast(tb2);
+  return true;
+}
+
 bool Game::aimedAt(float x, float z, float maxCos){
   float dx = x - pos.x, dz = z - pos.z;
   float len = std::sqrt(dx * dx + dz * dz);
@@ -2354,6 +2559,122 @@ void Game::paperBox(float x, float y, float w, float h, float tilt){
 // around you and the keys it can see. There are no arrows anywhere on it - every
 // marker is a plain shape. Keys, batteries and the way out live here now, not on the HUD.
 // ---------------------------------------------------------------------------
+// which carved room a point is inside, or -1 in a corridor
+int Game::roomAt(float x, float z){
+  int cx = (int)(x / CELL), cz = (int)(z / CELL);
+  for(int r = 0; r < (int)maze.rooms.size() && r < 64; r++){
+    const Maze::Room& rm = maze.rooms[r];
+    if(cx >= rm.x && cx < rm.x + rm.w && cz >= rm.z && cz < rm.z + rm.h) return r;
+  }
+  return -1;
+}
+
+// 2 to 4 things in every big room, on floor cells, never in a wall and never in a doorway
+void Game::spawnOneRoom(int r){
+  if(r < 0 || r >= (int)maze.rooms.size() || r >= 64) return;
+  const Maze::Room& rm = maze.rooms[r];
+  if(rm.w < 4 || rm.h < 4 || rm.w * rm.h < 20) { roomLeft[r] = 0; return; }   // big rooms only
+  int want = 2 + (int)(frand() * 3.0f);
+  // no two pieces of the same kind in one room: shuffle the four types and take the first few
+  int order[4] = { 0, 1, 2, 3 };
+  for(int i = 3; i > 0; i--){ int j = (int)(frand() * (float)(i + 1)); if(j < 0) j = 0; if(j > i) j = i; int t = order[i]; order[i] = order[j]; order[j] = t; }
+  int placed = 0;
+  for(int tries = 0; tries < 200 && placed < want; tries++){
+    int cx = rm.x + (int)(frand() * (float)rm.w);
+    int cz = rm.z + (int)(frand() * (float)rm.h);
+    if(cx < 1 || cz < 1 || cx >= maze.W - 1 || cz >= maze.H - 1) continue;
+    if(maze.isWall(cx, cz)) continue;
+    float x = ((float)cx + 0.5f) * CELL, z = ((float)cz + 0.5f) * CELL;
+    bool near = false;
+    for(auto& it : roomItems) if(std::fabs(it.x - x) < 2.0f && std::fabs(it.z - z) < 2.0f){ near = true; break; }
+    if(near) continue;
+    int wl = maze.isWall(cx - 1, cz) ? 1 : 0, wr = maze.isWall(cx + 1, cz) ? 1 : 0;
+    int wu = maze.isWall(cx, cz - 1) ? 1 : 0, wd = maze.isWall(cx, cz + 1) ? 1 : 0;
+    int walls = wl + wr + wu + wd;
+    if(walls >= 3) continue;          // a doorway cell: never put furniture in the way of it
+    // stand it against a wall when there is one, and face it out into the room
+    float fx = 0.0f, fz = 0.0f;
+    if(wl){ fx = 1.0f; } else if(wr){ fx = -1.0f; }
+    if(fx == 0.0f){ if(wu){ fz = 1.0f; } else if(wd){ fz = -1.0f; } }
+    if(fx == 0.0f && fz == 0.0f) continue;
+    RoomItem it;
+    it.x = x; it.z = z; it.fx = fx; it.fz = fz;
+    it.taken = false; it.open = false; it.openT = 0.0f;
+    it.type = order[placed & 3];
+    it.kind = (int)(frand() * (float)IT_COUNT);
+    if(it.kind < 0 || it.kind >= IT_COUNT) it.kind = IT_BATTERY;
+    roomItems.push_back(it);
+    placed++;
+  }
+  roomLeft[r] = placed;
+  roomRegenT[r] = 0.0f;
+}
+
+void Game::spawnRoomItems(bool all){
+  roomItems.clear();
+  for(int r = 0; r < 64; r++){ roomRegenT[r] = 0.0f; roomLeft[r] = 0; }
+  if(!all) return;
+  for(int r = 0; r < (int)maze.rooms.size() && r < 64; r++) spawnOneRoom(r);
+}
+
+// a room refills one minute after it is emptied, and never while he is standing in it
+void Game::updateRoomItems(float dt){
+  for(auto& it : roomItems) if(it.open && it.openT < 1.0f) it.openT = std::min(1.0f, it.openT + dt * 3.2f);
+  int here = roomAt(pos.x, pos.z);
+  for(int r = 0; r < (int)maze.rooms.size() && r < 64; r++){
+    if(roomRegenT[r] > 0.0f){
+      if(r != here){
+        roomRegenT[r] -= dt;
+        if(roomRegenT[r] <= 0.0f){
+          roomRegenT[r] = 0.0f;
+          roomItems.erase(std::remove_if(roomItems.begin(), roomItems.end(), [&](const RoomItem& it){
+            const Maze::Room& rm = maze.rooms[r];
+            int cx = (int)(it.x / CELL), cz = (int)(it.z / CELL);
+            return it.taken && cx >= rm.x && cx < rm.x + rm.w && cz >= rm.z && cz < rm.z + rm.h;
+          }), roomItems.end());
+          spawnOneRoom(r);
+        }
+      }
+    } else {
+      // nothing left in there? start its clock
+      const Maze::Room& rm = maze.rooms[r];
+      int left = 0;
+      for(auto& it : roomItems){
+        if(it.taken) continue;
+        int cx = (int)(it.x / CELL), cz = (int)(it.z / CELL);
+        if(cx >= rm.x && cx < rm.x + rm.w && cz >= rm.z && cz < rm.z + rm.h) left++;
+      }
+      if(roomLeft[r] > 0 && left == 0) roomRegenT[r] = 60.0f;
+    }
+  }
+}
+
+void Game::drawInventory(float W, float H){
+  float cw = 74.0f, chh = 74.0f, gap = 8.0f;
+  float total = cw * 4.0f + gap * 3.0f;
+  float x0 = (W - total) * 0.5f, y0 = H - 96.0f;
+  for(int i = 0; i < 4; i++){
+    float x = x0 + (float)i * (cw + gap);
+    bool sel = (i == invSel);
+    ui.quad(x, y0, cw, chh, 0.020f, 0.026f, 0.034f, 0.90f);
+    ui.frame(x, y0, cw, chh, sel ? 3.0f : 2.0f, sel ? 1.0f : 0.55f, sel ? 0.78f : 0.60f, sel ? 0.34f : 0.72f, 1.0f);
+    char nb[8]; snprintf(nb, sizeof nb, "%d", i + 1);
+    ui.text(x + 6.0f, y0 + 4.0f, nb, PXS(11.0f), 0.80f, 0.86f, 0.94f);
+    int it = inv[i];
+    if(it < 0) continue;
+    const char* nm = ITEM_NAME[it];
+    float tr = (it == IT_FLASH) ? 0.78f : (it == IT_ENERGY ? 0.55f : (it == IT_BOTTLE ? 0.55f : 0.85f));
+    float tg = (it == IT_FLASH) ? 0.42f : (it == IT_ENERGY ? 0.85f : (it == IT_BOTTLE ? 0.75f : 0.85f));
+    float tb = (it == IT_FLASH) ? 1.00f : (it == IT_ENERGY ? 0.35f : (it == IT_BOTTLE ? 0.55f : 0.55f));
+    ui.disc(x + cw * 0.5f, y0 + 26.0f, 13.0f, tr, tg, tb, 0.95f, 16);
+    ui.textTrackedCentered(x + cw * 0.5f, y0 + 46.0f, nm, PXS(8.5f), 1.2f, 1.00f, 1.00f, 1.00f);
+  }
+  if(boostT > 0.0f){
+    char bb[32]; snprintf(bb, sizeof bb, "ENERGY %ds", (int)(boostT + 0.5f));
+    ui.textTrackedCentered(W * 0.5f, y0 - 20.0f, bb, PXS(12.0f), 1.4f, 0.55f, 0.95f, 0.60f);
+  }
+}
+
 void Game::drawDevice(float W, float H){
   // Layout taken from the reference shot: a dark translucent tablet with a cyan rim light,
   // a header of three badges (red ring, big white counter, red segmented bars) and
@@ -2719,6 +3040,7 @@ void Game::applySlider(int tab, int row, float t){
 }
 
 void Game::drawHud(){
+  glDisable(GL_CULL_FACE);          // the HUD is flat quads
   if(state != 6) settingsInit = false;
   // the GUI is laid out on a virtual canvas and scaled at upload, so one setting resizes the HUD,
   // the menus and the text together. The 3D scene always renders at the real window size.
@@ -2751,6 +3073,24 @@ void Game::drawHud(){
   }
   ui.offX = 0.0f; ui.offY = slideY; ui.mulA = slideA;
   drawScreenState(W, H);
+  if(state == 1) drawInventory(W, H);
+  if(state == 1){
+    // the search prompt and its progress, right under the crosshair
+    if(searchIdx >= 0){
+      float pr = clampf(searchT / 1.2f, 0.0f, 1.0f);
+      float bw = 96.0f, by = H * 0.5f + 34.0f, bx = W * 0.5f - bw * 0.5f;
+      ui.quad(bx, by, bw, 6.0f, 0.08f, 0.10f, 0.12f, 0.85f);
+      ui.quad(bx, by, bw * pr, 6.0f, 1.00f, 0.78f, 0.34f, 1.0f);
+      ui.textTrackedCentered(W * 0.5f, by + 14.0f, "SEARCHING", PXS(9.0f), 1.4f, 0.92f, 0.92f, 0.92f);
+    } else if(lookItem >= 0){
+      ui.textTrackedCentered(W * 0.5f, H * 0.5f + 34.0f, "E   SEARCH", PXS(10.0f), 1.5f, 0.96f, 0.93f, 0.82f);
+    }
+  }
+  if(state == 1 && flashT > 0.0f){
+    float a = std::min(1.0f, flashT * 1.6f);
+    ui.quad(0.0f, 0.0f, W, H, 0.62f, 0.35f, 1.0f, 0.55f * a);
+    ui.quad(0.0f, 0.0f, W, H, 0.90f, 0.80f, 1.0f, 0.30f * a);
+  }
   ui.offX = 0.0f; ui.offY = 0.0f; ui.mulA = 1.0f;
   drawBootLayers(W, H);
   ui.flush(p->width, p->height);
@@ -3183,6 +3523,9 @@ void Game::startRun(bool keepMaze){
   // notes on the floor; one of them tells you the door takes keys
   notes.clear();
   noteOpen = mapOpen = false; noteIdx = -1;
+  for(int i = 0; i < 4; i++) inv[i] = -1;
+  invSel = 0; boostT = 0.0f; flashT = 0.0f; zoomT = 0.0f;
+  spawnRoomItems(true);
   {
     char cb[128];
     snprintf(cb, sizeof cb, "THE DOOR TAKES KEYS, NOT CODES.\n\nFIND EVERY ONE OF THEM, CARRY THEM TO\nTHE LOCK AND TURN THEM IN. NO KEY, NO WAY OUT.");
@@ -3720,6 +4063,11 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--ui-scale") && i + 1 < argc) uiScaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--dev-size") && i + 1 < argc) devScaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--dev-anim") && i + 1 < argc) devAnimHold = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--at-room") && i + 1 < argc) atRoomShot = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--at-item") && i + 1 < argc) atItemShot = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--verify-pick")) verifyPick = 1;
+    else if(!strcmp(argv[i], "--give") && i + 1 < argc) giveItem = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--zoom") && i + 1 < argc) zoomHold = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--aa")) aaShot = true;
     else if(!strcmp(argv[i], "--dump-steps") && i + 1 < argc) dumpSteps = argv[++i];
     else if(!strcmp(argv[i], "--dump-cues") && i + 1 < argc) dumpCues = argv[++i];
@@ -3821,6 +4169,13 @@ int gameRun(Platform* p, int argc, char** argv){
   if(peekShotOn){ g.peekForce = 1; g.peekLeanForce = peekShotLean; }
   if(standSet){ g.peekForce = 1; g.standPinned = true; g.standX = standX; g.standZ = standZ; g.standYaw = standYaw; }
   if(autorun){ if(haveSeed) g.startRun(true); else g.startRun(); }
+  if(giveItem >= 0 && giveItem < IT_COUNT){ g.inv[0] = giveItem; g.inv[1] = IT_BATTERY; g.inv[2] = IT_TIMER; g.inv[3] = IT_FLASH; }
+  if(atRoomShot >= 0 && atRoomShot < (int)g.maze.rooms.size()){
+    const Maze::Room& rm = g.maze.rooms[atRoomShot];
+    g.pos = Vec3(((float)rm.x + (float)rm.w * 0.5f) * CELL, 1.62f, ((float)rm.z + (float)rm.h * 0.5f) * CELL);
+    g.yaw = 0.0f; g.pitch = -0.03f; g.bobX = g.bobY = g.bobRoll = 0.0f; g.hidden = false;
+    g.updateVisibility();
+  }
   if(autorun){
     if(!shot.empty()){ g.loadT = 0.0f; g.torchOn = true; }   // captures show the game lit, never the loading splash
     if(torchOffShot) g.torchOn = false;                     // --torch-off: the beam is out
@@ -3866,6 +4221,25 @@ int gameRun(Platform* p, int argc, char** argv){
           g.pitch = -0.55f;
           break;
         }
+      }
+    }
+    if(atItemShot >= 0 && atItemShot < (int)g.roomItems.size()){
+      // stand two metres off a room item on an open side and look straight at it
+      const auto& it = g.roomItems[atItemShot];
+      int ix = (int)(it.x / CELL), iz = (int)(it.z / CELL);
+      for(float dd2 = 2.0f; dd2 >= 1.2f; dd2 -= 0.4f)
+      for(int d = 0; d < 8; d++){
+        float b = d * 3.14159265f / 4.0f;
+        float nx = it.x + std::sin(b) * dd2, nz = it.z + std::cos(b) * dd2;
+        int cx2 = (int)(nx / CELL), cz2 = (int)(nz / CELL);
+        if(g.maze.isWall(cx2, cz2)) continue;
+        if(!losClear(g.maze, cx2, cz2, ix, iz)) continue;
+        g.pos = Vec3(nx, 1.62f, nz);
+        g.yaw = std::atan2(-(it.x - nx), -(it.z - nz));
+        g.pitch = -0.30f;
+        g.updateVisibility();
+        fprintf(stderr, "at-item %d type %d kind %d open %d at %.2f,%.2f cam %.2f,%.2f\n", atItemShot, it.type, it.kind, (int)it.open, it.x, it.z, nx, nz);
+        break;
       }
     }
     if(nearMon && !g.monsters.empty()){
@@ -4644,6 +5018,43 @@ int gameRun(Platform* p, int argc, char** argv){
     }
     fprintf(stderr, "verify-keys: keys=%d clearLineSpots=%d targetMarkersDrawn=%d wallInTheWaySpots=%d targetMarkersDrawnThroughWall=%d targetsHiddenByWall=%d\n",
             (int)g.keys.size(), losSpots, losDrawn, wallSpots, wallDrawn, wallCulled);
+    return 0;
+  }
+  if(verifyPick){
+    // stand next to a room item, aim at it, and take it through the same call the key press uses
+    g.diffSel = 2; g.startRun(false); g.loadT = 0.0f;
+    int idx = -1; float best = 1e9f;
+    for(int i = 0; i < (int)g.roomItems.size(); i++){
+      if(g.roomItems[i].taken) continue;
+      if(g.roomItems[i].kind != IT_ENERGY) continue;
+      float d = std::fabs(g.roomItems[i].x - g.pos.x) + std::fabs(g.roomItems[i].z - g.pos.z);
+      if(d < best){ best = d; idx = i; }
+    }
+    if(idx < 0){ fprintf(stderr, "verify-pick: no room item to take\n"); return 0; }
+    float ix = g.roomItems[idx].x, iz = g.roomItems[idx].z;
+    g.pos = Vec3(ix, 1.62f, iz + 1.8f);
+    g.yaw = std::atan2(-(ix - g.pos.x), -(iz - g.pos.z));
+    g.pitch = -0.35f;
+    g.updateVisibility();
+    g.lookItem = idx;
+    fprintf(stderr, "verify-pick: before slot0=%d slot1=%d taken=%d\n", g.inv[0], g.inv[1], (int)g.roomItems[idx].taken);
+    bool ok = g.takeRoomItem(idx);
+    fprintf(stderr, "verify-pick: after  ok=%d slot0=%d (want %d) slot1=%d taken=%d\n",
+            (int)ok, g.inv[0], IT_ENERGY, g.inv[1], (int)g.roomItems[idx].taken);
+    // and the second one goes into the next slot, not on top of the first
+    int idx2 = -1; float best2 = 1e9f;
+    for(int i = 0; i < (int)g.roomItems.size(); i++){
+      if(g.roomItems[i].taken) continue;
+      float d = std::fabs(g.roomItems[i].x - ix) + std::fabs(g.roomItems[i].z - iz);
+      if(d < best2){ best2 = d; idx2 = i; }
+    }
+    if(idx2 >= 0){
+      bool ok2 = g.takeRoomItem(idx2);
+      fprintf(stderr, "verify-pick: second ok=%d slot0=%d slot1=%d (want slot0 kept %d)\n",
+              (int)ok2, g.inv[0], g.inv[1], IT_ENERGY);
+    }
+    int left = 0; for(auto& it : g.roomItems) if(!it.taken) left++;
+    fprintf(stderr, "verify-pick: items left in the maze %d\n", left);
     return 0;
   }
   if(verifyPeek){

@@ -10,6 +10,7 @@ struct Audio {
   void footstep(int mode = 0);   // 0 walk, 1 run, 2 crouch
   bool dumpFootsteps(const char* path);   // writes a wav with three walk, three run and three crouch steps
   bool dumpCues(const char* path);        // writes one hit of every other cue, for a listen and a measurement
+  void zoom();                   // the lens motor, one whirr per zoom in or out
   void key();
   void door();
   void win();

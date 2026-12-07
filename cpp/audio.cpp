@@ -17,7 +17,7 @@
 #include <vector>
 
 enum Cue { CUE_FOOT = 0, CUE_KEY, CUE_DOOR, CUE_WIN, CUE_LOSE, CUE_HEART, CUE_GROWL, CUE_AMBIENCE,
-            CUE_CREAK, CUE_DRIP, CUE_BREATH, CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH, CUE_COUNT };
+            CUE_CREAK, CUE_DRIP, CUE_BREATH, CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH, CUE_ZOOM, CUE_COUNT };
 enum { SMP_FOOT = 0, SMP_KEY, SMP_GROWL, SMP_WIN, SMP_LOSE, SMP_MONSTER, SMP_HEART, SMP_BREATH,
             SMP_DOOR, SMP_CREAK, SMP_DRIP, SMP_AMBIENCE, SMP_COUNT };
 
@@ -150,6 +150,15 @@ static float synth(Voice& v, float dt){
       float click = hiss * std::exp(-t * 220.0f) * 0.34f;
       float body = v.lp * std::exp(-t * 80.0f) * 0.20f;
       return (click + body) * 0.55f;
+    }
+    case CUE_ZOOM: {
+      // a camera servo: a motor hum that climbs as the lens runs out, plus a little gear chatter.
+      // synthesised like every other cue in this file, so there is no recording and no licence.
+      float f = 210.0f + 330.0f * std::fmin(1.0f, t / 0.26f);
+      float hum = std::sin(6.2831853f * f * t) * 0.55f + std::sin(6.2831853f * f * 2.02f * t) * 0.22f;
+      float chatter = std::sin(6.2831853f * 46.0f * t) * 0.16f;
+      float env = (t < 0.04f) ? t / 0.04f : std::exp(-(t - 0.04f) * 2.6f);
+      return (hum + chatter) * env * 0.26f;
     }
     case CUE_KEY: {
       float a = std::sin(6.2831853f * 880.0f * t) + 0.6f * std::sin(6.2831853f * 1320.0f * t);
@@ -454,6 +463,7 @@ bool Audio::dumpCues(const char* path){
   fclose(f);
   return true;
 }
+void Audio::zoom(){ if(!muted) oneShot(CUE_ZOOM, -1, 0.55f, 0.80f); }
 void Audio::key(){ if(!muted) oneShot(CUE_KEY, SMP_KEY, 1.2f, 0.9f); }
 void Audio::door(){ if(!muted) oneShot(CUE_DOOR, SMP_DOOR, 2.2f, 1.0f); }
 void Audio::win(){ if(!muted) oneShot(CUE_WIN, SMP_WIN, 2.5f, 0.9f); }
