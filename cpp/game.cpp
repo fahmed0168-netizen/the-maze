@@ -2015,18 +2015,19 @@ void Game::drawBatteryCanvas(float W, float H){
 }
 
 void Game::drawBattery3D(){
-  // hang it off the bottom left of the camera: fixed to the view, rolled a few degrees and
-  // partly past the frame edge so it reads as the body of the camera he is holding. Drawn
+  // hang it off the bottom of the camera, centred: fixed to the view, rolled a few degrees and
+  // sitting just past the bottom edge of the frame so it reads as the body of the camera he is
+  // holding. Drawn
   // into the scene, before the effect pass, so grain, grading, vignette and curvature all
   // land on it the same way they land on the walls.
   float dist = 0.42f;
   float roll = -0.050f;
   Vec3 r2 = lastRight * std::cos(roll) + lastUp * std::sin(roll);
   Vec3 u2 = lastUp * std::cos(roll) - lastRight * std::sin(roll);
-  // the size setting grows it away from the corner, so its bottom left stays put
+  // the size setting grows it from the bottom centre, so its bottom edge stays put
   float bs = clampf(st.battScale, 0.60f, 2.00f);
   float w = 0.460f * bs, h = 0.251f * bs;
-  Vec3 c = lastEye + lastFwd * dist + r2 * (-0.548f + w * 0.5f) + u2 * (-0.3035f + h * 0.5f);
+  Vec3 c = lastEye + lastFwd * dist + u2 * (-0.3035f + h * 0.5f);
   Vec3 tl = c - r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 tr = c + r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 br = c + r2 * (w * 0.5f) - u2 * (h * 0.5f);
@@ -2765,7 +2766,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.7", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.8", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
