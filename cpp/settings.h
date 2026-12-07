@@ -131,7 +131,7 @@ struct Settings {
   bool save(const std::string& path) const {
     FILE* f = fopen(path.c_str(), "wb");
     if(!f) return false;
-    fprintf(f, "# THE MAZE settings\n");
+    fprintf(f, "# MAZEBOUND settings\n");
     fprintf(f, "preset %d\naa %d\nscale %.3f\nui %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\ndevsize %.3f\n", preset, aa, scale, uiScale, fov, brightness, fogFar, devScale);
     fprintf(f, "volume %d\nsfxvol %d\nmonvol %d\nsens %.2f\n", volume, sfxVol, monVol, sens);
     fprintf(f, "inverty %d\nbob %d\ncrosshair %d\nshowfps %d\nfull %d\n", (int)invertY, (int)bob, (int)crosshair, (int)showFps, (int)full);

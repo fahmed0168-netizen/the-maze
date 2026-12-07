@@ -505,6 +505,7 @@ static const Diff DIFFS[6] = {
 // noise radii, straight from the web build's NOISE table
 static float g_shotNoise = -1.0f;        // capture hook: hold the noise meter at a level
 static bool g_aimAtMonster = false;      // capture hook: keep the camera on the nearest hunter
+static float g_shotBattery = -1.0f;      // capture hook: hold the torch charge at a level
 static const float NOISE_WALK = 4.5f, NOISE_RUN = 10.0f, NOISE_CROUCH = 1.6f,
                    NOISE_JUMP = 6.0f, NOISE_LAND = 7.5f, NOISE_DROP = 9.0f;
 
@@ -550,9 +551,13 @@ struct Game {
   UiBatch ui;
   GLuint worldProg = 0, skyProg = 0, skyVao = 0, propProg = 0, cubeVao = 0, fxProg = 0;
   GLuint devProg = 0, devFbo = 0, devCol = 0, devVao = 0, devVbo = 0;
+  GLuint batFbo = 0, batCol = 0; int batW = 0, batH = 0;   // the battery meter that hangs off the camera
   int devW = 0, devH = 0;
   Mat4 lastVP; Vec3 lastEye, lastRight, lastUp, lastFwd;
   void ensureDevTarget(int w, int h);
+  void ensureBatTarget(int w, int h);
+  void drawBattery3D();
+  void drawBatteryCanvas(float W, float H);
   void drawDevice3D();
   float uiScaleNow(){
     if(!st.uiAuto) return st.uiScale;
@@ -1185,6 +1190,7 @@ void Game::updatePlayer(float dt){
     }
   }
   battery = clampf(battery + (torchOn ? -0.006f : 0.002f) * dt, 0.0f, 1.0f);
+  if(g_shotBattery >= 0.0f) battery = clampf(g_shotBattery, 0.0f, 1.0f);   // capture hook: hold the charge
   if(battery <= 0.0f && torchOn){ torchOn = false; toast("THE TORCH IS DEAD"); }
   // the shut gate seals the opening: it is a slab across the doorway, not a picture of one
   if(!doorOpen){
@@ -1953,6 +1959,87 @@ void Game::drawDevice3D(){
   glEnable(GL_DEPTH_TEST);
 }
 
+void Game::ensureBatTarget(int w, int h){
+  if(w == batW && h == batH && batFbo) return;
+  batW = w; batH = h;
+  if(!batFbo){ glGenFramebuffers(1, &batFbo); glGenTextures(1, &batCol); }
+  glBindTexture(GL_TEXTURE_2D, batCol);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glBindFramebuffer(GL_FRAMEBUFFER, batFbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, batCol, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void Game::drawBatteryCanvas(float W, float H){
+  // the charge readout as a moulded part of the camera body: a housing that runs off the
+  // bottom left corner, a sunk cell well with the amber bar in it, and the number stamped
+  // beside it. No card, no border, nothing that reads as a HUD element.
+  char b[32];
+  float bt = clampf(battShown, 0.0f, 1.0f);
+  bool dead = bt <= 0.001f;
+  bool low = bt < 0.34f;
+  float cr = low ? 0.900f : 1.000f, cg = low ? 0.230f : 0.580f, cb = low ? 0.170f : 0.120f;
+  // body: a dark slab with a catch light along its top and left bevels
+  ui.quad(0, 70, 330, 110, 0.062f, 0.074f, 0.080f, 0.96f);
+  ui.quad(0, 70, 330, 2.0f, 0.40f, 0.42f, 0.43f, 0.90f);
+  ui.quad(0, 70, 2.0f, 110, 0.32f, 0.34f, 0.35f, 0.80f);
+  ui.quad(0, 176, 330, 4.0f, 0.006f, 0.008f, 0.010f, 0.95f);
+  // stamped label, warm grey, sits on the body
+  ui.textTracked(20, 76, "POWER", PXS(24.0f), 3.0f, 0.880f, 0.845f, 0.780f);
+  // the well, sunk below the surface
+  ui.quad(20, 108, 196, 56, 0.008f, 0.012f, 0.014f, 0.96f);
+  ui.quad(20, 108, 196, 2.0f, 0.0f, 0.0f, 0.0f, 0.60f);
+  ui.frame(20, 108, 196, 56, 1.0f, 1.0f, 1.0f, 1.0f, 0.055f);
+  // the charge itself
+  ui.quad(26, 114, 184.0f * bt, 44, cr, cg, cb, 1.0f);
+  ui.quad(26, 114, 184.0f * bt, 3.0f, 1.0f, 0.90f, 0.62f, 0.45f);
+  // segment marks cut into the bar, like a camera's meter scale
+  for(int i = 1; i < 9; i++) ui.quad(26 + (float)i * 23.0f, 114, 2.0f, 44, 0.015f, 0.018f, 0.020f, 0.40f);
+  // number and a live LED
+  snprintf(b, sizeof b, "%d%%", (int)(bt * 100.0f + 0.5f));
+  ui.text(226, 92, b, PXS(36.0f), 0.972f, 0.949f, 0.914f);
+  ui.disc(234, 152, 6.0f, cr, cg, cb, dead ? 0.25f : 0.85f);
+  if(low) ui.textTracked(248, 140, dead ? "DEAD" : "LOW", PXS(22.0f), 1.8f, cr, cg, cb);
+  (void)W; (void)H;
+}
+
+void Game::drawBattery3D(){
+  // hang it off the bottom left of the camera: fixed to the view, rolled a few degrees and
+  // partly past the frame edge so it reads as the body of the camera he is holding. Drawn
+  // into the scene, before the effect pass, so grain, grading, vignette and curvature all
+  // land on it the same way they land on the walls.
+  float dist = 0.42f;
+  float roll = -0.050f;
+  Vec3 r2 = lastRight * std::cos(roll) + lastUp * std::sin(roll);
+  Vec3 u2 = lastUp * std::cos(roll) - lastRight * std::sin(roll);
+  float w = 0.460f, h = 0.251f;
+  Vec3 c = lastEye + lastFwd * dist + r2 * (-0.318f) + u2 * (-0.178f);
+  Vec3 tl = c - r2 * (w * 0.5f) + u2 * (h * 0.5f);
+  Vec3 tr = c + r2 * (w * 0.5f) + u2 * (h * 0.5f);
+  Vec3 br = c + r2 * (w * 0.5f) - u2 * (h * 0.5f);
+  Vec3 bl = c - r2 * (w * 0.5f) - u2 * (h * 0.5f);
+  float v[30] = {
+    tl.x, tl.y, tl.z, 0.0f, 1.0f,  tr.x, tr.y, tr.z, 1.0f, 1.0f,  br.x, br.y, br.z, 1.0f, 0.0f,
+    tl.x, tl.y, tl.z, 0.0f, 1.0f,  br.x, br.y, br.z, 1.0f, 0.0f,  bl.x, bl.y, bl.z, 0.0f, 0.0f };
+  glUseProgram(devProg);
+  glUniformMatrix4fv(glGetUniformLocation(devProg, "uVP"), 1, GL_FALSE, lastVP.m);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, batCol);
+  glUniform1i(glGetUniformLocation(devProg, "uTex"), 0);
+  glDisable(GL_DEPTH_TEST);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glBindVertexArray(devVao);
+  glBindBuffer(GL_ARRAY_BUFFER, devVbo);
+  glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof v, v);
+  glDrawArrays(GL_TRIANGLES, 0, 6);
+  glBindVertexArray(0);
+  glDisable(GL_BLEND);
+  glEnable(GL_DEPTH_TEST);
+}
+
 void Game::ensureMsTarget(int w, int h){
   if(w == msW && h == msH && msFbo) return;
   if(!msOk){ st.aa = 0; return; }
@@ -2098,6 +2185,24 @@ void Game::render(){
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
     glViewport(0, 0, rw, rh);
     drawDevice3D();
+  }
+
+  // the camera's own battery meter, into the scene so the effects land on it
+  {
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    ensureBatTarget(330, 180);
+    glBindFramebuffer(GL_FRAMEBUFFER, batFbo);
+    glViewport(0, 0, 330, 180);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ui.setScale(1.0f);
+    drawBatteryCanvas(330.0f, 180.0f);
+    ui.flush(330, 180);
+    ui.setScale(uiScaleNow());
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glViewport(0, 0, rw, rh);
+    drawBattery3D();
   }
 
   // resolve the multisample target first when antialiasing is on
@@ -2629,7 +2734,7 @@ void Game::drawScreenState(float W, float H){
   char buf[160];
   if(state == 0){
     screenBg(W, H, 1.0f);
-    titleBlock(W * 0.5f, H * 0.085f, "THE MAZE", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
+    titleBlock(W * 0.5f, H * 0.085f, "MAZEBOUND", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
     const char* items[4] = { "PLAY", "SETTINGS", "CONTROLS", "QUIT" };
     const char* subs[4] = { "PICK A MODE", "", "", "" };
     float by = H * 0.375f;
@@ -2658,7 +2763,7 @@ void Game::drawScreenState(float W, float H){
       if(!any) snprintf(line, sizeof line, "NO BEST TIME YET");
       ui.textTrackedCentered(W * 0.5f, by + 4.0f * 56.0f + 26.0f, line, PXS(10.5f), 1.5f, 0.400f, 0.451f, 0.490f);
     }
-    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.17.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.6", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -2827,21 +2932,11 @@ void Game::drawScreenState(float W, float H){
     }
     // ---- left column: the exit code, once a note has taught it to you.
     // The keys, the objective and the clock moved onto the handheld unit (TAB).
-    // ---- #batteryHud top right
+    // the flashlight charge is no longer a HUD card: it is drawn into the scene as part of
+    // the camera body (drawBattery3D), so the effect pass lands on it
     {
-      float bx = W - 166.0f;
-      cardBox(bx, 16.0f, 150.0f, 52.0f);
-      ui.textTracked(bx + 13, 24.0f, "FLASHLIGHT", PXS(9.0f), 2.2f, DIM_R, DIM_G, DIM_B);
-      snprintf(buf, sizeof buf, "%d%%", (int)(battery * 100.0f + 0.5f));
-      ui.text(bx + 137.0f - ui.textWidth(buf, PXS(17.0f)), 18.0f, buf, PXS(17.0f), 0.894f, 0.851f, 0.804f);
-      ui.quad(bx + 13, 44.0f, 124.0f, 4.0f, 0, 0, 0, 0.60f);
       float udt2 = clampf((float)p->dt, 0.0f, 0.1f);
       battShown += (clampf(battery, 0.0f, 1.0f) - battShown) * (1.0f - std::exp(-15.0f * udt2));  // width .2s
-      float bt = clampf(battShown, 0.0f, 1.0f);
-      float br2 = bt > 0.5f ? 0.490f : (bt > 0.2f ? AMB_R : 0.850f);
-      float bg2 = bt > 0.5f ? 0.702f : (bt > 0.2f ? AMB_G : 0.220f);
-      float bb2 = bt > 0.5f ? 0.361f : (bt > 0.2f ? AMB_B : 0.180f);
-      ui.quad(bx + 13, 44.0f, 124.0f * bt, 4.0f, br2, bg2, bb2, 1.0f);
     }
     // #warnIcon: a blinking death's head while the lamp is nearly out
     if(battery < 0.15f){
@@ -2851,19 +2946,6 @@ void Game::drawScreenState(float W, float H){
     if(st.showFps){
       snprintf(buf, sizeof buf, "%d FPS", (int)(fps + 0.5f));
       ui.text(W - 166.0f, 78.0f, buf, PXS(10.5f), 0.420f, 0.600f, 0.380f);
-    }
-    // ---- bottom left: the torch charge. The noise meter lives on the device now.
-    {
-      float nx = 16.0f, ny = H - 50.0f;
-      cardBox(nx, ny, 186.0f, 34.0f);
-      ui.textTracked(nx + 12, ny + 12, "TORCH", PXS(9.5f), 2.0f, 0.557f, 0.522f, 0.486f);
-      int on = (int)clampf(battery * 6.0f + 0.5f, 0.0f, 6.0f);
-      for(int b3 = 0; b3 < 6; b3++){
-        float bh = 4.0f + (float)b3 * 1.6f;
-        ui.quad(nx + 66 + (float)b3 * 5.0f, ny + 23.0f - bh, 3.0f, bh, b3 < on ? AMB_R : 0.290f, b3 < on ? AMB_G : 0.259f, b3 < on ? AMB_B : 0.227f, 1.0f);
-      }
-      const char* nt = battery <= 0.001f ? "DEAD" : (battery < 0.34f ? "LOW" : "");
-      if(*nt) ui.textTracked(nx + 100, ny + 12, nt, PXS(9.0f), 1.2f, 0.941f, 0.647f, 0.235f);
     }
     // ---- #crosshair, with the .hot state when the crosshair is on something usable
     if(st.crosshair){
@@ -3006,7 +3088,7 @@ void Game::drawBootLayers(float W, float H){
       ui.quad(0, (float)H * t - 1.0f, (float)W, (float)H / (float)(LB - 1) + 2.0f,
               0.055f + (0.008f - 0.055f) * t, 0.110f + (0.016f - 0.110f) * t, 0.149f + (0.024f - 0.149f) * t, 1.0f);
     }
-    ui.textTrackedCentered(W * 0.5f, H * 0.40f, "THE MAZE", PXS(52.0f), 12.5f, 0.933f, 0.953f, 0.965f);
+    ui.textTrackedCentered(W * 0.5f, H * 0.40f, "MAZEBOUND", PXS(44.0f), 10.5f, 0.933f, 0.953f, 0.965f);
     ui.textTrackedCentered(W * 0.5f, H * 0.52f, "LOADING", PXS(11.0f), 4.6f, 0.482f, 0.533f, 0.580f);
     ui.quad(W * 0.5f - 90.0f, H * 0.58f, 180.0f, 2.0f, 0.086f, 0.133f, 0.169f, 1.0f);
     float bt = fmodf(uiTime, 1.1f) / 1.1f;
@@ -3561,6 +3643,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--near-monster")) nearMon = true;
     else if(!strcmp(argv[i], "--danger-shot")) dangerShot = true;
     else if(!strcmp(argv[i], "--noise-level") && i + 1 < argc) g_shotNoise = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--batt-level") && i + 1 < argc) g_shotBattery = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--settings")) settingsShot = true;
     else if(!strcmp(argv[i], "--settings-tab") && i + 1 < argc) settingsTab = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--settings-row") && i + 1 < argc) settingsRow = atoi(argv[++i]);
