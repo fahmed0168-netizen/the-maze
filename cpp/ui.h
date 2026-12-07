@@ -55,6 +55,7 @@ struct UiBatch {
   void setScale(float v){ s = (v > 0.05f) ? v : 1.0f; }
   float offX = 0.0f, offY = 0.0f;   // whole-canvas offset, used by the css slide transitions
   float mulA = 1.0f;                // whole-canvas alpha, for the slide fade
+  size_t totalVerts = 0;            // vertices pushed since the last reset, for the frame bench
 
   void init(){
     prog = uiLink(
@@ -169,6 +170,18 @@ struct UiBatch {
       v.push_back(c); v.push_back(p0); v.push_back(p1);
     }
   }
+  // a radial falloff in one fan: centre alpha, rim zero. Two of these replace a
+  // stack of nested discs, which cost a dozen full-screen blends per glow.
+  void discFade(float cx, float cy, float rad, float r, float g, float b, float aCenter, int seg = 40){
+    for(int i = 0; i < seg; i++){
+      float a0 = 6.2831853f * (float)i / (float)seg, a1 = 6.2831853f * (float)(i + 1) / (float)seg;
+      UiVert c{cx, cy, r, g, b, aCenter};
+      UiVert p0{cx + std::cos(a0) * rad, cy + std::sin(a0) * rad, r, g, b, 0.0f};
+      UiVert p1{cx + std::cos(a1) * rad, cy + std::sin(a1) * rad, r, g, b, 0.0f};
+      v.push_back(c); v.push_back(p0); v.push_back(p1);
+    }
+  }
+
   // a diamond, as the web build's rule marker
   void diamond(float cx, float cy, float r, float g, float b, float a = 1.0f, float rad = 4.0f){
     UiVert p0{cx, cy - rad, r, g, b, a}, p1{cx + rad, cy, r, g, b, a}, p2{cx, cy + rad, r, g, b, a}, p3{cx - rad, cy, r, g, b, a};
@@ -261,6 +274,7 @@ struct UiBatch {
   }
 
   void flush(int W, int H){
+    totalVerts += v.size() + tv.size() + tvBig.size();
     glDisable(GL_DEPTH_TEST); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     if(!v.empty()){
       if(s != 1.0f || mulA != 1.0f)

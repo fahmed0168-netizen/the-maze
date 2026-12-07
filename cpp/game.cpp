@@ -471,6 +471,7 @@ struct Game {
   float tabAnimX = -1.0f, tabAnimW = 0.0f;   // .tab underline slide
   bool tabSlideHold = false;                 // freeze the underline mid-slide for a capture
   bool uiTimeFreeze = false;                 // hold the motion clock so a capture lands mid-animation
+  bool transFreeze = false;                  // hold a screen slide mid-flight for a capture
   float shinePhaseOverride = -1.0f;          // freeze-frame of the .btn::before sweep for a capture
   float battShown = 1.0f;                    // #batteryBar width .2s / background .3s
   const char* shineId = nullptr;             // .btn::before one-shot sweep
@@ -1429,6 +1430,18 @@ void Game::ensureMsTarget(int w, int h){
 }
 
 void Game::render(){
+  // menus, panels and the loading splash are opaque screens: drawing the maze behind
+  // them cost a full world pass per frame and leaked walls through the slide fades.
+  bool guiOnly = (state == 0 || state == 3 || state == 6 || state == 8 || state == 9) || loadT > 0.0f;
+  if(guiOnly){
+    glBindFramebuffer(GL_FRAMEBUFFER, p->targetFbo());
+    glViewport(0, 0, p->width, p->height);
+    glClearColor(0.008f, 0.016f, 0.024f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    drawnChunks = 0;
+    drawHud();
+    return;
+  }
   Vec3 fwd(-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch));
   Vec3 right(std::cos(yaw), 0, -std::sin(yaw));
   Vec3 up0 = cross(right, fwd);
@@ -1532,7 +1545,10 @@ bool Game::aimedAt(float x, float z, float maxCos){
 }
 
 void Game::glow(float cx, float cy, float rad, float r, float g, float b, float a){
-  for(int k = 0; k < 12; k++) ui.disc(cx, cy, rad * (1.0f - (float)k * 0.075f), r, g, b, a * 0.055f, 40);
+  // one falloff fan instead of twelve nested discs: same soft look, a twelfth of the
+  // full-screen blending. This is what made the menus slower than the game.
+  ui.discFade(cx, cy, rad, r, g, b, a * 0.80f, 44);
+  ui.discFade(cx, cy, rad * 0.55f, r, g, b, a * 0.45f, 36);
 }
 
 
@@ -1775,6 +1791,7 @@ void Game::drawHud(){
   int RW = p->width, RH = p->height;
   float W = (float)RW / st.uiScale, H = (float)RH / st.uiScale;
   ui.setScale(st.uiScale);
+  ui.totalVerts = 0;
   mouseX = (float)p->in.mx / st.uiScale; mouseY = (float)p->in.my / st.uiScale; clickNow = p->in.mousePressed[0];
   float udt = clampf((float)p->dt, 0.0f, 0.1f);
   if(!uiTimeFreeze) uiTime += udt;
@@ -1783,7 +1800,7 @@ void Game::drawHud(){
   float slideY = 0.0f, slideA = 1.0f;
   if(transTo >= 0){
     const float OUT = 0.42f, IN = 0.48f;
-    transT += udt;
+    if(!transFreeze) transT += udt;
     if(transT < OUT){
       float k = transT / OUT; k = k * k * (3.0f - 2.0f * k);
       slideY = (transUp ? -1.0f : 1.0f) * H * 1.05f * k;
@@ -1837,7 +1854,7 @@ void Game::drawScreenState(float W, float H){
       if(!any) snprintf(line, sizeof line, "NO BEST TIME YET");
       ui.textTrackedCentered(W * 0.5f, by + 4.0f * 56.0f + 26.0f, line, PXS(10.5f), 1.5f, 0.400f, 0.451f, 0.490f);
     }
-    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.12.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.13.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -2295,7 +2312,7 @@ void Game::buildPreview(){
   // the maze the difficulty screen shows is the maze the run uses
   runSeed = 0xC0FFEEu + (uint32_t)(time(nullptr) & 0xffff);
   buildWorld(runSeed);
-  goScreen(3, true);
+  state = 3;   // re-roll the preview in place: this is not a screen change
 }
 
 void Game::startRun(bool keepMaze){
@@ -2698,7 +2715,7 @@ int gameRun(Platform* p, int argc, char** argv){
   float uiScaleOverride = -1.0f;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   int transA = -1, transB = -1; float transP = 0.0f, uiTimeOverride = -1.0f; bool holdShot = false;
-  int rebindShot = -1, tabSlide = -1;
+  int rebindShot = -1, tabSlide = -1, benchFrames = 0;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -2711,6 +2728,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--diff-screen")) diffScreen = true;
     else if(!strcmp(argv[i], "--trans") && i + 3 < argc){ transA = atoi(argv[++i]); transB = atoi(argv[++i]); transP = (float)atof(argv[++i]); }
     else if(!strcmp(argv[i], "--hold")) holdShot = true;
+    else if(!strcmp(argv[i], "--bench") && i + 1 < argc) benchFrames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--no-fade")){ g.fadeT = 0.0f; g.loadT = 0.0f; }
     else if(!strcmp(argv[i], "--shine") && i + 1 < argc) g.shinePhaseOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--rebind") && i + 1 < argc) rebindShot = atoi(argv[++i]);
@@ -2778,7 +2796,7 @@ int gameRun(Platform* p, int argc, char** argv){
     g.state = (transP < 0.42f) ? transA : transB;
     g.transFrom = transA; g.transTo = transB;
     g.transUp = (transB == 9 || transB == 3 || transB == 6 || transB == 8);
-    g.transT = transP;
+    g.transT = transP; g.transFreeze = true;
   }
   if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = 0; g.settingsReturn = 0; }
   if(rebindShot >= 0){ g.state = 6; g.setTab = 2; g.setRow = 0; g.settingsReturn = 0; g.rebindAction = rebindShot; }
@@ -2786,8 +2804,6 @@ int gameRun(Platform* p, int argc, char** argv){
   if(diffScreen) g.state = 3;
   if(modesShot) g.state = 9;
   if(controlsShot) g.state = 8;
-  if(winShot){ g.state = 4; g.timeSec = 187.0f; g.keysNeeded = DIFFS[g.diffSel].keys; g.keysTaken = g.keysNeeded; g.newBest = true; }
-  if(loseShot){ g.state = 5; g.timeSec = 94.0f; }
   if(pauseSelOverride >= 0) g.pauseSel = pauseSelOverride;
   if(endSelOverride >= 0) g.endSel = endSelOverride;
   if(autorun){ if(haveSeed) g.startRun(true); else g.startRun(); }
@@ -2955,6 +2971,8 @@ int gameRun(Platform* p, int argc, char** argv){
       g.pitch = -0.50f;
     }
     if(wantPause) g.state = 2;
+    if(winShot){ g.state = 4; g.timeSec = 187.0f; g.keysNeeded = DIFFS[g.diffSel].keys; g.keysTaken = g.keysNeeded; g.newBest = true; }
+    if(loseShot){ g.state = 5; g.timeSec = 94.0f; }
   }
   if(mazeStatsShot){
     int n = 40; double de = 0, ju = 0, cy = 0, mx = 0, av = 0, ce = 0, pl = 0;
@@ -3192,6 +3210,20 @@ int gameRun(Platform* p, int argc, char** argv){
     bool rightMatches = (g.keypadBuf == g.exitCode);
     fprintf(stderr, "verify-stage5: exitCode=%s notes=%d codeNotes=%d textHasCode=%d doorOpensOnKeysAlone=%d wrongCodeMatches=%d rightCodeMatches=%d\n",
             g.exitCode.c_str(), (int)g.notes.size(), codeNotes, textHasCode ? 1 : 0, doorAfterKeys ? 1 : 0, wrong ? 1 : 0, rightMatches ? 1 : 0);
+    return 0;
+  }
+  if(benchFrames > 0){
+    // frame-time bench: render the current state N times and report the mean
+    for(int i = 0; i < 8; i++){ p->beginFrame(); g.render(); p->endFrame(); }
+    glFinish();
+    int vc = 0;
+    for(size_t i = 0; i < g.visible.size(); i++) if(g.visible[i]) vc++;
+    double t0 = (double)clock() / (double)CLOCKS_PER_SEC;
+    for(int i = 0; i < benchFrames; i++){ p->beginFrame(); g.render(); p->endFrame(); }
+    glFinish();
+    double ms = ((double)clock() / (double)CLOCKS_PER_SEC - t0) * 1000.0 / (double)benchFrames;
+    fprintf(stderr, "bench: state=%d frames=%d mean=%.2f ms drawnChunks=%d/%d visibleCells=%d uiVerts=%zu\n",
+            g.state, benchFrames, ms, g.drawnChunks, g.totalChunks, vc, g.ui.totalVerts);
     return 0;
   }
   if(p->headless() && frames <= 0) frames = 4;
