@@ -35,7 +35,7 @@ struct Settings {
   float fogFar = 32.0f;     // view distance, metres
   int volume = 70, sfxVol = 85, monVol = 100;
   float sens = 100.0f;      // percent
-  bool invertY = false, bob = true, crosshair = true, showFps = false;
+  bool invertY = false, bob = true, crosshair = true, showFps = false, full = false;
   int keys[A_COUNT];
   float best[6];
   bool bestSet[6];
@@ -45,7 +45,7 @@ struct Settings {
   void defaults(){
     preset = 1; aa = 0; scale = 0.75f; fov = 74.0f; brightness = 1.0f; fogFar = 32.0f;
     volume = 70; sfxVol = 85; monVol = 100; sens = 100.0f;
-    invertY = false; bob = true; crosshair = true; showFps = false;
+    invertY = false; bob = true; crosshair = true; showFps = false; full = false;
     for(int i = 0; i < A_COUNT; i++) keys[i] = ACTION_DEFAULT_KEYS[i];
     for(int i = 0; i < 6; i++){ best[i] = 0.0f; bestSet[i] = false; }
   }
@@ -103,7 +103,7 @@ struct Settings {
     fprintf(f, "# THE MAZE settings\n");
     fprintf(f, "preset %d\naa %d\nscale %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\n", preset, aa, scale, fov, brightness, fogFar);
     fprintf(f, "volume %d\nsfxvol %d\nmonvol %d\nsens %.2f\n", volume, sfxVol, monVol, sens);
-    fprintf(f, "inverty %d\nbob %d\ncrosshair %d\nshowfps %d\n", (int)invertY, (int)bob, (int)crosshair, (int)showFps);
+    fprintf(f, "inverty %d\nbob %d\ncrosshair %d\nshowfps %d\nfull %d\n", (int)invertY, (int)bob, (int)crosshair, (int)showFps, (int)full);
     for(int i = 0; i < A_COUNT; i++) fprintf(f, "key%d %d\n", i, keys[i]);
     for(int i = 0; i < 6; i++) if(bestSet[i]) fprintf(f, "best%d %.2f\n", i, best[i]);
     fclose(f);
@@ -131,6 +131,7 @@ struct Settings {
       else if(!strcmp(k, "bob")) bob = v != 0;
       else if(!strcmp(k, "crosshair")) crosshair = v != 0;
       else if(!strcmp(k, "showfps")) showFps = v != 0;
+      else if(!strcmp(k, "full")) full = v != 0;
       else if(!strncmp(k, "key", 3)){ int i = atoi(k + 3); if(i >= 0 && i < A_COUNT) keys[i] = (int)v; }
       else if(!strncmp(k, "best", 4)){ int i = atoi(k + 4); if(i >= 0 && i < 6){ best[i] = (float)v; bestSet[i] = true; } }
     }

@@ -20,6 +20,9 @@ struct Platform {
   virtual bool alive() = 0;
   virtual void screenshot(const char* path) = 0;
   virtual void setCursorVisible(bool v) { (void)v; }
+  virtual void setFullscreen(bool on) { (void)on; }
+  virtual bool fullscreen() { return false; }
+  virtual void requestClose() {}
   virtual void* glProc(const char* name) = 0;
   virtual unsigned targetFbo() { return 0; }
   virtual bool headless() { return false; }

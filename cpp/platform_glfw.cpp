@@ -24,10 +24,11 @@ static void mouseBtnCb(GLFWwindow*, int b, int action, int){
   if(action == GLFW_PRESS){ g_in->mouse[b] = true; g_in->mousePressed[b] = true; }
   else if(action == GLFW_RELEASE){ g_in->mouse[b] = false; }
 }
+static double g_rawX = 0, g_rawY = 0;   // window coords; in.mx/in.my are framebuffer pixels
 static void cursorCb(GLFWwindow*, double x, double y){
   if(!g_in) return;
-  g_in->dx += x - g_in->mx; g_in->dy += y - g_in->my;
-  g_in->mx = x; g_in->my = y;
+  g_in->dx += x - g_rawX; g_in->dy += y - g_rawY;
+  g_rawX = x; g_rawY = y;
 }
 static void scrollCb(GLFWwindow*, double, double dy){ if(g_in) g_in->wheel += (int)dy; }
 
@@ -61,14 +62,33 @@ struct GlfwPlatform : Platform {
     if(!g_win || v == cursorShown) return;
     cursorShown = v;
     glfwSetInputMode(g_win, GLFW_CURSOR, v ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
-    double x = 0, y = 0; glfwGetCursorPos(g_win, &x, &y);
-    in.mx = x; in.my = y; in.dx = in.dy = 0;
+    glfwGetCursorPos(g_win, &g_rawX, &g_rawY);
+    in.dx = in.dy = 0;
     // switching to disabled warps the pointer to the window centre, which arrives as one
     // huge mouse delta on the next poll; swallow it so the view never snaps when you unpause
     swallowNext = !v;
   }
   bool cursorShown = false;
   bool swallowNext = false;
+  bool g_full = false;
+  int winX = 80, winY = 80, winW = 1280, winH = 720;
+  void setFullscreen(bool on) override {
+    if(!g_win || on == g_full) return;
+    if(on){
+      GLFWmonitor* mon = glfwGetPrimaryMonitor();
+      if(!mon) return;
+      const GLFWvidmode* vm = glfwGetVideoMode(mon);
+      if(!vm) return;
+      glfwGetWindowPos(g_win, &winX, &winY);
+      glfwGetWindowSize(g_win, &winW, &winH);
+      glfwSetWindowMonitor(g_win, mon, 0, 0, vm->width, vm->height, vm->refreshRate);
+    } else {
+      glfwSetWindowMonitor(g_win, nullptr, winX, winY, winW, winH, 0);
+    }
+    g_full = on;
+  }
+  bool fullscreen() override { return g_full; }
+  void requestClose() override { if(g_win) glfwSetWindowShouldClose(g_win, GLFW_TRUE); }
   void beginFrame() override {
     in.newFrame();
     glfwPollEvents();
@@ -78,6 +98,10 @@ struct GlfwPlatform : Platform {
     int fbw = width, fbh = height;
     glfwGetFramebufferSize(g_win, &fbw, &fbh);
     width = fbw; height = fbh;
+    // the UI works in framebuffer pixels; the pointer arrives in window coords
+    { int ww = width, wh = height; glfwGetWindowSize(g_win, &ww, &wh);
+      in.mx = ww > 0 ? g_rawX * (double)fbw / (double)ww : g_rawX;
+      in.my = wh > 0 ? g_rawY * (double)fbh / (double)wh : g_rawY; }
   }
   void endFrame() override {
     if(!g_shot.empty()){ savePng(g_shot.c_str()); g_shot.clear(); }

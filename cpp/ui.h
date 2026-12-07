@@ -1,6 +1,7 @@
 #pragma once
 #include <glad/gl.h>
 #include <vector>
+#include <cmath>
 #include <cstring>
 #include <cstdio>
 #include "stb_easy_font.h"
@@ -71,6 +72,27 @@ struct UiBatch {
   }
   void textCentered(float cx, float y, const char* s, float scale, float r, float g, float b, float a = 1.0f){
     text(cx - textWidth(s, scale) * 0.5f, y, s, scale, r, g, b, a);
+  }
+  float trackedWidth(const char* s, float scale, float track){
+    int n = (int)strlen(s); if(n <= 0) return 0.0f;
+    return (float)n * 6.0f * scale + (float)(n - 1) * track;
+  }
+  // the web build letterspaces its caps; stb_easy_font is fixed advance, so step by hand
+  void textTracked(float x, float y, const char* s, float scale, float track, float r, float g, float b, float a = 1.0f){
+    float cx = x;
+    for(const char* q = s; *q; ++q){ char one[2] = { *q, 0 }; text(cx, y, one, scale, r, g, b, a); cx += 6.0f * scale + track; }
+  }
+  void textTrackedCentered(float cx, float y, const char* s, float scale, float track, float r, float g, float b, float a = 1.0f){
+    textTracked(cx - trackedWidth(s, scale, track) * 0.5f, y, s, scale, track, r, g, b, a);
+  }
+  void disc(float cx, float cy, float rad, float r, float g, float b, float a = 1.0f, int seg = 36){
+    for(int i = 0; i < seg; i++){
+      float a0 = 6.2831853f * (float)i / (float)seg, a1 = 6.2831853f * (float)(i + 1) / (float)seg;
+      UiVert c{cx, cy, r, g, b, a};
+      UiVert p0{cx + std::cos(a0) * rad, cy + std::sin(a0) * rad, r, g, b, a};
+      UiVert p1{cx + std::cos(a1) * rad, cy + std::sin(a1) * rad, r, g, b, a};
+      v.push_back(c); v.push_back(p0); v.push_back(p1);
+    }
   }
   void flush(int W, int H){
     if(v.empty()) return;

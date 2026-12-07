@@ -23,7 +23,8 @@ static const int MW = 81, MH = 81;
 static const float PLAYER_R = 0.42f;
 // key codes match GLFW's (letters are ASCII); the game never includes GLFW itself
 enum { KEY_A=65, KEY_D=68, KEY_F=70, KEY_S=83, KEY_W=87, KEY_Q=81, KEY_E=69,
-       KEY_M=77, KEY_TAB=258, KEY_SPACE=32, KEY_ESC=256, KEY_ENTER=257, KEY_RIGHT=262, KEY_LEFT=263, KEY_DOWN=264, KEY_UP=265, KEY_LSHIFT=340 };
+       KEY_M=77, KEY_TAB=258, KEY_SPACE=32, KEY_ESC=256, KEY_ENTER=257, KEY_RIGHT=262, KEY_LEFT=263, KEY_DOWN=264, KEY_UP=265, KEY_LSHIFT=340,
+       KEY_F1=290, KEY_F11=300, KEY_LALT=342 };
 
 struct Rng {
   uint32_t s;
@@ -376,6 +377,9 @@ struct Game {
   std::string cfgPath;
   float fps = 0.0f, bobT = 0.0f, bobOff = 0.0f;
   int setTab = 0, setRow = 0, rebindAction = -1, settingsReturn = 0;
+  float mouseX = 0, mouseY = 0;    // framebuffer pixels, for the mouse-driven menus
+  bool clickNow = false;
+  int uiClickRow = -1;             // a settings row the mouse clicked, consumed by settingsInput
   GLuint sceneFbo = 0, sceneCol = 0, sceneDepth = 0;
   int sceneW = 0, sceneH = 0;
   float stepT = 0.0f;
@@ -404,6 +408,14 @@ struct Game {
   void settingsInput();
   void saveCfg();
   void drawSettings();
+  // the browser build's chrome, rebuilt on the 2D layer
+  bool hit(float x, float y, float w, float h) const { return mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h; }
+  void screenBg(int W, int H, float dim);
+  void glow(float cx, float cy, float rad, float r, float g, float b, float a);
+  void titleBlock(float cx, float y, const char* title, const char* sub);
+  bool menuButton(float cx, float cy, float w, float h, const char* label, const char* sub, int kind, bool forceHot = false);
+  bool aimedAt(float x, float z, float maxCos);
+  void applySlider(int tab, int row, float t);
 };
 
 static uint32_t gridHash(const Maze& m){
@@ -713,12 +725,13 @@ void Game::updatePlayer(float dt){
     break;
   }
   if(hidden && !nearVent) hidden = false;
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && !enc.active && !hidden && nearNote >= 0){
+  bool interactNow = st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT);
+  if(interactNow && !enc.active && !hidden && nearNote >= 0 && aimedAt(notes[nearNote].x, notes[nearNote].z, 0.966f)){
     noteIdx = nearNote; noteOpen = true;
     if(notes[noteIdx].code) codeKnown = true;
-  } else if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && !enc.active && !hidden && nearDoor && keysTaken >= keysNeeded && !doorOpen){
+  } else if(interactNow && !enc.active && !hidden && nearDoor && keysTaken >= keysNeeded && !doorOpen && aimedAt(doorX, doorZ, 0.966f)){
     keypadOpen = true; keypadBuf.clear();
-  } else if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && nearVent && !enc.active){
+  } else if(interactNow && nearVent && !enc.active){
     hidden = !hidden;
     emitNoise(pos.x, pos.z, 5.0f);          // the vent grille rattles
     if(hidden){
@@ -1260,47 +1273,132 @@ void Game::render(){
   drawHud();
 }
 
+// ---------------------------------------------------------------- menu chrome
+bool Game::aimedAt(float x, float z, float maxCos){
+  float dx = x - pos.x, dz = z - pos.z;
+  float len = std::sqrt(dx * dx + dz * dz);
+  if(len < 1e-4f) return true;
+  float fx = -std::sin(yaw), fz = -std::cos(yaw);
+  return (dx / len) * fx + (dz / len) * fz >= maxCos;
+}
+
+void Game::glow(float cx, float cy, float rad, float r, float g, float b, float a){
+  for(int k = 0; k < 12; k++) ui.disc(cx, cy, rad * (1.0f - (float)k * 0.075f), r, g, b, a * 0.055f, 40);
+}
+
+void Game::screenBg(int W, int H, float dim){
+  // what the browser build paints: a dark vertical gradient, two soft glows and faint scanlines
+  const int BANDS = 40;
+  for(int i = 0; i < BANDS; i++){
+    float t = (float)i / (float)(BANDS - 1), r, g, b;
+    if(t < 0.45f){ float u = t / 0.45f; r = 0.106f + (0.043f - 0.106f) * u; g = 0.090f + (0.039f - 0.090f) * u; b = 0.125f + (0.055f - 0.125f) * u; }
+    else { float u = (t - 0.45f) / 0.55f; r = 0.043f + (0.012f - 0.043f) * u; g = 0.039f + (0.012f - 0.039f) * u; b = 0.055f + (0.016f - 0.055f) * u; }
+    ui.quad(0, (float)H * t - 1.0f, (float)W, (float)H / (float)(BANDS - 1) + 2.0f, r, g, b, dim);
+  }
+  glow((float)W * 0.30f, (float)H * 0.18f, (float)W * 0.55f, 0.70f, 0.12f, 0.10f, 0.55f * dim);
+  glow((float)W * 0.76f, (float)H * 0.74f, (float)W * 0.50f, 0.30f, 0.20f, 0.45f, 0.45f * dim);
+  for(float y = 0; y < (float)H; y += 3.0f) ui.quad(0, y, (float)W, 1.0f, 1.0f, 1.0f, 1.0f, 0.018f * dim);
+}
+
+void Game::titleBlock(float cx, float y, const char* title, const char* sub){
+  for(int k = 5; k >= 1; k--) ui.textCentered(cx, y, title, 8.0f, 0.62f, 0.09f, 0.09f, 0.055f * (float)k);
+  ui.textCentered(cx, y, title, 8.0f, 0.95f, 0.91f, 0.87f);
+  ui.textTrackedCentered(cx, y + 74.0f, sub, 1.05f, 3.2f, 0.55f, 0.51f, 0.47f);
+  float ry = y + 112.0f;
+  for(int i = 0; i < 64; i++){
+    float t = (float)i / 63.0f, a = 1.0f - std::fabs(t - 0.5f) * 2.0f;
+    ui.quad(cx - 96.0f + (float)i * 3.0f, ry, 3.2f, 1.5f, 0.10f + 0.39f * a, 0.04f + 0.09f * a, 0.04f + 0.09f * a, 1.0f);
+  }
+  ui.quad(cx - 3.0f, ry - 3.0f, 6.0f, 6.0f, 0.75f, 0.22f, 0.17f, 1.0f);
+}
+
+bool Game::menuButton(float cx, float cy, float w, float h, const char* label, const char* sub, int kind, bool forceHot){
+  bool hov = forceHot || hit(cx - w * 0.5f, cy, w, h);
+  float x = cx - w * 0.5f, y = cy - (hov ? 1.0f : 0.0f);
+  bool click = clickNow && hit(x, y, w, h);
+  float tr, tg, tb, br, bg, bb;
+  if(kind == 1){ tr = hov ? 0.34f : 0.30f; tg = hov ? 0.12f : 0.09f; tb = hov ? 0.10f : 0.07f; br = 0.11f; bg = 0.047f; bb = 0.047f; }
+  else { tr = hov ? 0.18f : 0.15f; tg = hov ? 0.15f : 0.135f; tb = hov ? 0.17f : 0.16f; br = 0.055f; bg = 0.05f; bb = 0.07f; }
+  ui.quad(x, y, w, h * 0.55f, tr, tg, tb, 0.97f);
+  ui.quad(x, y + h * 0.55f, w, h * 0.45f, br, bg, bb, 0.97f);
+  if(hov) for(int k = 3; k >= 1; k--) ui.frame(x - (float)k, y - (float)k, w + 2.0f * (float)k, h + 2.0f * (float)k, 1.0f, 0.68f, 0.16f, 0.14f, 0.055f * (float)k);
+  ui.frame(x, y, w, h, 1.5f, hov ? 0.56f : 0.23f, hov ? 0.16f : 0.20f, hov ? 0.14f : 0.24f, 1.0f);
+  if(sub && *sub){
+    ui.textTrackedCentered(cx, y + h * 0.5f - 17.0f, label, 1.6f, 3.0f, hov ? 1.0f : 0.81f, hov ? 1.0f : 0.78f, hov ? 1.0f : 0.74f);
+    ui.textTrackedCentered(cx, y + h * 0.5f + 6.0f, sub, 0.95f, 1.8f, 0.49f, 0.45f, 0.42f);
+  } else {
+    ui.textTrackedCentered(cx, y + h * 0.5f - 6.0f, label, 1.6f, 3.0f, hov ? 1.0f : 0.81f, hov ? 1.0f : 0.78f, hov ? 1.0f : 0.74f);
+  }
+  return click;
+}
+
+void Game::applySlider(int tab, int row, float t){
+  t = clampf(t, 0.0f, 1.0f);
+  if(tab == 0){
+    if(row == 1) st.scale = 0.40f + t * 0.60f;
+    else if(row == 2) st.fogFar = 16.0f + t * 44.0f;
+    else if(row == 3) st.fov = 60.0f + t * 40.0f;
+    else if(row == 4) st.brightness = 0.50f + t * 1.30f;
+  } else if(tab == 1){
+    int v = (int)(t * 100.0f + 0.5f);
+    if(row == 0) st.volume = v; else if(row == 1) st.sfxVol = v; else if(row == 2) st.monVol = v;
+    audio.setVolumes(st.volume, st.sfxVol, st.monVol);
+  } else if(tab == 2 && row == A_COUNT){
+    st.sens = 20.0f + t * 180.0f;
+  }
+  saveCfg();
+}
+
 void Game::drawHud(){
   int W = p->width, H = p->height;
   char buf[160];
+  mouseX = (float)p->in.mx; mouseY = (float)p->in.my; clickNow = p->in.mousePressed[0];
   if(state == 0){
-    ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.86f);
-    ui.textCentered(W * 0.5f, H * 0.21f, "THE MAZE", 8.0f, 0.92f, 0.94f, 0.96f);
-    ui.textCentered(W * 0.5f, H * 0.365f, "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT", 1.3f, 0.42f, 0.47f, 0.52f);
-    const char* items[4] = { "PLAY", "SETTINGS", "CONTROLS", "QUIT" };
-    for(int i = 0; i < 4; i++){
-      float y = H * 0.44f + i * 64.0f;
-      bool sel = (menuSel == i);
-      ui.quad(W * 0.5f - 170, y, 340, 50, sel ? 0.20f : 0.09f, sel ? 0.15f : 0.10f, sel ? 0.06f : 0.11f, 0.95f);
-      ui.frame(W * 0.5f - 170, y, 340, 50, 2, sel ? 0.94f : 0.22f, sel ? 0.65f : 0.25f, sel ? 0.24f : 0.27f);
-      ui.textCentered(W * 0.5f, y + 18, items[i], 2.0f, sel ? 0.96f : 0.60f, sel ? 0.78f : 0.64f, sel ? 0.45f : 0.68f);
+    screenBg(W, H, 1.0f);
+    titleBlock(W * 0.5f, H * 0.11f, "THE MAZE", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
+    const char* items[3] = { "PLAY", "SETTINGS", "QUIT" };
+    const char* subs[3] = { "PICK A MODE", "", "" };
+    float bw = 300, bh = 54, by = H * 0.40f;
+    for(int i = 0; i < 3; i++){
+      float cy = by + (float)i * (bh + 12.0f);
+      bool hov = hit(W * 0.5f - bw * 0.5f, cy, bw, bh);
+      if(hov) menuSel = i;
+      int kind = (i == 0) ? 1 : (i == 2 ? 2 : 0);
+      if(menuButton(W * 0.5f, cy, bw, bh, items[i], subs[i], kind, menuSel == i && !hov)){
+        if(i == 0){ modeSel = 0; state = 9; }
+        else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; state = 6; }
+        else p->requestClose();
+      }
     }
     // best time per difficulty, as the web build shows on the menu
     {
-      float bx = W - 300.0f, by = H * 0.44f;
-      ui.quad(bx - 16, by - 34, 268, 34 + 6 * 26, 0.05f, 0.06f, 0.07f, 0.80f);
-      ui.frame(bx - 16, by - 34, 268, 34 + 6 * 26, 2, 0.20f, 0.24f, 0.28f);
-      ui.text(bx, by - 22, "BEST TIMES", 1.5f, 0.70f, 0.74f, 0.78f);
+      float bx = W - 300.0f, by2 = H * 0.40f;
+      ui.quad(bx - 18, by2 - 36, 272, 40 + 6 * 26, 0.05f, 0.05f, 0.06f, 0.72f);
+      ui.frame(bx - 18, by2 - 36, 272, 40 + 6 * 26, 1, 0.24f, 0.20f, 0.22f, 0.9f);
+      ui.textTracked(bx, by2 - 24, "BEST TIMES", 1.2f, 1.8f, 0.72f, 0.66f, 0.62f);
       for(int i = 0; i < 6; i++){
-        float y = by + i * 26.0f;
-        ui.text(bx, y, DIFFS[i].label, 1.3f, 0.60f, 0.64f, 0.68f);
+        float y = by2 + i * 26.0f;
+        ui.textTracked(bx, y, DIFFS[i].label, 1.1f, 1.2f, 0.58f, 0.55f, 0.53f);
         char tb[32];
         if(st.bestSet[i]) snprintf(tb, sizeof tb, "%02d:%02d", (int)st.best[i] / 60, (int)st.best[i] % 60);
         else snprintf(tb, sizeof tb, "--:--");
-        ui.text(bx + 170, y, tb, 1.3f, st.bestSet[i] ? 0.92f : 0.40f, st.bestSet[i] ? 0.78f : 0.42f, st.bestSet[i] ? 0.42f : 0.46f);
+        ui.text(bx + 172, y, tb, 1.2f, st.bestSet[i] ? 0.92f : 0.36f, st.bestSet[i] ? 0.72f : 0.36f, st.bestSet[i] ? 0.36f : 0.40f);
       }
     }
-    ui.text(W - 250, H - 24, "THE MAZE - v3.2.0-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
+    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.3.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
   } else if(state == 9){
-    ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
-    ui.textCentered(W * 0.5f, 54, "SELECT MODE", 2.4f, 0.86f, 0.89f, 0.93f);
+    screenBg(W, H, 1.0f);
+    ui.textTrackedCentered(W * 0.5f, 44, "SELECT MODE", 2.2f, 6.0f, 0.88f, 0.85f, 0.81f);
     float cw = 360, ch = 236, gap = 28;
     float x0 = (W - (2 * cw + gap)) * 0.5f, cy = (H - ch) * 0.5f - 26.0f;
     for(int i = 0; i < 2; i++){
       float x = x0 + i * (cw + gap);
+      bool hov = hit(x, cy, cw, ch);
+      if(hov) modeSel = i;
+      if(hov && clickNow && i == 0) buildPreview();
       bool sel = (modeSel == i), locked = (i == 1);
       ui.quad(x, cy, cw, ch, sel ? 0.15f : 0.06f, sel ? 0.12f : 0.07f, sel ? 0.06f : 0.08f, 0.96f);
-      ui.frame(x, cy, cw, ch, 2, sel ? 0.94f : 0.18f, sel ? 0.65f : 0.21f, sel ? 0.24f : 0.24f);
+      ui.frame(x, cy, cw, ch, 2, sel ? 0.94f : (hov ? 0.42f : 0.18f), sel ? 0.65f : (hov ? 0.30f : 0.21f), sel ? 0.24f : 0.24f);
       ui.textCentered(x + cw * 0.5f, cy + 22, locked ? "UNDER CONSTRUCTION" : "FIND KEYS", locked ? 1.8f : 2.2f,
                       locked ? 0.55f : (sel ? 0.96f : 0.70f), locked ? 0.58f : (sel ? 0.80f : 0.74f), locked ? 0.62f : (sel ? 0.48f : 0.78f));
       const char* lines[3];
@@ -1311,11 +1409,11 @@ void Game::drawHud(){
       ui.textCentered(x + cw * 0.5f, cy + ch - 44, locked ? "LOCKED" : "PLAY", 1.6f,
                       locked ? 0.34f : (sel ? 0.96f : 0.55f), locked ? 0.36f : (sel ? 0.78f : 0.58f), locked ? 0.40f : (sel ? 0.45f : 0.62f));
     }
-    ui.textCentered(W * 0.5f, H - 74, "LEFT / RIGHT TO CHOOSE - ENTER TO PLAY", 1.35f, 0.50f, 0.55f, 0.60f);
-    ui.textCentered(W * 0.5f, H - 44, "ESC - BACK", 1.4f, 0.55f, 0.60f, 0.66f);
+    ui.textTrackedCentered(W * 0.5f, H - 74, "CLICK A MODE", 0.95f, 1.6f, 0.45f, 0.42f, 0.40f);
+    ui.textTrackedCentered(W * 0.5f, H - 44, "ESC - BACK", 0.95f, 1.6f, 0.45f, 0.42f, 0.40f);
   } else if(state == 3){
-    ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
-    ui.textCentered(W * 0.5f, 26, "SELECT DIFFICULTY", 2.2f, 0.85f, 0.88f, 0.92f);
+    screenBg(W, H, 1.0f);
+    ui.textTrackedCentered(W * 0.5f, 26, "SELECT DIFFICULTY", 1.9f, 5.0f, 0.88f, 0.85f, 0.81f);
     const Diff& d = DIFFS[diffSel];
     snprintf(buf, sizeof buf, "%d KEYS   %d HUNTER%s", d.keys, d.monsters, d.monsters == 1 ? "" : "S");
     ui.textCentered(W * 0.5f, 58, buf, 1.4f, 0.55f, 0.60f, 0.66f);
@@ -1323,6 +1421,9 @@ void Game::drawHud(){
     float x0 = (W - total) * 0.5f;
     for(int i = 0; i < 6; i++){
       float x = x0 + i * (cw + gap), y = 96;
+      bool hov = hit(x, y, cw, 74);
+      if(hov) diffSel = i;
+      if(hov && clickNow) diffSel = i;
       bool sel = (i == diffSel);
       ui.quad(x, y, cw, 74, sel ? 0.22f : 0.08f, sel ? 0.16f : 0.09f, sel ? 0.07f : 0.10f, 0.96f);
       ui.frame(x, y, cw, 74, 2, sel ? 0.94f : 0.20f, sel ? 0.65f : 0.23f, sel ? 0.24f : 0.26f);
@@ -1347,10 +1448,8 @@ void Game::drawHud(){
       int c = maze.keyCells[i];
       ui.quad(px + (c % maze.W) * ps, py + (c / maze.W) * ps, ps, ps, 0.95f, 0.72f, 0.25f, 1.0f);
     }
-    ui.textCentered(W * 0.5f, H - 98, "LEFT / RIGHT TO CHOOSE", 1.4f, 0.50f, 0.55f, 0.60f);
-    ui.quad(W * 0.5f - 150, H - 62, 300, 44, 0.20f, 0.15f, 0.06f, 0.95f);
-    ui.frame(W * 0.5f - 150, H - 62, 300, 44, 2, 0.94f, 0.65f, 0.24f);
-    ui.textCentered(W * 0.5f, H - 48, "ENTER THE MAZE", 1.7f, 0.96f, 0.78f, 0.45f);
+    if(menuButton(W * 0.5f, H - 76, 300, 50, "ENTER THE MAZE", "", 1)) startRun(true);
+    if(menuButton(W * 0.5f, H - 130, 300, 40, "BACK", "", 2)) state = 9;
   } else if(state == 6){
     drawSettings();
   } else if(state == 8){
@@ -1363,7 +1462,8 @@ void Game::drawHud(){
       ui.text(W * 0.5f - 320, y, ACTION_LABELS[i], 1.5f, 0.66f, 0.70f, 0.74f);
       ui.text(W * 0.5f + 40, y, Settings::keyName(st.keys[i], kb, sizeof kb), 1.5f, 0.94f, 0.78f, 0.45f);
     }
-    ui.textCentered(W * 0.5f, H - 60, "ESC - BACK", 1.5f, 0.55f, 0.60f, 0.66f);
+    if(menuButton(W * 0.5f, H - 74, 220, 40, "BACK", "", 2)) state = 0;
+    ui.textTrackedCentered(W * 0.5f, H - 22, "F1 FROM THE MENU", 0.95f, 1.6f, 0.40f, 0.38f, 0.36f);
   } else if(state == 1 || state == 2){
     ui.quad(18, 16, 210, 56, 0.05f, 0.06f, 0.07f, 0.72f);
     ui.text(28, 34, "KEYS", 1.5f, 0.62f, 0.68f, 0.74f);
@@ -1385,9 +1485,9 @@ void Game::drawHud(){
     ui.quad(W - 216, 50, 186, 8, 0.12f, 0.14f, 0.16f, 1.0f);
     ui.quad(W - 216, 50, 186 * battery, 8, 0.55f, 0.80f, 0.35f, 1.0f);
     if(nearNote >= 0 && !noteOpen && !hidden)
-      ui.textCentered(W * 0.5f, H * 0.5f + 43, "E - READ THE NOTE", 1.4f, 0.90f, 0.85f, 0.60f);
+      ui.textCentered(W * 0.5f, H * 0.5f + 43, "CLICK - READ THE NOTE", 1.4f, 0.90f, 0.85f, 0.60f);
     if(nearDoor && keysTaken >= keysNeeded && !doorOpen && !keypadOpen)
-      ui.textCentered(W * 0.5f, H * 0.5f + 70, "E - ENTER THE CODE", 1.4f, 0.90f, 0.85f, 0.60f);
+      ui.textCentered(W * 0.5f, H * 0.5f + 70, "CLICK - ENTER THE CODE", 1.4f, 0.90f, 0.85f, 0.60f);
     if(codeKnown){
       snprintf(buf, sizeof buf, "CODE %s", exitCode.c_str());
       ui.quad(18, 216, 150, 34, 0.05f, 0.06f, 0.07f, 0.72f);
@@ -1446,7 +1546,7 @@ void Game::drawHud(){
         if(nl == std::string::npos) break;
         start = nl + 1;
       }
-      ui.textCentered(W * 0.5f, py + ph - 30, "E OR ESC - PUT IT DOWN", 1.3f, 0.40f, 0.34f, 0.26f);
+      ui.textCentered(W * 0.5f, py + ph - 30, "CLICK OR ESC - PUT IT DOWN", 1.3f, 0.40f, 0.34f, 0.26f);
     }
     if(mapOpen){
       ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.78f);
@@ -1493,7 +1593,7 @@ void Game::drawHud(){
     }
     if(nearVent){
       ui.quad(W * 0.5f - 200, H * 0.5f + 34, 400, 30, 0.05f, 0.06f, 0.07f, 0.78f);
-      if(!enc.active) ui.textCentered(W * 0.5f, H * 0.5f + 43, hidden ? "SPACE - LEAVE THE VENT" : "SPACE - HIDE IN THE VENT", 1.4f, 0.90f, 0.85f, 0.60f);
+      if(!enc.active) ui.textCentered(W * 0.5f, H * 0.5f + 43, hidden ? "CLICK - LEAVE THE VENT" : "CLICK - HIDE IN THE VENT", 1.4f, 0.90f, 0.85f, 0.60f);
     }
     if(hidden){
       ui.quad(W * 0.5f - 90, 16, 180, 34, 0.06f, 0.10f, 0.08f, 0.85f);
@@ -1504,20 +1604,29 @@ void Game::drawHud(){
       ui.quad(W * 0.5f - 7, H * 0.5f - 1, 14, 2, 0.85f, 0.87f, 0.9f, 0.8f);
     }
     if(state == 2){
-      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.03f, 0.04f, 0.80f);
-      ui.textCentered(W * 0.5f, H * 0.22f, "PAUSED", 4.0f, 0.92f, 0.94f, 0.96f);
+      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.025f, 0.035f, 0.84f);
+      titleBlock(W * 0.5f, H * 0.12f, "PAUSED", "THE HUNTERS ARE STILL MOVING");
       const char* pitems[4] = { "RESUME", "SETTINGS", "RESTART", "MAIN MENU" };
       for(int i = 0; i < 4; i++){
-        float y = H * 0.36f + i * 62.0f;
+        float y = H * 0.40f + (float)i * 62.0f;
+        bool hov = hit(W * 0.5f - 150, y, 300, 50);
+        if(hov) pauseSel = i;
+        if(menuButton(W * 0.5f, y, 300, 50, pitems[i], "", i == 0 ? 1 : 0, pauseSel == i && !hov)){
+          if(i == 0) state = 1;
+          else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 2; state = 6; }
+          else if(i == 2) startRun(false);
+          else state = 0;
+        }
+        continue;
         bool sel = (pauseSel == i);
         ui.quad(W * 0.5f - 170, y, 340, 50, sel ? 0.20f : 0.09f, sel ? 0.15f : 0.10f, sel ? 0.06f : 0.11f, 0.95f);
         ui.frame(W * 0.5f - 170, y, 340, 50, 2, sel ? 0.94f : 0.22f, sel ? 0.65f : 0.25f, sel ? 0.24f : 0.27f);
         ui.textCentered(W * 0.5f, y + 18, pitems[i], 2.0f, sel ? 0.96f : 0.60f, sel ? 0.78f : 0.64f, sel ? 0.45f : 0.68f);
       }
-      ui.textCentered(W * 0.5f, H - 44, "UP / DOWN - ENTER", 1.3f, 0.45f, 0.50f, 0.55f);
+      ui.textTrackedCentered(W * 0.5f, H - 40, "CLICK OR USE THE ARROWS", 0.95f, 1.6f, 0.42f, 0.40f, 0.38f);
     }
   } else {
-    ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.03f, 0.04f, 0.86f);
+    ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.025f, 0.035f, 0.88f);
     bool win = (state == 4);
     ui.textCentered(W * 0.5f, H * 0.20f, win ? "YOU ESCAPED" : "IT FOUND YOU", 5.0f,
                     win ? 0.55f : 0.85f, win ? 0.92f : 0.25f, win ? 0.55f : 0.20f);
@@ -1530,7 +1639,14 @@ void Game::drawHud(){
     if(win && newBest) ui.textCentered(W * 0.5f, H * 0.475f, "NEW BEST TIME", 1.6f, 0.95f, 0.78f, 0.35f);
     const char* eitems[2] = { win ? "PLAY AGAIN" : "RESTART", "MAIN MENU" };
     for(int i = 0; i < 2; i++){
-      float y = H * 0.55f + i * 62.0f;
+      float y = H * 0.55f + (float)i * 62.0f;
+      bool hov = hit(W * 0.5f - 150, y, 300, 50);
+      if(hov) endSel = i;
+      if(menuButton(W * 0.5f, y, 300, 50, eitems[i], "", i == 0 ? 1 : 0, endSel == i && !hov)){
+        if(i == 0) startRun(false);
+        else state = 0;
+      }
+      continue;
       bool sel = (endSel == i);
       ui.quad(W * 0.5f - 170, y, 340, 50, sel ? 0.20f : 0.09f, sel ? 0.15f : 0.10f, sel ? 0.06f : 0.11f, 0.95f);
       ui.frame(W * 0.5f - 170, y, 340, 50, 2, sel ? 0.94f : 0.22f, sel ? 0.65f : 0.25f, sel ? 0.24f : 0.27f);
@@ -1698,6 +1814,7 @@ void Game::init(Platform* pl){
   if(!getenv("MAZE_NO_AUDIO")) audio.init((g_assetRoot + "assets/audio").c_str());
   cfgPath = g_assetRoot + "settings.cfg";
   if(!p->headless()) st.load(cfgPath);
+  if(st.full) p->setFullscreen(true);   // remembered from last time
   st.clampAll();
   audio.setVolumes(st.volume, st.sfxVol, st.monVol);
   buildWorld(1234567u);
@@ -1711,7 +1828,7 @@ void Game::saveCfg(){
 
 static int tabRows(int tab){
   switch(tab){
-    case 0: return 7;   // preset, scale, distance, fov, brightness, antialiasing, reset
+    case 0: return 8;   // preset, scale, distance, fov, brightness, antialiasing, fullscreen, reset
     case 1: return 4;   // master, effects, monster, test
     case 2: return A_COUNT + 2;   // bindings, sensitivity, invert
     default: return 4;  // bob, crosshair, fps, reset
@@ -1734,6 +1851,7 @@ void Game::settingsInput(){
   if(p->in.pressed[KEY_RIGHT] || p->in.pressed[KEY_D]) dir = 1;
   if(p->in.pressed[KEY_LEFT] || p->in.pressed[KEY_A]) dir = -1;
   bool enter = p->in.pressed[KEY_ENTER];
+  if(uiClickRow >= 0){ setRow = uiClickRow; uiClickRow = -1; enter = true; }
 
   if(setTab == 0){
     if(setRow == 0 && dir){ st.applyPreset(st.preset + dir); saveCfg(); }
@@ -1742,7 +1860,8 @@ void Game::settingsInput(){
     else if(setRow == 3 && dir){ st.fov = clampf(st.fov + dir * 1.0f, 60.0f, 100.0f); saveCfg(); }
     else if(setRow == 4 && dir){ st.brightness = clampf(st.brightness + dir * 0.05f, 0.50f, 1.80f); saveCfg(); }
     else if(setRow == 5 && (enter || dir)){ st.aa = st.aa ? 0 : 1; saveCfg(); }
-    else if(setRow == 6 && enter){ st.defaults(); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
+    else if(setRow == 6 && (enter || dir)){ st.full = !st.full; p->setFullscreen(st.full); st.full = p->fullscreen(); saveCfg(); }
+    else if(setRow == 7 && enter){ st.defaults(); p->setFullscreen(false); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
   } else if(setTab == 1){
     if(setRow == 0 && dir){ st.volume = (int)clampf((float)st.volume + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
     else if(setRow == 1 && dir){ st.sfxVol = (int)clampf((float)st.sfxVol + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
@@ -1763,8 +1882,8 @@ void Game::settingsInput(){
 void Game::drawSettings(){
   int W = p->width, H = p->height;
   char buf[160], kb[32];
-  ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.96f);
-  ui.textCentered(W * 0.5f, 22, "SETTINGS", 2.6f, 0.92f, 0.94f, 0.96f);
+  screenBg(W, H, 1.0f);
+  ui.textTrackedCentered(W * 0.5f, 20, "SETTINGS", 2.0f, 6.0f, 0.88f, 0.85f, 0.81f);
   snprintf(buf, sizeof buf, "%d FPS", (int)(fps + 0.5f));
   ui.text(W - 160, 30, buf, 1.4f, 0.55f, 0.70f, 0.50f);
 
@@ -1772,8 +1891,10 @@ void Game::drawSettings(){
   float tw = 190, gap = 10, total = 4 * tw + 3 * gap, tx0 = (W - total) * 0.5f;
   for(int i = 0; i < 4; i++){
     float x = tx0 + i * (tw + gap);
+    bool hovT = hit(x, 62, tw, 40);
+    if(hovT && clickNow){ setTab = i; setRow = 0; }
     bool on = (setTab == i);
-    ui.quad(x, 62, tw, 40, on ? 0.20f : 0.07f, on ? 0.15f : 0.08f, on ? 0.06f : 0.10f, 0.95f);
+    ui.quad(x, 62, tw, 40, on ? 0.20f : (hovT ? 0.12f : 0.07f), on ? 0.15f : (hovT ? 0.10f : 0.08f), on ? 0.06f : 0.10f, 0.95f);
     ui.frame(x, 62, tw, 40, 2, on ? 0.94f : 0.20f, on ? 0.65f : 0.24f, on ? 0.24f : 0.27f);
     ui.textCentered(x + tw * 0.5f, 74, tabs[i], 1.5f, on ? 0.96f : 0.62f, on ? 0.80f : 0.66f, on ? 0.48f : 0.70f);
   }
@@ -1783,13 +1904,15 @@ void Game::drawSettings(){
   float y0 = 122.0f;
   for(int r = 0; r < rows; r++){
     float y = y0 + r * rh;
+    bool hovRow = hit(W * 0.5f - 460, y - 6, 920, rh - 4);
+    if(hovRow) setRow = r;
     bool sel = (r == setRow);
-    if(sel) ui.quad(W * 0.5f - 460, y - 6, 920, rh - 4, 0.10f, 0.12f, 0.10f, 0.85f);
+    if(sel) ui.quad(W * 0.5f - 460, y - 6, 920, rh - 4, 0.10f, 0.12f, 0.10f, hovRow ? 0.95f : 0.85f);
     const char* label = "";
     char val[96] = "";
     float slider = -1.0f;   // 0..1 when the row is a slider
     if(setTab == 0){
-      const char* lb[7] = { "QUALITY PRESET", "RENDER SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "RESET DEFAULTS" };
+      const char* lb[8] = { "QUALITY PRESET", "RENDER SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "FULLSCREEN", "RESET DEFAULTS" };
       label = lb[r];
       if(r == 0) snprintf(val, sizeof val, "%s", PRESET_NAMES[st.preset]);
       else if(r == 1){ snprintf(val, sizeof val, "%d%%", (int)(st.scale * 100 + 0.5f)); slider = (st.scale - 0.40f) / 0.60f; }
@@ -1797,7 +1920,8 @@ void Game::drawSettings(){
       else if(r == 3){ snprintf(val, sizeof val, "%d deg", (int)(st.fov + 0.5f)); slider = (st.fov - 60.0f) / 40.0f; }
       else if(r == 4){ snprintf(val, sizeof val, "%d%%", (int)(st.brightness * 100 + 0.5f)); slider = (st.brightness - 0.50f) / 1.30f; }
       else if(r == 5) snprintf(val, sizeof val, "%s", st.aa ? "ON (4x MSAA)" : "OFF");
-      else snprintf(val, sizeof val, "ENTER TO RESET");
+      else if(r == 6) snprintf(val, sizeof val, "%s", st.full ? "ON (F11)" : "OFF (F11)");
+      else snprintf(val, sizeof val, "CLICK TO RESET");
     } else if(setTab == 1){
       const char* lb[4] = { "MASTER VOLUME", "EFFECTS VOLUME", "MONSTER VOLUME", "PLAY A TEST SOUND" };
       label = lb[r];
@@ -1826,17 +1950,21 @@ void Game::drawSettings(){
       else snprintf(val, sizeof val, "ENTER TO RESET");
     }
     ui.text(W * 0.5f - 440, y + 6, label, 1.5f, sel ? 0.96f : 0.68f, sel ? 0.94f : 0.72f, sel ? 0.86f : 0.76f);
+    float barX = W * 0.5f + 60.0f, barW = 240.0f;
     if(slider >= 0.0f){
-      float bx = W * 0.5f + 60, bw = 240;
-      ui.quad(bx, y + 8, bw, 12, 0.12f, 0.14f, 0.16f, 1.0f);
-      ui.quad(bx, y + 8, bw * clampf(slider, 0.0f, 1.0f), 12, sel ? 0.94f : 0.45f, sel ? 0.65f : 0.50f, sel ? 0.24f : 0.55f, 1.0f);
-      ui.text(bx + bw + 20, y + 6, val, 1.5f, sel ? 0.96f : 0.70f, sel ? 0.90f : 0.74f, sel ? 0.70f : 0.78f);
+      ui.quad(barX, y + 8, barW, 12, 0.12f, 0.14f, 0.16f, 1.0f);
+      ui.quad(barX, y + 8, barW * clampf(slider, 0.0f, 1.0f), 12, sel ? 0.94f : 0.45f, sel ? 0.65f : 0.50f, sel ? 0.24f : 0.55f, 1.0f);
+      ui.text(barX + barW + 20, y + 6, val, 1.5f, sel ? 0.96f : 0.70f, sel ? 0.90f : 0.74f, sel ? 0.70f : 0.78f);
+      // the mouse sets the value directly: click the bar, or hold and drag along it
+      bool onBar = mouseX >= barX - 6.0f && mouseX <= barX + barW + 6.0f;
+      if(hovRow && onBar && (clickNow || p->in.mouse[0])) applySlider(setTab, r, (mouseX - barX) / barW);
     } else {
-      ui.text(W * 0.5f + 60, y + 6, val, 1.5f, sel ? 0.96f : 0.70f, sel ? 0.90f : 0.74f, sel ? 0.70f : 0.78f);
+      ui.text(barX, y + 6, val, 1.5f, sel ? 0.96f : 0.70f, sel ? 0.90f : 0.74f, sel ? 0.70f : 0.78f);
+      if(hovRow && clickNow) uiClickRow = r;
     }
   }
-  ui.textCentered(W * 0.5f, H - 74, "UP / DOWN ROW    LEFT / RIGHT CHANGE    TAB NEXT TAB    ENTER SELECT", 1.3f, 0.50f, 0.55f, 0.60f);
-  ui.textCentered(W * 0.5f, H - 46, "ESC - BACK", 1.4f, 0.62f, 0.66f, 0.70f);
+  if(menuButton(W * 0.5f, H - 66, 200, 40, "BACK", "", 2)){ st.clampAll(); saveCfg(); state = settingsReturn; }
+  ui.textTrackedCentered(W * 0.5f, H - 16, "CLICK A ROW TO CHANGE IT  -  ESC TO GO BACK", 0.9f, 1.4f, 0.42f, 0.40f, 0.38f);
   ui.flush(W, H);
 }
 
@@ -1851,6 +1979,9 @@ int gameRun(Platform* p, int argc, char** argv){
   bool verifyStage5 = false, noteShot = false, mapShot = false, keypadShot = false, aaShot = false;
   uint32_t seedOverride = 0; bool haveSeed = false;
   const char* dumpSteps = nullptr;
+  bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
+  bool verifyInteract = false;
+  bool click2At = false; float click2PX = 0, click2PY = 0;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -1868,6 +1999,10 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--scale") && i + 1 < argc) scaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--aa")) aaShot = true;
     else if(!strcmp(argv[i], "--dump-steps") && i + 1 < argc) dumpSteps = argv[++i];
+    else if(!strcmp(argv[i], "--mouse") && i + 2 < argc){ mouseAt = true; mousePX = (float)atof(argv[++i]); mousePY = (float)atof(argv[++i]); }
+    else if(!strcmp(argv[i], "--click")) clickAt = true;
+    else if(!strcmp(argv[i], "--click2") && i + 2 < argc){ click2At = true; click2PX = (float)atof(argv[++i]); click2PY = (float)atof(argv[++i]); }
+    else if(!strcmp(argv[i], "--verify-interact")) verifyInteract = true;
     else if(!strcmp(argv[i], "--seed") && i + 1 < argc) seedOverride = (uint32_t)strtoul(argv[++i], nullptr, 10);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
@@ -2130,6 +2265,26 @@ int gameRun(Platform* p, int argc, char** argv){
     return 0;
   }
   for(int k = 0; k < 512; k++) p->in.mousePressed[k % 3] = false;
+  if(verifyInteract){
+    g.diffSel = 2;
+    g.startRun(false);
+    int near = 0, aimed = 0, aimedOff = 0, boundMouse = 0, keyAlsoInteracts = 0;
+    if(!g.notes.empty()){
+      const Note& n = g.notes[0];
+      g.pos.x = n.x + 1.0f; g.pos.z = n.z;
+      g.yaw = std::atan2(-(n.x - g.pos.x), -(n.z - g.pos.z));
+      g.updatePlayer(0.01f);
+      near = (g.nearNote >= 0) ? 1 : 0;
+      aimed = g.aimedAt(n.x, n.z, 0.966f) ? 1 : 0;
+      g.yaw += 0.70f;                       // look about 40 degrees off the note
+      aimedOff = g.aimedAt(n.x, n.z, 0.966f) ? 1 : 0;
+    }
+    boundMouse = (g.st.keys[A_INTERACT] < 0) ? 1 : 0;
+    for(int a = 0; a < A_COUNT; a++) if(a != A_INTERACT && g.st.keys[a] == g.st.keys[A_INTERACT]) keyAlsoInteracts = 1;
+    fprintf(stderr, "verify-interact: nearNote=%d aimedOnIt=%d aimedAfterTurningAway=%d interactBoundToMouse=%d\n",
+            near, aimed, aimedOff, boundMouse);
+    return 0;
+  }
   if(verifyStage5){
     g.diffSel = 2;
     g.startRun(false);
@@ -2156,15 +2311,24 @@ int gameRun(Platform* p, int argc, char** argv){
   int frame = 0;
   while(p->alive()){
     p->beginFrame();
+    if(mouseAt){ p->in.mx = mousePX; p->in.my = mousePY; }
+    if(clickAt && frame == 2) p->in.mousePressed[0] = true;
+    if(click2At && frame == 5){ p->in.mx = click2PX; p->in.my = click2PY; p->in.mousePressed[0] = true; }
+    if(p->in.pressed[KEY_F11] || (p->in.down[KEY_LALT] && p->in.pressed[KEY_ENTER])){
+      p->setFullscreen(!p->fullscreen());
+      g.st.full = p->fullscreen();
+      g.saveCfg();
+      p->in.pressed[KEY_ENTER] = false;
+    }
     if(g.state == 0){
-      if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.menuSel = (g.menuSel + 1) % 4;
-      if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.menuSel = (g.menuSel + 3) % 4;
+      if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.menuSel = (g.menuSel + 1) % 3;
+      if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.menuSel = (g.menuSel + 2) % 3;
       if(p->in.pressed[KEY_ENTER]){
         if(g.menuSel == 0){ g.modeSel = 0; g.state = 9; }
         else if(g.menuSel == 1){ g.setTab = 0; g.setRow = 0; g.rebindAction = -1; g.settingsReturn = 0; g.state = 6; }
-        else if(g.menuSel == 2) g.state = 8;
-        else if(g.menuSel == 3 && !p->headless()) break;
+        else if(!p->headless()) break;
       }
+      if(p->in.pressed[KEY_F1]) g.state = 8;
       if(p->in.pressed[KEY_ESC] && !p->headless()) break;
     } else if(g.state == 6){
       g.settingsInput();
