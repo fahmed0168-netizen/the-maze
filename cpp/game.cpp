@@ -336,6 +336,9 @@ struct Game {
   bool noteOpen = false, mapOpen = false, keypadOpen = false, codeKnown = false;
   int noteIdx = -1;
   float nearNoteD = 1e9f; int nearNote = -1; bool nearDoor = false;
+  struct Toast { std::string text; float t = 0.0f; };
+  std::vector<Toast> toasts;
+  float noiseLevel = 0.0f, danger = 0.0f;
   Encounter enc;
   float hideX = 0, hideZ = 0;
   bool torchOn = true;
@@ -388,6 +391,8 @@ struct Game {
   void buildPreview();
   void emitNoise(float x, float z, float radius);
   void startEncounter();
+  void toast(const char* text);
+  void updateAtmosphere(float dt);
   void updateEncounter(float dt);
   void ensureSceneTarget(int w, int h);
   void settingsInput();
@@ -498,7 +503,34 @@ static bool losClear(const Maze& m, int x0, int z0, int x1, int z1){
   return true;
 }
 
+void Game::toast(const char* text){
+  toasts.push_back(Toast{ text, 0.0f });
+  if(toasts.size() > 4) toasts.erase(toasts.begin());
+}
+
+void Game::updateAtmosphere(float dt){
+  // noise meter: shows how loud you were a moment ago
+  noiseLevel = std::max(0.0f, noiseLevel - dt * 0.9f);
+  // danger: a hunter that can see you, or is hunting where you just were
+  float dmax = 0.0f;
+  for(auto& mn : monsters){
+    float dx = mn.x - pos.x, dz = mn.z - pos.z;
+    float dist = std::sqrt(dx * dx + dz * dz);
+    float near = clampf(1.0f - dist / 14.0f, 0.0f, 1.0f);
+    float v = 0.0f;
+    if(mn.state == 1) v = 0.55f + 0.45f * near;
+    else if(mn.state == 2) v = 0.25f + 0.35f * near;
+    else v = 0.10f * near;
+    dmax = std::max(dmax, v);
+  }
+  if(enc.active) dmax = std::max(dmax, 0.85f);
+  danger += (dmax - danger) * clampf(dt * 3.0f, 0.0f, 1.0f);
+  for(auto& t : toasts) t.t += dt;
+  while(!toasts.empty() && toasts.front().t > 3.2f) toasts.erase(toasts.begin());
+}
+
 void Game::emitNoise(float x, float z, float radius){
+  noiseLevel = std::max(noiseLevel, clampf(radius / 10.0f, 0.0f, 1.0f));
   const Diff& d = DIFFS[diffSel];
   for(auto& mn : monsters){
     if(mn.state == 1) continue;                 // already chasing, no need to investigate
@@ -670,7 +702,7 @@ void Game::updatePlayer(float dt){
     crouching = true;
   }
   battery = clampf(battery + (torchOn ? -0.006f : 0.002f) * dt, 0.0f, 1.0f);
-  if(battery <= 0.0f) torchOn = false;
+  if(battery <= 0.0f && torchOn){ torchOn = false; toast("THE TORCH IS DEAD"); }
   timeSec += dt;
   updateVisibility();
 }
@@ -701,7 +733,7 @@ void Game::startEncounter(){
   enc.breath = 100.0f;
   enc.susp = 0.0f;
   enc.closetX = hideX; enc.closetZ = hideZ;
-  emitNoise(hideX, hideZ, 0.0f);
+  toast("IT KNOWS YOU ARE IN THERE");
 }
 
 void Game::updateEncounter(float dt){
@@ -747,6 +779,7 @@ void Game::updateEncounter(float dt){
       bfsPath(maze, (int)(mn.x / CELL), (int)(mn.z / CELL), tx, tz, mn.path);
       mn.pathI = 0;
     }
+    toast("IT LOSES INTEREST AND SHUFFLES AWAY");
   }
 }
 
@@ -767,6 +800,7 @@ void Game::updateGame(float dt){
       b.taken = true;
       battery = clampf(battery + 0.45f, 0.0f, 1.0f);
       audio.key();
+      toast("BATTERY PICKED UP");
     }
   }
   // a hunter that reaches the vent you are hiding in starts the breathing encounter
@@ -777,6 +811,7 @@ void Game::updateGame(float dt){
     }
   }
   if(enc.active) updateEncounter(dt);
+  updateAtmosphere(dt);
 
   // monsters: chase when they can see the player, otherwise patrol toward a wandering target
   int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
@@ -889,6 +924,45 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     glDrawArrays(GL_TRIANGLES, 0, 36);
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+  }
+  // first-person hands: a fist and forearm at the bottom right of the view
+  {
+    Vec3 fwd(-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch));
+    Vec3 rgt(std::cos(yaw), 0.0f, -std::sin(yaw));
+    Vec3 up = cross(rgt, fwd);
+    float sway = lean * 0.05f + std::sin(bobT) * 0.012f;
+    glBindTexture(GL_TEXTURE_2D, metalTex);
+    Vec3 fist = pos + fwd * 0.50f + rgt * (0.17f + sway) - up * 0.30f;
+    Mat4 mh = modelForRot(fist.x, fist.y, fist.z, 0.058f, yaw);
+    glUniformMatrix4fv(uModel, 1, GL_FALSE, mh.m);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.55f);
+    glUniform3f(uTintCol, 0.62f, 0.47f, 0.37f);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    Vec3 arm = pos + fwd * 0.30f + rgt * (0.13f + sway) - up * 0.40f;
+    Mat4 ma = modelForRot(arm.x, arm.y, arm.z, 0.046f, yaw);
+    glUniformMatrix4fv(uModel, 1, GL_FALSE, ma.m);
+    glUniform3f(uTintCol, 0.30f, 0.31f, 0.34f);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+    glBindTexture(GL_TEXTURE_2D, wallTex);
+  }
+  // blob shadows under the hunters, so they read against the floor
+  {
+    glBindTexture(GL_TEXTURE_2D, 0);
+    for(auto& mn : monsters){
+      int mx = (int)(mn.x / CELL), mz = (int)(mn.z / CELL);
+      if(mx < 0 || mz < 0 || mx >= maze.W || mz >= maze.H) continue;
+      if(!visible[maze.idx(mx, mz)]) continue;
+      Mat4 m = modelFor(mn.x, 0.02f, mn.z, 1.25f, 0.005f, 1.25f);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.05f);
+      glUniform3f(uTintCol, 0.0f, 0.0f, 0.0f);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+      glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+    }
+    glBindTexture(GL_TEXTURE_2D, wallTex);
   }
   // notes lying on the floor
   for(auto& n : notes){
@@ -1144,7 +1218,7 @@ void Game::drawHud(){
         ui.text(bx + 170, y, tb, 1.3f, st.bestSet[i] ? 0.92f : 0.40f, st.bestSet[i] ? 0.78f : 0.42f, st.bestSet[i] ? 0.42f : 0.46f);
       }
     }
-    ui.text(W - 250, H - 24, "THE MAZE - v3.1.6-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
+    ui.text(W - 250, H - 24, "THE MAZE - v3.1.7-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
   } else if(state == 9){
     ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
     ui.textCentered(W * 0.5f, 54, "SELECT MODE", 2.4f, 0.86f, 0.89f, 0.93f);
@@ -1248,6 +1322,40 @@ void Game::drawHud(){
       ui.text(28, 226, buf, 1.6f, 0.90f, 0.85f, 0.55f);
     }
     ui.text(W - 200, 24, "TAB - MAP", 1.2f, 0.45f, 0.50f, 0.55f);
+    // danger vignette: red edges that thicken as a hunter closes in or sees you
+    if(danger > 0.02f){
+      float a = clampf(danger, 0.0f, 1.0f);
+      int bands = 5;
+      for(int b2 = 0; b2 < bands; b2++){
+        float t2 = 1.0f - (float)b2 / (float)bands;
+        float th = 18.0f + 54.0f * t2;
+        float al = a * 0.11f * (1.0f - (float)b2 / (float)bands);
+        ui.quad(0, 0, (float)W, th, 0.55f, 0.06f, 0.05f, al);
+        ui.quad(0, H - th, (float)W, th, 0.55f, 0.06f, 0.05f, al);
+        ui.quad(0, 0, th, (float)H, 0.55f, 0.06f, 0.05f, al);
+        ui.quad(W - th, 0, th, (float)H, 0.55f, 0.06f, 0.05f, al);
+      }
+    }
+    bool chasing = false;
+    for(auto& mn : monsters) if(mn.state == 1) chasing = true;
+    if(chasing) ui.textCentered(W * 0.5f, 92, "IT SEES YOU - RUN", 1.7f, 0.95f, 0.30f, 0.26f);
+    // noise meter
+    {
+      float nw = 200.0f, nx = (W - nw) * 0.5f, ny = (float)H - 46.0f;
+      ui.text(nx - 62, ny - 2, "NOISE", 1.2f, 0.55f, 0.58f, 0.62f);
+      ui.quad(nx, ny, nw, 10, 0.10f, 0.11f, 0.13f, 0.85f);
+      float f = clampf(noiseLevel, 0.0f, 1.0f);
+      ui.quad(nx, ny, nw * f, 10, 0.30f + 0.60f * f, 0.72f - 0.45f * f, 0.30f - 0.18f * f, 0.95f);
+    }
+    // toasts, newest at the top
+    {
+      float ty = 130.0f;
+      for(auto& t : toasts){
+        float fade = t.t > 2.4f ? clampf(1.0f - (t.t - 2.4f) / 0.8f, 0.0f, 1.0f) : 1.0f;
+        ui.textCentered(W * 0.5f, ty, t.text.c_str(), 1.4f, 0.92f * fade, 0.86f * fade, 0.62f * fade);
+        ty += 26.0f;
+      }
+    }
     // paper overlays
     if(noteOpen && noteIdx >= 0){
       ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.72f);
@@ -1987,8 +2095,10 @@ int gameRun(Platform* p, int argc, char** argv){
           if(p->in.pressed['C']) g.keypadBuf.clear();
           if(p->in.pressed[KEY_ESC]){ g.keypadOpen = false; g.keypadBuf.clear(); }
           if(p->in.pressed[KEY_ENTER]){
-            if(g.keypadBuf == g.exitCode){ g.doorOpen = true; g.keypadOpen = false; g.keypadBuf.clear(); g.audio.door(); }
-            else { g.keypadBuf.clear(); g.audio.lose(); }
+            if(g.keypadBuf == g.exitCode){
+              g.doorOpen = true; g.keypadOpen = false; g.keypadBuf.clear(); g.audio.door();
+              g.toast("CODE ACCEPTED - THE DOOR OPENS");
+            } else { g.keypadBuf.clear(); g.audio.lose(); g.toast("WRONG CODE"); }
           }
         }
       } else if(p->in.pressed[KEY_TAB]){
