@@ -1953,7 +1953,7 @@ void Game::drawDevice(float W, float H){
       float px = ox + (float)(kx - (pcx - R)) * cs + cs * 0.5f;
       float py = oy + (float)(kz - (pcz - R)) * cs + cs * 0.5f;
       ui.disc(px, py, std::max(2.0f, cs * 0.30f), 0.976f, 0.792f, 0.361f, 1.0f, 12);
-    } else if(arrows < 10){
+    } else if(arrows < 64){        // every key out of range gets its own arrow
       float ax = k.x - pos.x, az = k.z - pos.z;
       float ang = std::atan2(ax, -az);        // 0 = straight ahead on the screen's up axis
       float rr = edge;
