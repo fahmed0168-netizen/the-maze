@@ -71,6 +71,7 @@ struct Settings {
   void defaults(){
     // DEFAULT is what the game ships with now: render scale 40%, view distance 60 m,
     // brightness 50%, and everything else as it ships.
+    preset = PRESET_COUNT - 1; scale = 0.40f; fogFar = 60.0f; brightness = 0.50f;
     aa = 1; uiAuto = true; resIdx = 1; uiScale = 1.00f; fov = 70.0f; devScale = 1.00f; battScale = 1.00f;
     volume = 70; sfxVol = 85; monVol = 100; sens = 100.0f;
     invertY = false; bob = true; crosshair = true; showFps = false; full = true;
