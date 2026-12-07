@@ -519,6 +519,7 @@ struct Game {
   ObjMesh mKey, mDoor, mBattery, mCan, mGrate, mKeypad, mNote;   // CC0 prop models
   float propT = 0.0f;      // clock for the prop animation
   float doorAnim = 0.0f;   // 0 shut, 1 fully swung open
+  float doorSide = 0.0f;   // which side of the gate plane you were last on, so it cannot swallow you
   // item 9: keys go in one at a time, each one flown from the hand into the lock plate
   bool inserting = false, insFreeze = false;
   float insT = 0.0f, insDur = 0.62f, plateFlash = 0.0f;
@@ -1029,6 +1030,20 @@ void Game::updatePlayer(float dt){
   }
   battery = clampf(battery + (torchOn ? -0.006f : 0.002f) * dt, 0.0f, 1.0f);
   if(battery <= 0.0f && torchOn){ torchOn = false; toast("THE TORCH IS DEAD"); }
+  // the shut gate seals the opening: it is a slab across the doorway, not a picture of one
+  if(!doorOpen){
+    float dc = std::cos(doorYaw), ds = std::sin(doorYaw);
+    float axx = dc, axz = -ds, azx = ds, azz = dc;   // the door's local X and Z axes in world
+    float dx2 = pos.x - doorX, dz2 = pos.z - doorZ;
+    float lx2 = dx2 * axx + dz2 * axz, lz2 = dx2 * azx + dz2 * azz;
+    if(std::fabs(lx2) < 1.16f && std::fabs(lz2) < 0.12f){
+      float side = (doorSide != 0.0f) ? doorSide : ((lz2 >= 0.0f) ? 1.0f : -1.0f);
+      float push = side * 0.12f - lz2;
+      pos.x += azx * push; pos.z += azz * push;
+    } else {
+      doorSide = (lz2 >= 0.0f) ? 1.0f : -1.0f;
+    }
+  }
   timeSec += dt;
   updateVisibility();
 }
@@ -1440,10 +1455,10 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glBindTexture(GL_TEXTURE_2D, metalTex);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), doorOpen ? 0.85f : 1.05f);
       glUniform3f(uTintCol, doorOpen ? 0.60f : 1.0f, doorOpen ? 0.90f : 0.76f, doorOpen ? 0.68f : 0.46f);
-      if(mDoor.ok){
-        // the vault door sits in a built frame so the round leaf reads as a door and not a disc:
-        // two posts and a header fill the cell face, the leaf swings on the left post
-        const float leaf = 2.30f;                  // leaf diameter inside the frame opening
+      {
+        // a built frame fills the cell face: two posts and a header, and the opening between
+        // them is exactly what the leaf has to seal when it is shut
+        const float OPEN_W = 2.32f, OPEN_H = 2.30f, LEAF_T = 0.16f;
         Mat4 base = matT(doorX, 0.0f, doorZ) * matRy(doorYaw);
         auto box = [&](float lx, float ly, float lz, float sx, float sy, float sz){
           Mat4 mm = base * matT(lx, ly, lz) * modelFor(0, 0, 0, sx, sy, sz);
@@ -1452,47 +1467,26 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
         };
         box(-1.31f, WALL_H * 0.5f, 0.0f, 0.30f, WALL_H, 0.36f);
         box( 1.31f, WALL_H * 0.5f, 0.0f, 0.30f, WALL_H, 0.36f);
-        box( 0.0f, (leaf + WALL_H) * 0.5f, 0.0f, 2.62f, WALL_H - leaf, 0.36f);
-        // the leaf: the model is 0.53 thick, 2.0 tall and 2.14 wide in its own units
-        float sX = 0.30f / 0.53f, sY = leaf / 2.0f, sZ = leaf / 2.137f;
-        Mat4 full = base * matT(-leaf * 0.5f, 0.0f, 0.0f) * matRy(-doorAnim * 1.55f)
-                  * matT(leaf * 0.5f, 0.0f, 0.0f) * matRy(0.0f);
-        full.m[0] *= sX; full.m[1] *= sX; full.m[2] *= sX; full.m[3] *= sX;
-        full.m[4] *= sY; full.m[5] *= sY; full.m[6] *= sY; full.m[7] *= sY;
-        full.m[8] *= sZ; full.m[9] *= sZ; full.m[10] *= sZ; full.m[11] *= sZ;
-        glUniformMatrix4fv(uModel, 1, GL_FALSE, full.m);
-        glBindVertexArray(mDoor.vao);
-        glDrawArrays(GL_TRIANGLES, 0, mDoor.count);
-        glBindVertexArray(cubeVao);
-      } else {
-        Mat4 m = modelFor(doorX, WALL_H * 0.5f, doorZ, 2.4f, WALL_H, 0.35f);
-        glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
-        glDrawArrays(GL_TRIANGLES, 0, 36);
-      }
-      glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
-      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
-      // the lock plate beside the door: brightens with each key you turn in it
-      if(mKeypad.ok){
-        float sc2 = 0.42f / mKeypad.height;
-        float glow = (doorOpen ? 0.35f : (0.85f + 0.5f * (float)keysTaken)) + plateFlash * 2.6f;
-        Mat4 km = matT(doorX, 0.0f, doorZ) * matRy(doorYaw) * matT(0.62f, 1.18f, 0.22f) * matS(sc2);
-        glUniformMatrix4fv(uModel, 1, GL_FALSE, km.m);
-        glUniform1f(glGetUniformLocation(propProg, "uTint"), glow);
-        glUniform3f(uTintCol, 0.62f, 0.86f, 0.70f);
-        glBindVertexArray(mKeypad.vao);
-        glDrawArrays(GL_TRIANGLES, 0, mKeypad.count);
-        glBindVertexArray(cubeVao);
+        box( 0.0f, (OPEN_H + WALL_H) * 0.5f, 0.0f, 2.62f, WALL_H - OPEN_H, 0.36f);
+        // the leaf hangs on the left post and swings 100 degrees back against the corridor wall
+        float ang = doorAnim * 1.75f;
+        Mat4 leafBase = base * matT(-OPEN_W * 0.5f, 0.0f, 0.0f) * matRy(-ang);
+        auto leafBox = [&](float u, float y, float z, float sx, float sy, float sz){
+          Mat4 mm = leafBase * matT(u, y, z) * modelFor(0, 0, 0, sx, sy, sz);
+          glUniformMatrix4fv(uModel, 1, GL_FALSE, mm.m);
+          glDrawArrays(GL_TRIANGLES, 0, 36);
+        };
+        leafBox(OPEN_W * 0.5f, OPEN_H * 0.5f, 0.0f, OPEN_W, OPEN_H, LEAF_T);   // the slab, fills the opening
+        leafBox(OPEN_W * 0.5f, 1.60f, 0.0f, OPEN_W - 0.30f, 0.06f, LEAF_T + 0.03f);  // a rib across it
+        leafBox(OPEN_W - 0.28f, 1.25f, LEAF_T * 0.5f + 0.03f, 0.26f, 0.34f, 0.06f); // the lock plate
         // every key you have turned in is still hanging in the lock
         if(mKey.ok){
           int kn = std::min(keysTaken, 12);
           for(int i = 0; i < kn; i++){
             float a = (float)i * 0.47f;
-            float rr = 0.11f + 0.020f * (float)i;
-            float lx2 = 0.62f + std::cos(a) * rr;
-            float ly2 = 1.18f + 0.02f * (float)(i % 4);
-            float lz2 = 0.20f + 0.06f + 0.012f * (float)(i / 4);
-            Mat4 kk = matT(doorX, 0.0f, doorZ) * matRy(doorYaw) * matT(lx2, ly2, lz2)
-                    * matRy(a * 1.7f) * matRx(0.35f) * matS(0.10f / mKey.height);
+            float rr = 0.05f + 0.016f * (float)i;
+            Mat4 kk = leafBase * matT(OPEN_W - 0.28f + std::cos(a) * rr, 1.25f + std::sin(a) * rr, LEAF_T * 0.5f + 0.08f + 0.010f * (float)(i / 4))
+                    * matRy(a * 1.7f) * matRx(1.25f) * matS(0.10f / mKey.height);
             glUniformMatrix4fv(uModel, 1, GL_FALSE, kk.m);
             glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.7f);
             glUniform3f(uTintCol, 0.95f, 0.80f, 0.40f);
@@ -1503,15 +1497,24 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
           glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
           glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
         }
-        glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
-        glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+        // the plate glows with every key that goes in
+        if(plateFlash > 0.001f){
+          Mat4 pm = leafBase * matT(OPEN_W - 0.28f, 1.25f, LEAF_T * 0.5f + 0.05f) * modelFor(0, 0, 0, 0.34f, 0.42f, 0.02f);
+          glUniformMatrix4fv(uModel, 1, GL_FALSE, pm.m);
+          glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f + plateFlash * 2.2f);
+          glUniform3f(uTintCol, 0.62f, 0.86f, 0.70f);
+          glDrawArrays(GL_TRIANGLES, 0, 36);
+        }
       }
+      glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
       glBindTexture(GL_TEXTURE_2D, wallTex);
     }
   }
   // the key in flight: from the right hand up to the plate, spinning, then it is gone
   if(inserting && mKey.ok){
-    Mat4 lm = matT(doorX, 0.0f, doorZ) * matRy(doorYaw) * matT(0.62f, 1.18f, 0.22f);
+    Mat4 lm = matT(doorX, 0.0f, doorZ) * matRy(doorYaw) * matT(-1.16f, 0.0f, 0.0f) * matRy(-doorAnim * 1.75f)
+             * matT(2.32f - 0.28f, 1.25f, 0.08f + 0.16f * 0.5f);
     Vec3 lockW(lm.m[12], lm.m[13], lm.m[14]);
     // the same eye the view uses, rebuilt here because drawProps only gets the forward vector
     Vec3 r2(std::cos(yaw), 0, -std::sin(yaw));
@@ -2595,16 +2598,19 @@ void Game::startRun(bool keepMaze){
   }
   doorX = (maze.exitX + 0.5f) * CELL;
   doorZ = (maze.exitZ + 0.5f) * CELL;
-  // the exit cell has one open side: that corridor is the way in, so the door faces it
+  // the door has to face the corridor that actually leads into the exit cell, so pick the
+  // direction with the longest open run and turn the whole frame square to it
   doorYaw = 0.0f;
   {
     static const int nbx[4] = { 1, -1, 0, 0 }, nbz[4] = { 0, 0, 1, -1 };
+    int bestLen = 0, bestK = -1;
     for(int k = 0; k < 4; k++){
-      if(!maze.isWall(maze.exitX + nbx[k], maze.exitZ + nbz[k])){
-        if(nbx[k] != 0) doorYaw = 1.5707964f;   // corridor runs along X: face the door that way
-        break;
-      }
+      int len = 0;
+      while(len < 40 && !maze.isWall(maze.exitX + nbx[k] * (len + 1), maze.exitZ + nbz[k] * (len + 1))) len++;
+      if(len > bestLen){ bestLen = len; bestK = k; }
     }
+    // turn the frame so its normal points down the corridor that leads in
+    if(bestK >= 0) doorYaw = std::atan2((float)nbx[bestK], (float)nbz[bestK]);
   }
   doorOpen = false;
   monsters.clear();
@@ -2975,7 +2981,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool controlsShot = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
   bool verifyStage5 = false, noteShot = false, mapShot = false, invShot = false, aaShot = false;
-  bool verifyKeys = false, verifyBob = false, behindKeyShot = false;
+  bool verifyKeys = false, verifyBob = false, verifyDoor = false, behindKeyShot = false;
   float insertShot = -1.0f;
   uint32_t seedOverride = 0; bool haveSeed = false;
   const char* dumpSteps = nullptr;
@@ -3040,6 +3046,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--inv")) invShot = true;
     else if(!strcmp(argv[i], "--verify-keys")) verifyKeys = true;
     else if(!strcmp(argv[i], "--verify-bob")) verifyBob = true;
+    else if(!strcmp(argv[i], "--verify-door")) verifyDoor = true;
     else if(!strcmp(argv[i], "--behind-key")) behindKeyShot = true;
     else if(!strcmp(argv[i], "--insert") && i + 1 < argc) insertShot = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--crouch")) crouchHold = true;
@@ -3193,6 +3200,12 @@ int gameRun(Platform* p, int argc, char** argv){
           if(dd > bestD){ bestD = dd; g.pos = Vec3((cx + 0.5f) * CELL, 1.62f, (cz + 0.5f) * CELL); }
         }
         if(bestD < 0.0f) g.pos = Vec3(g.doorX + std::sin(g.doorYaw) * 2.0f, 1.62f, g.doorZ + std::cos(g.doorYaw) * 2.0f);
+        // square in front of the doorway, three metres back, the way you walk up to it
+        {
+          Mat4 R2 = matRy(g.doorYaw);
+          float fx = g.doorX + R2.m[8] * 3.0f, fz = g.doorZ + R2.m[10] * 3.0f;
+          if(!g.maze.isWall((int)(fx / CELL), (int)(fz / CELL))) g.pos = Vec3(fx, 1.62f, fz);
+        }
         fprintf(stderr, "at-door: corridorDist=%.0f\n", bestD);
       }
       g.yaw = std::atan2(-(g.doorX - g.pos.x), -(g.doorZ - g.pos.z));
@@ -3549,6 +3562,63 @@ int gameRun(Platform* p, int argc, char** argv){
     int openOnClick = g.doorOpen ? 1 : 0;
     fprintf(stderr, "verify-stage5: notes=%d notesMentionKeys=%d notesMentionCode=%d keysNeeded=%d nearDoor=%d aimedAtDoor=%d doorShutBelowCount=%d keyFlightStarted=%d flightT0=%.2f flightT1=%.2f doorShutMidFlight=%d keysBeforeLanding=%d openOnLastKey=%d keysInserted=%d keysLeftInHand=%d openOnClick=%d\n",
             notes, notesMentionKeys, notesMentionCode, g.keysNeeded, nearDoorA, aimedA, shutBelowCount, flying, t0, t1, doorShutMidFlight, keysBeforeLanding, openOnLastKey, keysInserted, keysLeftInHand, openOnClick);
+    return 0;
+  }
+  if(verifyDoor){
+    g.diffSel = 2;
+    g.buildWorld(4242); g.startRun(true);
+    g.loadT = 0.0f;
+    Mat4 R = matRy(g.doorYaw);
+    Vec3 az(R.m[8], 0.0f, R.m[10]);              // the door's outward normal
+    int ex = (int)(g.doorX / CELL), ez = (int)(g.doorZ / CELL);
+    // stand in an open cell in front of the doorway, 2 to 4 cells back, with a clear line to it
+    float sx2 = g.doorX + az.x * 2.4f, sz2 = g.doorZ + az.z * 2.4f;
+    float bestScore = 1e9f;
+    Vec3 ax(R.m[0], 0.0f, R.m[2]);
+    for(int r = 2; r <= 5; r++)
+      for(int dz = -r; dz <= r; dz++)
+        for(int dx = -r; dx <= r; dx++){
+          int x = ex + dx, z = ez + dz;
+          if(g.maze.isWall(x, z)) continue;
+          if(!losClear(g.maze, x, z, ex, ez)) continue;
+          float px = (x + 0.5f) * CELL - g.doorX, pz = (z + 0.5f) * CELL - g.doorZ;
+          float lx = px * ax.x + pz * ax.z, lz = px * az.x + pz * az.z;
+          if(std::fabs(lx) > 1.0f) continue;              // straight in front of the opening
+          if(lz < 1.6f || lz > 5.0f) continue;
+          float score = std::fabs(lz - 2.6f);
+          if(score < bestScore){ bestScore = score; sx2 = (x + 0.5f) * CELL; sz2 = (z + 0.5f) * CELL; }
+        }
+    auto standOff = [&](){
+      g.pos = Vec3(sx2, 1.62f, sz2);
+      g.eyeY = 1.62f; g.pitch = 0.0f; g.hidden = false; g.enc.active = false; g.vy = 0.0f;
+      g.yaw = std::atan2(-(g.doorX - g.pos.x), -(g.doorZ - g.pos.z));
+      g.updatePlayer(0.0001f);
+    };
+    auto along = [&](){ float dx = g.pos.x - g.doorX, dz = g.pos.z - g.doorZ; return dx * az.x + dz * az.z; };
+    auto walkIn = [&](float secs){
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      p->in.down[g.st.keys[A_FWD]] = true;
+      for(int i = 0; i < (int)(secs / 0.0125f); i++){
+        g.updatePlayer(0.0125f);
+        if(getenv("MAZE_DBG_WALK") && i % 40 == 0)
+          fprintf(stderr, "    step %d pos %.2f,%.2f yaw %.2f hidden=%d grounded=%d dFwd=%d vy=%.2f cellOpen=%d\n",
+                  i, g.pos.x, g.pos.z, g.yaw, g.hidden ? 1 : 0, g.grounded ? 1 : 0,
+                  g.st.down(p->in.down, p->in.mouse, A_FWD) ? 1 : 0, g.vy,
+                  g.maze.isWall((int)((g.pos.x - 0.4f) / CELL), (int)(g.pos.z / CELL)) ? 0 : 1);
+      }
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      return along();
+    };
+    g.doorOpen = false; g.doorAnim = 0.0f;
+    standOff();
+    float startLz = along();
+    float closedEnd = walkIn(3.0f);
+    float closedPos[2] = { g.pos.x, g.pos.z };
+    g.doorOpen = true; g.doorAnim = 1.0f;
+    standOff();
+    float openEnd = walkIn(3.0f);
+    fprintf(stderr, "verify-door: start=%.2f m pastThreshold | shut: ended %.2f m at %.1f,%.1f | open: ended %.2f m at %.1f,%.1f\n",
+            startLz, closedEnd, closedPos[0], closedPos[1], openEnd, g.pos.x, g.pos.z);
     return 0;
   }
   if(verifyKeys){
