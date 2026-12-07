@@ -262,6 +262,7 @@ static void generateMaze(Maze& m, uint32_t seed){
 // ---------------------------------------------------------------- textures
 static GLuint texFromPixels(int w, int h, const unsigned char* px);
 static std::string g_assetRoot = "";
+static float devAnimHold = -1.0f;  // capture hook: hold the device slide at a fixed point
 static bool g_calmShot = false;   // screenshot only: holds the hunters in their patrol state
 static GLuint texFromFile(const char* rel, GLuint fallback){
   if(g_assetRoot.empty() && rel == nullptr) return fallback;
@@ -441,8 +442,14 @@ static const char* FX_FS =
   "  vec2 uv=vUV;\n"
   "  if(uCurve>0.001){ vec2 c=uv*2.0-1.0; c*=1.0+uCurve*0.20*dot(c,c); uv=c*0.5+0.5; }\n"
   "  if(uVhs>0.001){\n"
-  "    float band=step(0.986, hash(vec2(floor(uTime*7.0), floor(uv.y*70.0))));\n"
-  "    uv.x+=band*uVhs*0.05*sin(uv.y*130.0+uTime*18.0);\n"
+  "    // one soft tracking band that fades in and out in y, plus a slow wobble. It used to switch\n"
+  "    // on per row band with step(), which tore the frame in two straight across: on the handheld\n"
+  "    // that read as the panel being cut in half. A continuous envelope cannot tear anything.\n"
+  "    float ph=fract(hash(vec2(floor(uTime*3.0),17.0)));\n"
+  "    float by=0.10+0.80*ph;\n"
+  "    float bw=0.05+0.05*fract(ph*13.7);\n"
+  "    float tb=clamp(1.0-abs(uv.y-by)/bw,0.0,1.0); tb*=tb;\n"
+  "    uv.x+=uVhs*(tb*0.018*sin(uv.y*70.0+uTime*11.0)+0.0012*sin(uv.y*26.0+uTime*2.3));\n"
   "  }\n"
   "  bool inside = uv.x>0.0 && uv.x<1.0 && uv.y>0.0 && uv.y<1.0;\n"
   "  vec2 d=uv-0.5;\n"
@@ -591,6 +598,7 @@ struct Game {
   std::vector<Battery> batteries;
   std::vector<Note> notes;
   bool noteOpen = false, mapOpen = false;
+  float devAnim = 0.0f;            // 0 parked under the bottom edge, 1 up in his hand
   int noteIdx = -1;
   float nearNoteD = 1e9f; int nearNote = -1; bool nearDoor = false;
   struct Toast { std::string text; float t = 0.0f; };
@@ -1958,38 +1966,56 @@ void Game::ensureDevTarget(int w, int h){
 }
 
 void Game::drawDevice3D(){
-  // hang the panel in front of the eye: tilted in towards the middle of the screen, and it
-  // carries the head bob, so it moves with him instead of sitting on the glass
+  // The handheld is held, not dropped into the world: it is laid out in view space, anchored to
+  // the lower right of the frame, so nothing in the world can clip or occlude it and no DEVICE
+  // SIZE setting can push any of it off screen. It still carries the head bob and a short swing
+  // and tilt, and TAB slides it up from under the bottom edge and back down again.
   float bx = bobX * 0.55f, by = (bobY + landDip) * 0.45f;
-  float dist = 0.42f;
-  // the size setting: the panel grows about its own centre, so a bigger handheld shows more
-  // map instead of sliding further off the corner
   float s = clampf(st.devScale, 0.70f, 1.60f);
-  float w = 0.375f * s, h = 0.4292f * s;    // metres: 512 x 586 canvas, times the size setting
-  // the panel grows upward: its bottom edge stays at the same height and the extra height
-  // goes on top, so the map never slides off the bottom of the view
-  float bottom = -0.128f - 0.387f * s * 0.5f;
-  float cy = bottom + h * 0.5f;
-  float a = -0.20f;                         // swing the screen towards the middle
-  float tilt = 0.13f;                       // and tip the top back a touch
-  Vec3 r2 = lastRight * std::cos(a) + lastFwd * std::sin(a);
-  Vec3 u2 = lastUp * std::cos(tilt) + lastFwd * std::sin(tilt);
-  // The panel is swung and tipped, so its top corner sits nearer the eye than its centre and
-  // projects further out than the centre plane would. At the biggest device size it is taller
-  // than the frame, so it is pulled back along the view until the whole thing fits, and it is
-  // centred when that happens; at normal sizes it keeps its bottom anchor and its distance.
-  float uHalf = h * 0.5f * std::cos(tilt), uTow = h * 0.5f * std::sin(tilt);
-  float wTow = w * 0.5f * std::sin(std::fabs(a));
-  float f = 1.0f / std::tan(0.5f * st.fov * 3.14159265f / 180.0f);
-  float needD = uTow + wTow + uHalf * f / 0.88f;
-  float dEff = std::max(dist, needD);
-  if(dEff > dist + 0.001f) cy = 0.0f;
-  Vec3 c = lastEye + lastFwd * dEff + lastRight * (0.205f + bx) - lastUp * (cy - by);
-  Vec3 tl = c - r2 * (w * 0.5f) + u2 * (h * 0.5f);
-  Vec3 tr = c + r2 * (w * 0.5f) + u2 * (h * 0.5f);
-  Vec3 br = c + r2 * (w * 0.5f) - u2 * (h * 0.5f);
-  Vec3 bl = c - r2 * (w * 0.5f) - u2 * (h * 0.5f);
-
+  const float canvasAspect = 512.0f / 586.0f;
+  const float d = 0.42f;                     // how far the panel sits from the eye
+  float tanHalf = std::tan(0.5f * st.fov * 3.14159265f / 180.0f);
+  float aspect = (float)p->width / (float)std::max(1, p->height);
+  // how much of the frame it covers, as a fraction of the frame: it grows with DEVICE SIZE, but
+  // never past the margins, so the whole panel and its footer stay inside the picture
+  float hf = std::min(0.857f * s, 0.94f);
+  float wf = hf * canvasAspect / aspect;
+  if(wf > 0.44f){ wf = 0.44f; hf = wf * aspect / canvasAspect; }
+  float rightNdc = 0.90f, bottomNdc = -0.93f;
+  // the slide: parked under the bottom edge at 0, up in his hand at 1
+  float e = devAnim * devAnim * (3.0f - 2.0f * devAnim);
+  bottomNdc -= (1.0f - e) * (2.0f * hf + 0.10f);
+  float a = -0.20f;                          // swing the screen towards the middle
+  float tilt = 0.13f;                        // and tip the top back a touch
+  float ca = std::cos(a), sa = std::sin(a), ct = std::cos(tilt), stl = std::sin(tilt);
+  // the swing and the tip put the corners at different depths, so the panel projects a little
+  // bigger than its flat box. Fit it to the box, then plant its lower right corner in the corner.
+  // The panel is swung and tipped, so its corners sit at four different depths and the projection
+  // makes it bigger than its flat size. Lay the quad out around the eye axis, measure where its
+  // corners actually land in the frame, then fit that box into the target box and plant it in the
+  // lower right corner. Back-projecting each corner at its own depth keeps the tilt exact.
+  float hw = wf * d * tanHalf * aspect, hh = hf * d * tanHalf;
+  float nx[4], ny[4], zz[4];
+  float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
+  for(int i = 0; i < 4; i++){
+    float u = (i & 1) ? hw : -hw, vv = (i & 2) ? hh : -hh;
+    float x = u * ca, y = vv * ct, z = d + u * sa + vv * stl;
+    if(z < 0.10f) z = 0.10f;
+    zz[i] = z;
+    nx[i] = x / (z * tanHalf * aspect);
+    ny[i] = y / (z * tanHalf);
+    mnx = std::min(mnx, nx[i]); mxx = std::max(mxx, nx[i]);
+    mny = std::min(mny, ny[i]); mxy = std::max(mxy, ny[i]);
+  }
+  float k = std::min(2.0f * wf / std::max(1e-4f, mxx - mnx), 2.0f * hf / std::max(1e-4f, mxy - mny));
+  float X0 = rightNdc - (mxx - mnx) * k, Y0 = bottomNdc;
+  Vec3 P[4];
+  for(int i = 0; i < 4; i++){
+    float px = ((nx[i] - mnx) * k + X0) * zz[i] * tanHalf * aspect + bx;
+    float py = ((ny[i] - mny) * k + Y0) * zz[i] * tanHalf + by;
+    P[i] = lastEye + lastFwd * zz[i] + lastRight * px + lastUp * py;
+  }
+  Vec3 bl = P[0], br = P[1], tl = P[2], tr = P[3];
   // the render target's origin is bottom-left, so the top corners take v=1
   float v[30] = {
     tl.x, tl.y, tl.z, 0.0f, 1.0f,  tr.x, tr.y, tr.z, 1.0f, 1.0f,  br.x, br.y, br.z, 1.0f, 0.0f,
@@ -2036,6 +2062,17 @@ void Game::ensureMsTarget(int w, int h){
 }
 
 void Game::render(){
+  // TAB brings the device up into his hand and puts it back down: a third of a second up, a
+  // little quicker down, eased at both ends. The canvas is redrawn every frame of the slide, so
+  // the readouts and the map keep moving while it travels.
+  if(devAnimHold >= 0.0f) devAnim = devAnimHold;
+  else {
+    float target = mapOpen ? 1.0f : 0.0f;
+    float rate = mapOpen ? (1.0f / 0.30f) : (1.0f / 0.24f);
+    float dt = (float)std::min(0.10, p->dt);
+    if(devAnim < target) devAnim = std::min(target, devAnim + rate * dt);
+    else if(devAnim > target) devAnim = std::max(target, devAnim - rate * dt);
+  }
   if(peekForce){                       // --peek-shot: hold this exact peek pose for the capture
     int bx = -1, bz = -1;
     for(int z = 2; z + 2 < maze.H && bx < 0; z++)
@@ -2142,7 +2179,7 @@ void Game::render(){
 
   // the handheld goes into the scene, not on top of it: that way the screen effects (grain,
   // grading, vignette, curvature, bloom) land on the device too
-  if(mapOpen){
+  if(mapOpen || devAnim > 0.001f){
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
     ensureDevTarget(512, 586);
@@ -2153,6 +2190,7 @@ void Game::render(){
     ui.setScale(1.0f);                       // the device has its own canvas: never the HUD scale
     drawDevice(512.0f, 586.0f);
     ui.flush(512, 586);
+    glDisable(GL_SCISSOR_TEST);              // drawDevice clips the panel contents to the slab
     ui.setScale(uiScaleNow());
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
     glViewport(0, 0, rw, rh);
@@ -2336,6 +2374,10 @@ void Game::drawDevice(float W, float H){
   for(int k = 7; k >= 1; k--)
     rrect(dx - (float)k * 2.0f, dy - (float)k * 2.0f, dw + (float)k * 4.0f, dh + (float)k * 4.0f,
           rad + (float)k * 2.0f, 0.34f, 0.88f, 1.0f, 0.012f + 0.008f * (float)(7 - k));
+  ui.flush((int)W, (int)H);            // the outer glow goes down first, unclipped
+  // everything from here is clipped to the slab, so a badge glow can never spill out over the world
+  glEnable(GL_SCISSOR_TEST);
+  glScissor((GLint)dx, (GLint)(H - (dy + dh)), (GLsizei)dw, (GLsizei)dh);
   rrect(dx, dy, dw, dh, rad, 0.010f, 0.014f, 0.022f, 0.94f);          // dark translucent glass
   rrect(dx + 4.0f, dy + 4.0f, dw - 8.0f, dh - 8.0f, rad - 4.0f, 0.018f, 0.030f, 0.044f, 0.55f);
   // the rim light: four straight runs plus a ring at each rounded corner
@@ -2435,7 +2477,7 @@ void Game::drawDevice(float W, float H){
   // ---- the maze, drawn as a wireframe: purple walls, a cyan corner tick here and there
   const int R = 11;
   float mx0 = dx + 16.0f, my0 = prowY + prowh + 10.0f;
-  float mw = dw - 32.0f, mh = dy + dh - 26.0f - my0;
+  float mw = dw - 32.0f, mh = dy + dh - 52.0f - my0;
   float cs = std::min(mw / (float)(2 * R + 1), mh / (float)(2 * R + 1));
   float ox = mx0 + (mw - cs * (float)(2 * R + 1)) * 0.5f;
   float oy = my0 + (mh - cs * (float)(2 * R + 1)) * 0.5f;
@@ -2506,7 +2548,7 @@ void Game::drawDevice(float W, float H){
   // ---- footer
   char fb[64];
   snprintf(fb, sizeof fb, "KEYS %d/%d   -   TAB - PUT IT AWAY", keysTaken, keysNeeded);
-  ui.textTrackedCentered(dx + dw * 0.5f, dy + dh - 22.0f, fb, PXS(12.0f), 1.5f, 0.520f, 0.760f, 0.840f);
+  ui.textTrackedCentered(dx + dw * 0.5f, dy + dh - 34.0f, fb, PXS(12.0f), 1.5f, 0.520f, 0.760f, 0.840f);
 }
 
 void Game::statChip(float x, float y, float w, const char* val, const char* lab){
@@ -3677,6 +3719,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--scale") && i + 1 < argc) scaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--ui-scale") && i + 1 < argc) uiScaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--dev-size") && i + 1 < argc) devScaleOverride = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--dev-anim") && i + 1 < argc) devAnimHold = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--aa")) aaShot = true;
     else if(!strcmp(argv[i], "--dump-steps") && i + 1 < argc) dumpSteps = argv[++i];
     else if(!strcmp(argv[i], "--dump-cues") && i + 1 < argc) dumpCues = argv[++i];
@@ -3965,7 +4008,7 @@ int gameRun(Platform* p, int argc, char** argv){
       fprintf(stderr, "behind-key: key=%d pos=%.1f,%.1f wallBetween=1\n", picked, g.pos.x, g.pos.z);
     }
     if(noteShot && !g.notes.empty()){ g.noteIdx = 0; g.noteOpen = true; }
-    if(mapShot) g.mapOpen = true;
+  if(mapShot){ g.mapOpen = true; if(devAnimHold < 0.0f) g.devAnim = 1.0f; }
     if(invShot){ g.keysTaken = 2; g.invKeys = 2; g.invBatteries = 1; g.toast("KEY TAKEN"); }
     if(inVent || encounterShot){
       if(!g.vents.empty()){
