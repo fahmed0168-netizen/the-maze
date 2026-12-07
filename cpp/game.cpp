@@ -377,6 +377,14 @@ struct Encounter {
   float closetX = 0, closetZ = 0;
 };
 
+// CSS pixels to the ui text scale (the immediate-mode layer works in 11.5 px steps)
+static inline float PXS(float px){ return px / 11.5f; }
+// the browser build's v3 palette: cold concrete, amber torch
+static const float AMB_R = 0.941f, AMB_G = 0.647f, AMB_B = 0.235f;   // #f0a53c
+static const float INK_R = 0.776f, INK_G = 0.820f, INK_B = 0.855f;   // #c6d1da
+static const float DIM_R = 0.545f, DIM_G = 0.604f, DIM_B = 0.659f;   // muted text
+static const float BOR_R = 0.122f, BOR_G = 0.173f, BOR_B = 0.212f;   // #1f2c36
+
 struct Game {
   Platform* p = nullptr;
   UiBatch ui;
@@ -453,6 +461,9 @@ struct Game {
   int sceneW = 0, sceneH = 0;
   float stepT = 0.0f;
   bool usedAssets = false;
+  float uiTime = 0.0f;        // clock for the css-style motion (shine sweep, blinking warning)
+  float loadT = 0.25f;        // boot splash, as #loadingScreen
+  float fadeT = 0.55f;        // the black #fader fading out after boot
 
   void init(Platform* pl);
   void buildWorld(uint32_t seed);
@@ -483,6 +494,17 @@ struct Game {
   void glow(float cx, float cy, float rad, float r, float g, float b, float a);
   void titleBlock(float cx, float y, const char* title, const char* sub);
   bool menuButton(float cx, float cy, float w, float h, const char* label, const char* sub, int kind, bool forceHot = false);
+  // v3 chrome widgets, one per element the browser build styles
+  void cardBox(float x, float y, float w, float h, float a = 1.0f);
+  void panelBox(float x, float y, float w, float h);
+  void paperBox(float x, float y, float w, float h);
+  void statChip(float x, float y, float w, const char* val, const char* lab);
+  bool btn3(float cx, float y, float w, const char* label, const char* sub, int kind, bool hot = false);
+  void meterBar(float x, float y, float w, float h, float t, float r, float g, float b);
+  void togglePill(float x, float y, bool on);
+  void keyCell(float x, float y, float w, const char* txt, bool listening);
+  void segBox(float x, float y, const char* a, const char* b, bool secondOn);
+  void endTitle(float cx, float y, const char* txt, bool green);
   bool aimedAt(float x, float z, float maxCos);
   void applySlider(int tab, int row, float t);
 };
@@ -1497,52 +1519,171 @@ void Game::glow(float cx, float cy, float rad, float r, float g, float b, float 
   for(int k = 0; k < 12; k++) ui.disc(cx, cy, rad * (1.0f - (float)k * 0.075f), r, g, b, a * 0.055f, 40);
 }
 
+
+// ---------------------------------------------------------------------------
+// v3 chrome: one helper per element the browser build styles in CSS
+// ---------------------------------------------------------------------------
+static void vgrad(UiBatch& ui, float x, float y, float w, float h,
+                  float r0, float g0, float b0, float r1, float g1, float b1, float a, int bands = 40){
+  for(int i = 0; i < bands; i++){
+    float t0 = (float)i / (float)bands, t1 = (float)(i + 1) / (float)bands;
+    float r = r0 + (r1 - r0) * (t0 + t1) * 0.5f, g = g0 + (g1 - g0) * (t0 + t1) * 0.5f, b = b0 + (b1 - b0) * (t0 + t1) * 0.5f;
+    ui.quad(x, y + h * t0, w, h * (t1 - t0) + 0.6f, r, g, b, a);
+  }
+}
+
+void Game::cardBox(float x, float y, float w, float h, float a){
+  // .hudCard: rgba(12,18,23,.78) -> rgba(5,8,11,.68), 1px rgba(255,255,255,.07)
+  vgrad(ui, x, y, w, h, 0.047f, 0.071f, 0.090f, 0.020f, 0.031f, 0.043f, 0.76f * a, 10);
+  ui.frame(x, y, w, h, 1.0f, 1.0f, 1.0f, 1.0f, 0.07f * a);
+}
+
+void Game::panelBox(float x, float y, float w, float h){
+  // .panel: gradient #18151a -> #0c0b0e with a border and a deep drop shadow
+  for(int k = 8; k >= 1; k--) ui.quad(x - (float)k * 3.0f, y - (float)k * 3.0f + 10.0f, w + (float)k * 6.0f, h + (float)k * 6.0f, 0, 0, 0, 0.045f);
+  vgrad(ui, x, y, w, h, 0.071f, 0.082f, 0.094f, 0.031f, 0.039f, 0.051f, 0.98f, 16);
+  ui.frame(x, y, w, h, 1.0f, 0.204f, 0.176f, 0.204f, 1.0f);
+  ui.quad(x + 1, y + 1, w - 2, 1, 1.0f, 1.0f, 1.0f, 0.04f);
+}
+
+void Game::paperBox(float x, float y, float w, float h){
+  // #mapPaper / #notePaper: linear-gradient(170deg,#d9d0b6,#bcb29a)
+  ui.quad(x - 6, y + 12, w + 12, h, 0, 0, 0, 0.35f);
+  vgrad(ui, x, y, w, h, 0.851f, 0.816f, 0.714f, 0.737f, 0.698f, 0.604f, 1.0f, 72);
+  ui.frame(x, y, w, h, 1.0f, 0.416f, 0.376f, 0.314f, 1.0f);
+}
+
+void Game::statChip(float x, float y, float w, const char* val, const char* lab){
+  // .statChip: 104 min width, dark fill, thin border, big value over a tiny label
+  ui.quad(x, y, w, 44, 0.047f, 0.071f, 0.090f, 0.75f);
+  ui.frame(x, y, w, 44, 1.0f, 0.106f, 0.153f, 0.192f, 1.0f);
+  ui.textCentered(x + w * 0.5f, y + 8, val, PXS(15.0f), 0.910f, 0.933f, 0.953f);
+  ui.textTrackedCentered(x + w * 0.5f, y + 28, lab, PXS(8.5f), 1.6f, 0.427f, 0.482f, 0.525f);
+}
+
+bool Game::btn3(float cx, float y, float w, const char* label, const char* sub, int kind, bool hot){
+  float h = (kind == 2) ? 38.0f : 46.0f;
+  bool hov = hot || hit(cx - w * 0.5f, y, w, h);
+  float x = cx - w * 0.5f, yy = y - (hov ? 1.0f : 0.0f);
+  bool click = clickNow && hit(cx - w * 0.5f, y, w, h);
+  if(kind == 1){        // .btn.primary
+    vgrad(ui, x, yy, w, h, 0.361f, 0.235f, 0.071f, 0.086f, 0.059f, 0.031f, 0.96f, 10);
+  } else if(kind == 2){ // .btn.ghost
+    ui.quad(x, yy, w, h, 0.035f, 0.047f, 0.059f, 0.85f);
+  } else {              // .btn
+    vgrad(ui, x, yy, w, h, 0.075f, 0.106f, 0.133f, 0.027f, 0.043f, 0.059f, 0.95f, 10);
+  }
+  if(hov){
+    for(int k = 5; k >= 1; k--) ui.frame(x - (float)k, yy - (float)k, w + 2.0f * k, h + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.042f * (float)k);
+    // .btn::before: a skewed highlight that sweeps across on hover
+    float t = fmodf(uiTime * 0.9f, 1.4f) / 1.4f;
+    float bx = x - w * 0.35f + t * w * 1.7f;
+    for(int i = 0; i < 12; i++){
+      float u = (float)i / 11.0f, a = (1.0f - std::fabs(u - 0.5f) * 2.0f) * 0.10f;
+      float qx = bx + u * w * 0.20f, qw = w * 0.021f;
+      if(qx < x) { qw -= (x - qx); qx = x; }
+      if(qx + qw > x + w) qw = x + w - qx;
+      if(qw > 0.0f) ui.quad(qx, yy, qw, h, 1.0f, 1.0f, 1.0f, a);
+    }
+  }
+  float br = (kind == 1) ? (hov ? 0.980f : 0.788f) : (kind == 2 ? (hov ? AMB_R : 0.106f) : (hov ? AMB_R : BOR_R));
+  float bg = (kind == 1) ? (hov ? 0.720f : 0.541f) : (kind == 2 ? (hov ? AMB_G : 0.153f) : (hov ? AMB_G : BOR_G));
+  float bb = (kind == 1) ? (hov ? 0.300f : 0.180f) : (kind == 2 ? (hov ? AMB_B : 0.192f) : (hov ? AMB_B : BOR_B));
+  ui.frame(x, yy, w, h, 1.0f, br, bg, bb, 1.0f);
+  float tr = (kind == 1) ? (hov ? 1.0f : 0.976f) : (kind == 2 ? (hov ? 1.0f : 0.541f) : (hov ? 1.0f : 0.761f));
+  float tg = (kind == 1) ? (hov ? 0.969f : 0.910f) : (kind == 2 ? (hov ? 1.0f : 0.592f) : (hov ? 1.0f : 0.808f));
+  float tb = (kind == 1) ? (hov ? 0.918f : 0.831f) : (kind == 2 ? (hov ? 1.0f : 0.635f) : (hov ? 1.0f : 0.847f));
+  float ls = (kind == 2) ? PXS(11.0f) : PXS(12.5f);
+  float track = (kind == 2) ? 2.6f : 3.4f;
+  if(sub && *sub){
+    ui.textTrackedCentered(cx, yy + h * 0.5f - 16.0f, label, ls, track, tr, tg, tb);
+    ui.textTrackedCentered(cx, yy + h * 0.5f + 4.0f, sub, PXS(9.0f), 1.6f, 0.459f, 0.510f, 0.553f);
+  } else {
+    ui.textTrackedCentered(cx, yy + h * 0.5f - 5.0f, label, ls, track, tr, tg, tb);
+  }
+  return click;
+}
+
+void Game::meterBar(float x, float y, float w, float h, float t, float r, float g, float b){
+  ui.quad(x, y, w, h, 0, 0, 0, 0.75f);
+  ui.frame(x, y, w, h, 1.0f, 0.227f, 0.196f, 0.227f, 1.0f);
+  t = clampf(t, 0.0f, 1.0f);
+  ui.quad(x + 1, y + 1, (w - 2) * t, h - 2, r, g, b, 1.0f);
+}
+
+void Game::togglePill(float x, float y, bool on){
+  // .tog: 64 px wide, amber when on
+  ui.quad(x, y, 64, 24, on ? 0.353f : 0.0f, on ? 0.216f : 0.0f, on ? 0.078f : 0.0f, on ? 1.0f : 0.45f);
+  ui.frame(x, y, 64, 24, 1.0f, on ? 0.541f : 0.239f, on ? 0.353f : 0.208f, on ? 0.149f : 0.239f, 1.0f);
+  ui.textTrackedCentered(x + 32, y + 7, on ? "ON" : "OFF", PXS(10.0f), 1.4f, on ? 1.0f : 0.482f, on ? 0.851f : 0.447f, on ? 0.627f : 0.412f);
+}
+
+void Game::keyCell(float x, float y, float w, const char* txt, bool listening){
+  // .keyCell, with the .listen pulse from the browser build
+  ui.quad(x, y, w, 26, 0, 0, 0, 0.35f);
+  if(listening) for(int k = 3; k >= 1; k--) ui.frame(x - (float)k, y - (float)k, w + 2.0f * k, 26 + 2.0f * k, 1.0f, 0.753f, 0.224f, 0.169f, 0.10f * (float)k);
+  ui.frame(x, y, w, 26, 1.0f, listening ? 0.753f : 0.239f, listening ? 0.224f : 0.208f, listening ? 0.169f : 0.239f, 1.0f);
+  ui.textTrackedCentered(x + w * 0.5f, y + 8, txt, PXS(10.5f), 1.2f, listening ? 1.0f : 0.812f, listening ? 0.816f : 0.769f, listening ? 0.784f : 0.722f);
+}
+
+void Game::segBox(float x, float y, const char* a, const char* b, bool secondOn){
+  // .seg: two cells, the active one amber
+  float w1 = 62, w2 = 62;
+  ui.frame(x, y, w1 + w2, 24, 1.0f, 0.239f, 0.208f, 0.239f, 1.0f);
+  ui.quad(x + 1, y + 1, w1 - 1, 22, 0.353f, 0.216f, 0.078f, secondOn ? 0.0f : 1.0f);
+  ui.quad(x + w1, y + 1, w2 - 1, 22, 0.353f, 0.216f, 0.078f, secondOn ? 1.0f : 0.0f);
+  ui.quad(x + w1, y, 1, 24, 0.180f, 0.157f, 0.180f, 1.0f);
+  ui.textTrackedCentered(x + w1 * 0.5f, y + 6, a, PXS(10.0f), 1.2f, secondOn ? 0.482f : 1.0f, secondOn ? 0.447f : 0.851f, secondOn ? 0.412f : 0.627f);
+  ui.textTrackedCentered(x + w1 + w2 * 0.5f, y + 6, b, PXS(10.0f), 1.2f, secondOn ? 1.0f : 0.482f, secondOn ? 0.851f : 0.447f, secondOn ? 0.627f : 0.412f);
+}
+
+void Game::endTitle(float cx, float y, const char* txt, bool green){
+  // .bigRed / .winGreen
+  float r = green ? 0.290f : 0.702f, g = green ? 0.647f : 0.125f, b = green ? 0.392f : 0.125f;
+  for(int k = 6; k >= 1; k--) ui.textTrackedCentered(cx, y, txt, PXS(60.0f), 8.0f, r, g, b, 0.035f * (float)k);
+  ui.textTrackedCentered(cx, y, txt, PXS(60.0f), 8.0f, green ? 0.545f : 0.878f, green ? 0.851f : 0.298f, green ? 0.604f : 0.271f);
+}
+
 void Game::screenBg(float W, float H, float dim){
-  // what the browser build paints: a dark vertical gradient, two soft glows and faint scanlines
-  const int BANDS = 40;
+  // .screen: radial-gradient(120% 85% at 50% -12%, #0e1c26, #070c11 46%, #020406)
+  const int BANDS = 48;
   for(int i = 0; i < BANDS; i++){
     float t = (float)i / (float)(BANDS - 1), r, g, b;
-    if(t < 0.45f){ float u = t / 0.45f; r = 0.106f + (0.043f - 0.106f) * u; g = 0.090f + (0.039f - 0.090f) * u; b = 0.125f + (0.055f - 0.125f) * u; }
-    else { float u = (t - 0.45f) / 0.55f; r = 0.043f + (0.012f - 0.043f) * u; g = 0.039f + (0.012f - 0.039f) * u; b = 0.055f + (0.016f - 0.055f) * u; }
+    if(t < 0.46f){ float u = t / 0.46f; r = 0.055f + (0.027f - 0.055f) * u; g = 0.110f + (0.047f - 0.110f) * u; b = 0.149f + (0.067f - 0.149f) * u; }
+    else { float u = (t - 0.46f) / 0.54f; r = 0.027f + (0.008f - 0.027f) * u; g = 0.047f + (0.016f - 0.047f) * u; b = 0.067f + (0.024f - 0.067f) * u; }
     ui.quad(0, (float)H * t - 1.0f, (float)W, (float)H / (float)(BANDS - 1) + 2.0f, r, g, b, dim);
   }
-  glow((float)W * 0.30f, (float)H * 0.18f, (float)W * 0.55f, 0.70f, 0.12f, 0.10f, 0.55f * dim);
-  glow((float)W * 0.76f, (float)H * 0.74f, (float)W * 0.50f, 0.30f, 0.20f, 0.45f, 0.45f * dim);
-  for(float y = 0; y < (float)H; y += 3.0f) ui.quad(0, y, (float)W, 1.0f, 1.0f, 1.0f, 1.0f, 0.018f * dim);
+  // .screen::before: two soft glows that drift, 22 s alternate
+  float dx = std::sin(uiTime * 0.29f) * (float)W * 0.028f, dy = std::cos(uiTime * 0.23f) * (float)H * 0.020f;
+  glow((float)W * 0.20f + dx, (float)H * 0.16f + dy, (float)W * 0.52f, AMB_R, AMB_G, AMB_B, 0.10f * dim);
+  glow((float)W * 0.80f - dx, (float)H * 0.76f - dy, (float)W * 0.55f, 0.149f, 0.471f, 0.588f, 0.16f * dim);
+  // .screen::after: 1px scanline every 4px at .03 alpha
+  for(float y = 0; y < (float)H; y += 4.0f) ui.quad(0, y, (float)W, 1.0f, 1.0f, 1.0f, 1.0f, 0.010f * dim);
 }
 
 void Game::titleBlock(float cx, float y, const char* title, const char* sub){
-  float tw = ui.trackedWidth(title, 7.2f, 7.0f), tx = cx - tw * 0.5f;
-  for(int k = 5; k >= 1; k--) ui.textTracked(tx, y, title, 7.2f, 7.0f, 0.62f, 0.09f, 0.09f, 0.055f * (float)k);
-  ui.textTracked(tx, y, title, 7.2f, 7.0f, 0.95f, 0.91f, 0.87f);
-  ui.textTracked(tx + 1.4f, y, title, 7.2f, 7.0f, 0.95f, 0.91f, 0.87f, 0.80f);
-  ui.textTrackedCentered(cx, y + 96.0f, sub, 1.05f, 3.2f, 0.55f, 0.51f, 0.47f);
-  float ry = y + 128.0f;
-  for(int i = 0; i < 64; i++){
-    float t = (float)i / 63.0f, a = 1.0f - std::fabs(t - 0.5f) * 2.0f;
-    ui.quad(cx - 96.0f + (float)i * 3.0f, ry, 3.2f, 1.5f, 0.10f + 0.39f * a, 0.04f + 0.09f * a, 0.04f + 0.09f * a, 1.0f);
+  // .title: letter-spacing .2em, white-to-grey gradient, amber glow
+  float sc = PXS(78.0f), track = 78.0f * 0.2f;
+  float tw = ui.trackedWidth(title, sc, track), tx = cx - tw * 0.5f;
+  for(int k = 7; k >= 1; k--) ui.textTracked(tx, y, title, sc, track, AMB_R, AMB_G, AMB_B, 0.028f * (float)k);
+  ui.textTracked(tx, y, title, sc, track, 0.957f, 0.969f, 0.976f);
+  ui.textTracked(tx + 1.6f, y, title, sc, track, 0.875f, 0.906f, 0.925f, 0.80f);
+  // the lower third of the css gradient, hinted with a darker pass
+  ui.textTracked(tx, y + 3.0f, title, sc, track, 0.463f, 0.518f, 0.561f, 0.22f);
+  ui.textTrackedCentered(cx, y + 100.0f, sub, PXS(11.0f), 4.4f, 0.427f, 0.482f, 0.525f);
+  // .rule: a 190 px amber fade with a diamond in the middle
+  float ry = y + 132.0f;
+  for(int i = 0; i < 76; i++){
+    float t = (float)i / 75.0f, a = 1.0f - std::fabs(t - 0.5f) * 2.0f;
+    ui.quad(cx - 95.0f + (float)i * 2.5f, ry, 2.7f, 1.0f, 0.02f + AMB_R * a, 0.02f + AMB_G * a, 0.02f + AMB_B * a, 1.0f);
   }
-  ui.diamond(cx, ry, 0.75f, 0.22f, 0.17f, 1.0f, 4.5f);
+  ui.diamond(cx, ry, AMB_R, AMB_G, AMB_B, 1.0f, 3.2f);
 }
 
 bool Game::menuButton(float cx, float cy, float w, float h, const char* label, const char* sub, int kind, bool forceHot){
-  bool hov = forceHot || hit(cx - w * 0.5f, cy, w, h);
-  float x = cx - w * 0.5f, y = cy - (hov ? 1.0f : 0.0f);
-  bool click = clickNow && hit(x, y, w, h);
-  float tr, tg, tb, br, bg, bb;
-  if(kind == 1){ tr = hov ? 0.34f : 0.30f; tg = hov ? 0.12f : 0.09f; tb = hov ? 0.10f : 0.07f; br = 0.11f; bg = 0.047f; bb = 0.047f; }
-  else { tr = hov ? 0.18f : 0.15f; tg = hov ? 0.15f : 0.135f; tb = hov ? 0.17f : 0.16f; br = 0.055f; bg = 0.05f; bb = 0.07f; }
-  ui.quad(x, y, w, h * 0.55f, tr, tg, tb, 0.97f);
-  ui.quad(x, y + h * 0.55f, w, h * 0.45f, br, bg, bb, 0.97f);
-  if(hov) for(int k = 3; k >= 1; k--) ui.frame(x - (float)k, y - (float)k, w + 2.0f * (float)k, h + 2.0f * (float)k, 1.0f, 0.68f, 0.16f, 0.14f, 0.055f * (float)k);
-  ui.frame(x, y, w, h, 1.5f, hov ? 0.56f : 0.23f, hov ? 0.16f : 0.20f, hov ? 0.14f : 0.24f, 1.0f);
-  if(sub && *sub){
-    ui.textTrackedCentered(cx, y + h * 0.5f - 17.0f, label, 1.6f, 3.0f, hov ? 1.0f : 0.81f, hov ? 1.0f : 0.78f, hov ? 1.0f : 0.74f);
-    ui.textTrackedCentered(cx, y + h * 0.5f + 6.0f, sub, 0.95f, 1.8f, 0.49f, 0.45f, 0.42f);
-  } else {
-    ui.textTrackedCentered(cx, y + h * 0.5f - 6.0f, label, 1.6f, 3.0f, hov ? 1.0f : 0.81f, hov ? 1.0f : 0.78f, hov ? 1.0f : 0.74f);
-  }
-  return click;
+  (void)h;
+  float w2 = (kind == 2) ? std::min(w, 230.0f) : w;
+  return btn3(cx, cy, w2, label, sub, kind, forceHot);
 }
 
 void Game::applySlider(int tab, int row, float t){
@@ -1571,306 +1712,476 @@ void Game::drawHud(){
   ui.setScale(st.uiScale);
   char buf[160];
   mouseX = (float)p->in.mx / st.uiScale; mouseY = (float)p->in.my / st.uiScale; clickNow = p->in.mousePressed[0];
+  float udt = clampf((float)p->dt, 0.0f, 0.1f);
+  uiTime += udt;
+  if(loadT > 0.0f) loadT -= udt; else if(fadeT > 0.0f) fadeT -= udt * 0.9f;
   if(state == 0){
     screenBg(W, H, 1.0f);
     titleBlock(W * 0.5f, H * 0.085f, "THE MAZE", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
-    const char* items[3] = { "PLAY", "SETTINGS", "QUIT" };
-    const char* subs[3] = { "PICK A MODE", "", "" };
-    float bw = 300, bh = 54, by = H * 0.40f;
-    for(int i = 0; i < 3; i++){
-      float cy = by + (float)i * (bh + 12.0f);
-      bool hov = hit(W * 0.5f - bw * 0.5f, cy, bw, bh);
+    const char* items[4] = { "PLAY", "SETTINGS", "CONTROLS", "QUIT" };
+    const char* subs[4] = { "PICK A MODE", "", "", "" };
+    float by = H * 0.375f;
+    for(int i = 0; i < 4; i++){
+      int kind = (i == 0) ? 1 : (i == 3 ? 2 : 0);
+      float w2 = (kind == 2) ? 230.0f : 330.0f;
+      float y = by + (float)i * 56.0f;
+      bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
       if(hov) menuSel = i;
-      int kind = (i == 0) ? 1 : (i == 2 ? 2 : 0);
-      if(menuButton(W * 0.5f, cy, bw, bh, items[i], subs[i], kind, menuSel == i && !hov)){
+      if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, menuSel == i && !hov)){
         if(i == 0){ modeSel = 0; state = 9; }
         else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; state = 6; }
+        else if(i == 2) state = 8;
         else p->requestClose();
       }
     }
-    // best time per difficulty, as the web build shows on the menu. At a big GUI scale on a small
-    // window there is no room beside the buttons, so it steps out rather than overlapping them.
-    if(W >= 960.0f){
-      float bx = W - 300.0f, by2 = H * 0.40f;
-      ui.quad(bx - 18, by2 - 36, 272, 40 + 6 * 26, 0.05f, 0.05f, 0.06f, 0.72f);
-      ui.frame(bx - 18, by2 - 36, 272, 40 + 6 * 26, 1, 0.24f, 0.20f, 0.22f, 0.9f);
-      ui.textTracked(bx, by2 - 24, "BEST TIMES", 1.2f, 1.8f, 0.72f, 0.66f, 0.62f);
+    {   // #menuBest: one entry per difficulty that has a time
+      char line[320] = ""; int any = 0;
       for(int i = 0; i < 6; i++){
-        float y = by2 + i * 26.0f;
-        ui.textTracked(bx, y, DIFFS[i].label, 1.1f, 1.2f, 0.58f, 0.55f, 0.53f);
-        char tb[32];
-        if(st.bestSet[i]) snprintf(tb, sizeof tb, "%02d:%02d", (int)st.best[i] / 60, (int)st.best[i] % 60);
-        else snprintf(tb, sizeof tb, "--:--");
-        ui.text(bx + 172, y, tb, 1.2f, st.bestSet[i] ? 0.92f : 0.36f, st.bestSet[i] ? 0.72f : 0.36f, st.bestSet[i] ? 0.36f : 0.40f);
+        if(!st.bestSet[i]) continue;
+        char one[64];
+        snprintf(one, sizeof one, "%s BEST %02d:%02d    ", DIFFS[i].label, (int)st.best[i] / 60, (int)st.best[i] % 60);
+        strncat(line, one, sizeof line - strlen(line) - 1);
+        any = 1;
       }
+      if(!any) snprintf(line, sizeof line, "NO BEST TIME YET");
+      ui.textTrackedCentered(W * 0.5f, by + 4.0f * 56.0f + 26.0f, line, PXS(10.5f), 1.5f, 0.400f, 0.451f, 0.490f);
     }
-    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.10.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
+    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.11.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
-    ui.textTrackedCentered(W * 0.5f, 44, "SELECT MODE", 2.2f, 6.0f, 0.88f, 0.85f, 0.81f);
-    float cw = 360, ch = 236, gap = 28;
-    float x0 = (W - (2 * cw + gap)) * 0.5f, cy = (H - ch) * 0.5f - 26.0f;
+    ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
+    float cw = 296, ch = 216, gap = 22;
+    float x0 = (W - (2 * cw + gap)) * 0.5f, cy = (H - ch) * 0.5f - 24.0f;
     for(int i = 0; i < 2; i++){
       float x = x0 + i * (cw + gap);
-      bool hov = hit(x, cy, cw, ch);
+      bool locked = (i == 1);
+      bool hov = !locked && hit(x, cy, cw, ch);
       if(hov) modeSel = i;
-      if(hov && clickNow && i == 0) buildPreview();
-      bool sel = (modeSel == i), locked = (i == 1);
-      ui.quad(x, cy, cw, ch, sel ? 0.15f : 0.06f, sel ? 0.12f : 0.07f, sel ? 0.06f : 0.08f, 0.96f);
-      ui.frame(x, cy, cw, ch, 2, sel ? 0.94f : (hov ? 0.42f : 0.18f), sel ? 0.65f : (hov ? 0.30f : 0.21f), sel ? 0.24f : 0.24f);
-      ui.textCentered(x + cw * 0.5f, cy + 22, locked ? "UNDER CONSTRUCTION" : "FIND KEYS", locked ? 1.8f : 2.2f,
-                      locked ? 0.55f : (sel ? 0.96f : 0.70f), locked ? 0.58f : (sel ? 0.80f : 0.74f), locked ? 0.62f : (sel ? 0.48f : 0.78f));
-      const char* lines[3];
-      if(locked){ lines[0] = "THIS MODE IS STILL"; lines[1] = "BEING BUILT. IT OPENS"; lines[2] = "IN A LATER UPDATE."; }
-      else { lines[0] = "KEYS ARE SCATTERED ACROSS A"; lines[1] = "HUGE MAZE. COLLECT EVERY ONE,"; lines[2] = "THEN REACH THE DOOR."; }
-      for(int l = 0; l < 3; l++)
-        ui.textCentered(x + cw * 0.5f, cy + 86 + l * 26, lines[l], 1.25f, locked ? 0.38f : 0.56f, locked ? 0.40f : 0.60f, locked ? 0.44f : 0.66f);
-      ui.textCentered(x + cw * 0.5f, cy + ch - 44, locked ? "LOCKED" : "PLAY", 1.6f,
-                      locked ? 0.34f : (sel ? 0.96f : 0.55f), locked ? 0.36f : (sel ? 0.78f : 0.58f), locked ? 0.40f : (sel ? 0.45f : 0.62f));
+      float lift = hov ? -4.0f : 0.0f;
+      if(hov) for(int k = 7; k >= 1; k--) ui.quad(x - (float)k * 2.0f, cy + lift - (float)k * 2.0f + 12.0f, cw + (float)k * 4.0f, ch + (float)k * 4.0f, 0, 0, 0, 0.04f);
+      vgrad(ui, x, cy + lift, cw, ch, 0.071f, 0.102f, 0.129f, 0.024f, 0.039f, 0.055f, locked ? 0.55f : 0.95f, 16);
+      ui.frame(x, cy + lift, cw, ch, 1.0f, hov ? AMB_R : BOR_R, hov ? AMB_G : BOR_G, hov ? AMB_B : BOR_B, locked ? 0.55f : 1.0f);
+      if(hov) for(int k = 5; k >= 1; k--) ui.frame(x - (float)k, cy + lift - (float)k, cw + 2.0f * k, ch + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.030f * (float)k);
+      ui.textTracked(x + 24, cy + lift + 22, locked ? "UNDER CONSTRUCTION" : "FIND KEYS", locked ? PXS(15.0f) : PXS(19.0f), locked ? 2.4f : 3.6f,
+                     locked ? 0.486f : 0.957f, locked ? 0.533f : 0.969f, locked ? 0.576f : 0.976f);
+      if(locked){
+        ui.text(x + 24, cy + lift + 62, "This mode is still being built.", PXS(11.5f), 0.522f, 0.561f, 0.604f);
+        ui.text(x + 24, cy + lift + 84, "It will open in a later update.", PXS(11.5f), 0.522f, 0.561f, 0.604f);
+        for(int r = 0; r < 22; r++){
+          float qx = x + cw - 108 + (float)r * 0.95f, qw = 64.0f;
+          if(qx + qw > x + cw - 2) qw = x + cw - 2 - qx;
+          if(qw > 0.0f) ui.quad(qx, cy + lift + 2 + (float)r, qw, 1.4f, AMB_R, AMB_G, AMB_B, 1.0f);
+        }
+        ui.textTracked(x + cw - 78, cy + lift + 11, "SOON", PXS(8.5f), 1.8f, 0.063f, 0.047f, 0.024f);
+      } else {
+        const char* pl[5] = { "Keys are scattered across a huge maze.", "Collect every one of them, then reach", "the door and get out. How many keys, and",
+                              "how many things are hunting you, depends", "on the difficulty." };
+        for(int l = 0; l < 5; l++) ui.text(x + 24, cy + lift + 62 + l * 22, pl[l], PXS(11.5f), 0.545f, 0.604f, 0.659f);
+      }
+      ui.textTracked(x + 24, cy + lift + ch - 32, locked ? "LOCKED" : "PLAY", PXS(9.0f), 2.6f, AMB_R, AMB_G, AMB_B);
+      if(hov && clickNow){ buildPreview(); state = 3; }
     }
-    ui.textTrackedCentered(W * 0.5f, H - 74, "CLICK A MODE", 0.95f, 1.6f, 0.45f, 0.42f, 0.40f);
-    ui.textTrackedCentered(W * 0.5f, H - 44, "ESC - BACK", 0.95f, 1.6f, 0.45f, 0.42f, 0.40f);
+    if(btn3(W * 0.5f, cy + ch + 36.0f, 230, "BACK", "", 2, false)) state = 0;
   } else if(state == 3){
     screenBg(W, H, 1.0f);
-    ui.textTrackedCentered(W * 0.5f, 26, "SELECT DIFFICULTY", 1.9f, 5.0f, 0.88f, 0.85f, 0.81f);
-    const Diff& d = DIFFS[diffSel];
-    snprintf(buf, sizeof buf, "%d KEYS   %d HUNTER%s", d.keys, d.monsters, d.monsters == 1 ? "" : "S");
-    ui.textCentered(W * 0.5f, 58, buf, 1.4f, 0.55f, 0.60f, 0.66f);
-    float cw = 170, gap = 12, total = 6 * cw + 5 * gap;
-    float x0 = (W - total) * 0.5f;
+    static const char* SHORT[6] = { "no monster", "1 monster", "1 monster, faster", "1 monster, very fast", "2 monsters", "2 monsters, faster" };
+    static const char* TAGS[6] = { "No monster. Learn the maze.", "One hunter. Slower than your sprint.", "One hunter, faster. It hears more.",
+                                   "One hunter that almost matches your sprint.", "Two hunters at HARD speed.", "Two hunters faster than you can sprint." };
+    float top = H * 0.035f;
+    ui.textTrackedCentered(W * 0.5f, top, "SELECT DIFFICULTY", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
+    ui.textTrackedCentered(W * 0.5f, top + 24.0f, TAGS[diffSel], PXS(11.5f), 2.6f, 0.576f, 0.631f, 0.678f);
+    float cw = 152, gap = 9, total = 6 * cw + 5 * gap, x0 = (W - total) * 0.5f, y0 = top + 58.0f;
     for(int i = 0; i < 6; i++){
-      float x = x0 + i * (cw + gap), y = 96;
-      bool hov = hit(x, y, cw, 74);
+      float x = x0 + i * (cw + gap);
+      bool hov = hit(x, y0, cw, 64);
       if(hov) diffSel = i;
       if(hov && clickNow) diffSel = i;
       bool sel = (i == diffSel);
-      ui.quad(x, y, cw, 74, sel ? 0.22f : 0.08f, sel ? 0.16f : 0.09f, sel ? 0.07f : 0.10f, 0.96f);
-      ui.frame(x, y, cw, 74, 2, sel ? 0.94f : 0.20f, sel ? 0.65f : 0.23f, sel ? 0.24f : 0.26f);
-      ui.textCentered(x + cw * 0.5f, y + 14, DIFFS[i].label, 1.5f, sel ? 0.96f : 0.62f, sel ? 0.80f : 0.66f, sel ? 0.48f : 0.70f);
+      ui.quad(x, y0, cw, 64, sel ? 0.204f : 0.063f, sel ? 0.133f : 0.090f, sel ? 0.039f : 0.051f, 0.92f);
+      ui.frame(x, y0, cw, 64, 1.0f, sel ? AMB_R : (hov ? 0.239f : 0.110f), sel ? AMB_G : (hov ? 0.345f : 0.157f), sel ? AMB_B : (hov ? 0.400f : 0.192f), 1.0f);
+      if(sel) for(int k = 4; k >= 1; k--) ui.frame(x - (float)k, y0 - (float)k, cw + 2.0f * k, 64 + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.040f * (float)k);
+      ui.textTrackedCentered(x + cw * 0.5f, y0 + 9, DIFFS[i].label, PXS(11.0f), 2.0f, sel ? 1.0f : 0.812f, sel ? 0.953f : 0.851f, sel ? 0.874f : 0.886f);
+      ui.textTrackedCentered(x + cw * 0.5f, y0 + 27, SHORT[i], PXS(9.0f), 1.0f, 0.443f, 0.502f, 0.549f);
       snprintf(buf, sizeof buf, "%d keys", DIFFS[i].keys);
-      ui.textCentered(x + cw * 0.5f, y + 40, buf, 1.3f, 0.55f, 0.58f, 0.62f);
-      snprintf(buf, sizeof buf, "%d hunter%s", DIFFS[i].monsters, DIFFS[i].monsters == 1 ? "" : "s");
-      ui.textCentered(x + cw * 0.5f, y + 56, buf, 1.2f, 0.42f, 0.45f, 0.50f);
+      ui.textTrackedCentered(x + cw * 0.5f, y0 + 43, buf, PXS(9.0f), 1.0f, AMB_R, AMB_G, AMB_B);
     }
-    // maze preview: walls, spawn, exit, keys
-    float ps = std::min((H - 330.0f) / maze.H, (W - 120.0f) / maze.W);
-    float px = (W - maze.W * ps) * 0.5f, py = 186;
-    ui.quad(px - 6, py - 6, maze.W * ps + 12, maze.H * ps + 12, 0.03f, 0.04f, 0.05f, 0.9f);
-    for(int z = 0; z < maze.H; z++)
-      for(int x = 0; x < maze.W; x++){
-        if(maze.grid[maze.idx(x, z)] != 1) continue;
-        ui.quad(px + x * ps, py + z * ps, ps + 0.6f, ps + 0.6f, 0.16f, 0.20f, 0.26f, 1.0f);
+    // .diffStage: the maze you are about to walk into, on a red floor glow
+    float sw = std::min(640.0f, W * 0.86f), sh = std::min(300.0f, H * 0.34f);
+    float sy = y0 + 82.0f;
+    for(int k = 0; k < 10; k++){
+      float ew = sw * (0.40f - (float)k * 0.03f), eh = 22.0f - (float)k * 1.8f;
+      for(int seg = 0; seg < 26; seg++){
+        float a0 = 3.14159265f * (float)seg / 26.0f, a1 = 3.14159265f * (float)(seg + 1) / 26.0f;
+        UiVert p0{ W * 0.5f + std::cos(a0) * ew, sy + sh + 8.0f + std::sin(a0) * eh, 0.706f, 0.157f, 0.118f, 0.05f };
+        UiVert p1{ W * 0.5f + std::cos(a1) * ew, sy + sh + 8.0f + std::sin(a1) * eh, 0.706f, 0.157f, 0.118f, 0.05f };
+        UiVert p2{ W * 0.5f, sy + sh + 8.0f, 0.706f, 0.157f, 0.118f, 0.05f };
+        ui.v.push_back(p0); ui.v.push_back(p1); ui.v.push_back(p2);
       }
-    ui.quad(px + maze.spawnX * ps, py + maze.spawnZ * ps, ps * 1.6f, ps * 1.6f, 0.25f, 0.75f, 0.95f, 1.0f);
-    ui.quad(px + maze.exitX * ps, py + maze.exitZ * ps, ps * 1.6f, ps * 1.6f, 0.90f, 0.30f, 0.25f, 1.0f);
-    for(int i = 0; i < d.keys && i < (int)maze.keyCells.size(); i++){
-      int c = maze.keyCells[i];
-      ui.quad(px + (c % maze.W) * ps, py + (c / maze.W) * ps, ps, ps, 0.95f, 0.72f, 0.25f, 1.0f);
     }
-    if(menuButton(W * 0.5f, H - 76, 300, 50, "ENTER THE MAZE", "", 1)) startRun(true);
-    if(menuButton(W * 0.5f, H - 130, 300, 40, "BACK", "", 2)) state = 9;
+    {
+      float ps = std::min(sh / (float)maze.H, sw / (float)maze.W);
+      float px = (W - maze.W * ps) * 0.5f, py = sy + (sh - maze.H * ps) * 0.5f;
+      ui.quad(px - 4, py - 4, maze.W * ps + 8, maze.H * ps + 8, 0.016f, 0.024f, 0.031f, 0.85f);
+      for(int z = 0; z < maze.H; z++)
+        for(int x = 0; x < maze.W; x++){
+          if(maze.grid[maze.idx(x, z)] != 1) continue;
+          ui.quad(px + x * ps, py + z * ps, ps + 0.5f, ps + 0.5f, 0.157f, 0.196f, 0.231f, 1.0f);
+        }
+      ui.quad(px + maze.spawnX * ps - 1, py + maze.spawnZ * ps - 1, ps * 2.0f, ps * 2.0f, 0.110f, 0.227f, 0.416f, 1.0f);
+      ui.quad(px + maze.exitX * ps - 1, py + maze.exitZ * ps - 1, ps * 2.0f, ps * 2.0f, 0.850f, 0.180f, 0.150f, 1.0f);
+      const Diff& d2 = DIFFS[diffSel];
+      for(int i = 0; i < d2.keys && i < (int)maze.keyCells.size(); i++){
+        int c = maze.keyCells[i];
+        ui.quad(px + (c % maze.W) * ps, py + (c / maze.W) * ps, ps + 0.4f, ps + 0.4f, AMB_R, AMB_G, AMB_B, 1.0f);
+      }
+    }
+    // .arrowBtn either side of the stage
+    for(int side = 0; side < 2; side++){
+      float ax = (side == 0) ? x0 - 62.0f : x0 + total + 8.0f;
+      float ay = sy + sh * 0.5f - 27.0f;
+      bool hov = hit(ax, ay, 54, 54);
+      ui.quad(ax, ay, 54, 54, 0.086f, 0.071f, 0.086f, hov ? 0.75f : 0.75f);
+      ui.frame(ax, ay, 54, 54, 1.0f, hov ? AMB_R : 0.239f, hov ? AMB_G : 0.208f, hov ? AMB_B : 0.239f, 1.0f);
+      ui.textCentered(ax + 27, ay + 16, side == 0 ? "<" : ">", PXS(20.0f), hov ? 1.0f : 0.718f, hov ? 1.0f : 0.678f, hov ? 1.0f : 0.643f);
+      if(hov && clickNow) diffSel = (diffSel + (side == 0 ? 5 : 1)) % 6;
+    }
+    // .diffMeta chips
+    {
+      const Diff& d2 = DIFFS[diffSel];
+      char v[5][24]; const char* lab[5] = { "KEYS", "HUNTERS", "ITS SPEED", "VENTS", "ITS SIGHT" };
+      snprintf(v[0], 24, "%d", d2.keys);
+      snprintf(v[1], 24, "%d", d2.monsters);
+      if(d2.monsters) snprintf(v[2], 24, "%.1f m/s", d2.chase); else snprintf(v[2], 24, "none");
+      snprintf(v[3], 24, "%d", d2.vents);
+      if(d2.monsters) snprintf(v[4], 24, "%d m", (int)d2.vision); else snprintf(v[4], 24, "-");
+      float chipW = 104, cgap = 12, ctotal = 5 * chipW + 4 * cgap, cx0 = (W - ctotal) * 0.5f;
+      float cy2 = sy + sh + 22.0f;
+      for(int i = 0; i < 5; i++) statChip(cx0 + (float)i * (chipW + cgap), cy2, chipW, v[i], lab[i]);
+      float ay2 = cy2 + 62.0f;
+      if(btn3(W * 0.5f - 130.0f, ay2, 240, "BACK", "", 2, false)) state = 9;
+      if(btn3(W * 0.5f + 130.0f, ay2, 240, "ENTER THE MAZE", "", 1, false)) startRun(true);
+    }
   } else if(state == 6){
     drawSettings();
   } else if(state == 8){
-    ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.94f);
-    ui.textCentered(W * 0.5f, 30, "CONTROLS", 3.0f, 0.92f, 0.94f, 0.96f);
-    ui.textCentered(W * 0.5f, 84, "REBIND ANY OF THESE IN SETTINGS > CONTROLS", 1.3f, 0.50f, 0.55f, 0.60f);
+    screenBg(W, H, 1.0f);
+    float pw = std::min(760.0f, W * 0.92f);
+    int rowsC = (A_COUNT + 1) / 2;
+    float ph = std::min(H * 0.90f, 96.0f + (float)rowsC * 28.0f + 110.0f);
+    float px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
+    panelBox(px, py, pw, ph);
+    ui.textTracked(px + 22, py + 16, "CONTROLS", PXS(15.0f), 5.0f, 0.871f, 0.827f, 0.784f);
+    ui.quad(px + 1, py + 46, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
     char kb[32];
+    int rows = (A_COUNT + 1) / 2;
     for(int i = 0; i < A_COUNT; i++){
-      float y = 130.0f + i * 30.0f;
-      ui.text(W * 0.5f - 320, y, ACTION_LABELS[i], 1.5f, 0.66f, 0.70f, 0.74f);
-      ui.text(W * 0.5f + 40, y, Settings::keyName(st.keys[i], kb, sizeof kb), 1.5f, 0.94f, 0.78f, 0.45f);
+      int col = i / rows, row = i % rows;
+      float x = px + 22 + (float)col * (pw * 0.5f - 30.0f), y = py + 60 + (float)row * 28.0f;
+      ui.textTracked(x, y + 4, ACTION_LABELS[i], PXS(11.0f), 1.4f, 0.659f, 0.702f, 0.741f);
+      keyCell(x + pw * 0.5f - 130.0f, y, 74, Settings::keyName(st.keys[i], kb, sizeof kb), false);
     }
-    if(menuButton(W * 0.5f, H - 74, 220, 40, "BACK", "", 2)) state = 0;
-    ui.textTrackedCentered(W * 0.5f, H - 22, "F1 FROM THE MENU", 0.95f, 1.6f, 0.40f, 0.38f, 0.36f);
+    ui.text(px + 22, py + ph - 84, "Click a key in SETTINGS > CONTROLS to rebind it. Peek with the peek keys to lean around corners.", PXS(10.0f), 0.420f, 0.384f, 0.349f);
+    ui.quad(px + 1, py + ph - 56, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
+    if(btn3(px + pw - 122, py + ph - 44, 100, "BACK", "", 2, false)) state = 0;
   } else if(state == 1 || state == 2){
-    ui.quad(18, 16, 210, 56, 0.05f, 0.06f, 0.07f, 0.72f);
-    ui.text(28, 34, "KEYS", 1.5f, 0.62f, 0.68f, 0.74f);
-    snprintf(buf, sizeof buf, "%d / %d", keysTaken, keysNeeded);
-    ui.text(28, 52, buf, 2.0f, 0.94f, 0.95f, 0.96f);
-    ui.quad(18, 82, 210, 62, 0.05f, 0.06f, 0.07f, 0.72f);
-    ui.text(28, 100, keysTaken >= keysNeeded ? "THE DOOR IS OPEN" : "SEARCH THE MAZE", 1.5f, 0.90f, 0.85f, 0.72f);
-    ui.text(28, 120, keysTaken >= keysNeeded ? "GET TO THE EXIT" : "THEN REACH THE EXIT", 1.5f, 0.62f, 0.66f, 0.70f);
-    ui.quad(18, 154, 130, 44, 0.05f, 0.06f, 0.07f, 0.72f);
-    ui.text(28, 172, "TIME", 1.5f, 0.62f, 0.68f, 0.74f);
-    snprintf(buf, sizeof buf, "%02d:%02d", (int)timeSec / 60, (int)timeSec % 60);
-    ui.text(28, 188, buf, 2.0f, 0.94f, 0.95f, 0.96f);
-    if(st.showFps){
-      snprintf(buf, sizeof buf, "%d FPS", (int)(fps + 0.5f));
-      ui.text(W - 216, 96, buf, 1.5f, 0.70f, 0.85f, 0.55f);
+    // #vignette: an inset shadow, banded here; #dangerVignette reddens as a hunter closes in
+    {
+      const float VW = 190.0f, VS = 2.0f;
+      for(float d = 0.0f; d < VW; d += VS){
+        float t = 1.0f - d / VW, al = 0.90f * t * t;
+        ui.quad(d, 0, VS + 0.6f, (float)H, 0, 0, 0, al);
+        ui.quad(W - d - VS, 0, VS + 0.6f, (float)H, 0, 0, 0, al);
+        ui.quad(VW, d, W - 2.0f * VW, VS + 0.6f, 0, 0, 0, al);
+        ui.quad(VW, H - d - VS, W - 2.0f * VW, VS + 0.6f, 0, 0, 0, al);
+      }
     }
-    ui.quad(W - 228, 16, 210, 52, 0.05f, 0.06f, 0.07f, 0.72f);
-    ui.text(W - 216, 34, "FLASHLIGHT", 1.5f, 0.62f, 0.68f, 0.74f);
-    ui.quad(W - 216, 50, 186, 8, 0.12f, 0.14f, 0.16f, 1.0f);
-    ui.quad(W - 216, 50, 186 * battery, 8, 0.55f, 0.80f, 0.35f, 1.0f);
-    if(nearNote >= 0 && !noteOpen && !hidden)
-      ui.textCentered(W * 0.5f, H * 0.5f + 43, "CLICK - READ THE NOTE", 1.4f, 0.90f, 0.85f, 0.60f);
-    if(nearDoor && keysTaken >= keysNeeded && !doorOpen && !keypadOpen)
-      ui.textCentered(W * 0.5f, H * 0.5f + 70, "CLICK - ENTER THE CODE", 1.4f, 0.90f, 0.85f, 0.60f);
-    if(codeKnown){
-      snprintf(buf, sizeof buf, "CODE %s", exitCode.c_str());
-      ui.quad(18, 216, 150, 34, 0.05f, 0.06f, 0.07f, 0.72f);
-      ui.text(28, 226, buf, 1.6f, 0.90f, 0.85f, 0.55f);
-    }
-    ui.text(W - 200, 24, "TAB - MAP", 1.2f, 0.45f, 0.50f, 0.55f);
-    // danger vignette: red edges that thicken as a hunter closes in or sees you
     if(danger > 0.02f){
       float a = clampf(danger, 0.0f, 1.0f);
-      int bands = 5;
-      for(int b2 = 0; b2 < bands; b2++){
-        float t2 = 1.0f - (float)b2 / (float)bands;
-        float th = 18.0f + 54.0f * t2;
-        float al = a * 0.11f * (1.0f - (float)b2 / (float)bands);
-        ui.quad(0, 0, (float)W, th, 0.55f, 0.06f, 0.05f, al);
-        ui.quad(0, H - th, (float)W, th, 0.55f, 0.06f, 0.05f, al);
-        ui.quad(0, 0, th, (float)H, 0.55f, 0.06f, 0.05f, al);
-        ui.quad(W - th, 0, th, (float)H, 0.55f, 0.06f, 0.05f, al);
+      const float VW = 210.0f, VS = 2.0f;
+      for(float d = 0.0f; d < VW; d += VS){
+        float t = 1.0f - d / VW, al = a * 0.80f * t * t;
+        ui.quad(d, 0, VS + 0.6f, (float)H, 0.55f, 0.03f, 0.02f, al);
+        ui.quad(W - d - VS, 0, VS + 0.6f, (float)H, 0.55f, 0.03f, 0.02f, al);
+        ui.quad(VW, d, W - 2.0f * VW, VS + 0.6f, 0.55f, 0.03f, 0.02f, al);
+        ui.quad(VW, H - d - VS, W - 2.0f * VW, VS + 0.6f, 0.55f, 0.03f, 0.02f, al);
       }
     }
-    bool chasing = false;
-    for(auto& mn : monsters) if(mn.state == 1) chasing = true;
-    if(chasing) ui.textCentered(W * 0.5f, 92, "IT SEES YOU - RUN", 1.7f, 0.95f, 0.30f, 0.26f);
-    // noise meter
+    // ---- left column: #keysHud, #objective, #hudTimeCard, #codeHud
+    float lx = 16.0f, ly = 16.0f;
     {
-      float nw = 200.0f, nx = (W - nw) * 0.5f, ny = (float)H - 46.0f;
-      ui.text(nx - 62, ny - 2, "NOISE", 1.2f, 0.55f, 0.58f, 0.62f);
-      ui.quad(nx, ny, nw, 10, 0.10f, 0.11f, 0.13f, 0.85f);
-      float f = clampf(noiseLevel, 0.0f, 1.0f);
-      ui.quad(nx, ny, nw * f, 10, 0.30f + 0.60f * f, 0.72f - 0.45f * f, 0.30f - 0.18f * f, 0.95f);
+      int cols = 12, krows = (keysNeeded + cols - 1) / cols;
+      float kh = 30.0f + (float)krows * 19.0f + 18.0f;
+      cardBox(lx, ly, 164.0f, kh);
+      ui.textTracked(lx + 13, ly + 8, "KEYS", PXS(9.0f), 2.4f, DIM_R, DIM_G, DIM_B);
+      for(int i = 0; i < keysNeeded; i++){
+        int r = i / cols, c = i % cols;
+        float px2 = lx + 13 + (float)c * 12.6f, py2 = ly + 24 + (float)r * 19.0f;
+        bool got = i < keysTaken;
+        ui.quad(px2, py2, 11, 15, got ? AMB_R : 0.0f, got ? AMB_G : 0.0f, got ? AMB_B : 0.0f, got ? 1.0f : 0.45f);
+        ui.frame(px2, py2, 11, 15, 1.0f, got ? 0.969f : 0.239f, got ? 0.780f : 0.278f, got ? 0.400f : 0.314f, 1.0f);
+      }
+      snprintf(buf, sizeof buf, "%d / %d", keysTaken, keysNeeded);
+      ui.textTracked(lx + 13, ly + kh - 20, buf, PXS(10.0f), 1.4f, 0.878f, 0.663f, 0.306f);
+      ly += kh + 8.0f;
     }
-    // toasts, newest at the top
     {
-      float ty = 130.0f;
+      bool allKeys = keysTaken >= keysNeeded;
+      float oh = allKeys ? 50.0f : 72.0f;
+      cardBox(lx, ly, 250.0f, oh);
+      ui.quad(lx, ly, 2.0f, oh, AMB_R, AMB_G, AMB_B, 1.0f);
+      if(allKeys){
+        ui.text(lx + 13, ly + 10, "All keys found.", PXS(10.5f), 0.851f, 0.788f, 0.714f);
+        ui.text(lx + 13, ly + 28, "Reach the exit door.", PXS(10.5f), 0.663f, 0.627f, 0.588f);
+      } else {
+        snprintf(buf, sizeof buf, "Keys: %d/%d", keysTaken, keysNeeded);
+        ui.text(lx + 13, ly + 8, buf, PXS(10.5f), 0.851f, 0.788f, 0.714f);
+        ui.text(lx + 13, ly + 27, "Search the maze.", PXS(10.5f), 0.663f, 0.627f, 0.588f);
+        ui.text(lx + 13, ly + 46, "Then reach the exit door.", PXS(10.5f), 0.663f, 0.627f, 0.588f);
+      }
+      ly += oh + 8.0f;
+    }
+    cardBox(lx, ly, 96.0f, 46.0f);
+    ui.textTracked(lx + 13, ly + 6, "TIME", PXS(9.0f), 2.4f, DIM_R, DIM_G, DIM_B);
+    snprintf(buf, sizeof buf, "%02d:%02d", (int)timeSec / 60, (int)timeSec % 60);
+    ui.textTracked(lx + 13, ly + 21, buf, PXS(15.0f), 1.4f, 0.875f, 0.902f, 0.925f);
+    ly += 54.0f;
+    if(codeKnown){
+      cardBox(lx, ly, 132.0f, 46.0f);
+      ui.textTracked(lx + 13, ly + 6, "CODE", PXS(9.0f), 2.4f, DIM_R, DIM_G, DIM_B);
+      ui.textTracked(lx + 13, ly + 20, exitCode.c_str(), PXS(19.0f), 3.0f, 0.910f, 0.784f, 0.376f);
+    }
+    // ---- #batteryHud top right
+    {
+      float bx = W - 166.0f;
+      cardBox(bx, 16.0f, 150.0f, 52.0f);
+      ui.textTracked(bx + 13, 24.0f, "FLASHLIGHT", PXS(9.0f), 2.2f, DIM_R, DIM_G, DIM_B);
+      snprintf(buf, sizeof buf, "%d%%", (int)(battery * 100.0f + 0.5f));
+      ui.text(bx + 137.0f - ui.textWidth(buf, PXS(17.0f)), 18.0f, buf, PXS(17.0f), 0.894f, 0.851f, 0.804f);
+      ui.quad(bx + 13, 44.0f, 124.0f, 4.0f, 0, 0, 0, 0.60f);
+      float bt = clampf(battery, 0.0f, 1.0f);
+      float br2 = bt > 0.5f ? 0.490f : (bt > 0.2f ? AMB_R : 0.850f);
+      float bg2 = bt > 0.5f ? 0.702f : (bt > 0.2f ? AMB_G : 0.220f);
+      float bb2 = bt > 0.5f ? 0.361f : (bt > 0.2f ? AMB_B : 0.180f);
+      ui.quad(bx + 13, 44.0f, 124.0f * bt, 4.0f, br2, bg2, bb2, 1.0f);
+    }
+    // #warnIcon: a blinking death's head while the lamp is nearly out
+    if(battery < 0.15f){
+      float blink = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(uiTime * 9.0f));
+      ui.textCentered(W * 0.5f, 14.0f, "!", PXS(24.0f), 1.0f * blink, 0.231f * blink, 0.188f * blink);
+    }
+    if(st.showFps){
+      snprintf(buf, sizeof buf, "%d FPS", (int)(fps + 0.5f));
+      ui.text(W - 166.0f, 78.0f, buf, PXS(10.5f), 0.420f, 0.600f, 0.380f);
+    }
+    // ---- #noiseIndicator bottom left
+    {
+      float nx = 16.0f, ny = H - 50.0f;
+      cardBox(nx, ny, 186.0f, 34.0f);
+      ui.textTracked(nx + 12, ny + 12, "NOISE", PXS(9.5f), 2.0f, 0.557f, 0.522f, 0.486f);
+      int on = (int)clampf(noiseLevel * 6.0f + 0.5f, 0.0f, 6.0f);
+      for(int b3 = 0; b3 < 6; b3++){
+        float bh = 4.0f + (float)b3 * 1.6f;
+        ui.quad(nx + 66 + (float)b3 * 5.0f, ny + 23.0f - bh, 3.0f, bh, b3 < on ? AMB_R : 0.290f, b3 < on ? AMB_G : 0.259f, b3 < on ? AMB_B : 0.227f, 1.0f);
+      }
+      const char* nt = on >= 5 ? "LOUD" : (on >= 2 ? "HEARD" : "");
+      if(*nt) ui.textTracked(nx + 100, ny + 12, nt, PXS(9.0f), 1.2f, 0.941f, 0.647f, 0.235f);
+    }
+    // ---- #crosshair, with the .hot state when the crosshair is on something usable
+    if(st.crosshair){
+      bool hot = (nearNote >= 0 && !noteOpen && !hidden) || (nearVent && !enc.active) ||
+                 (nearDoor && keysTaken >= keysNeeded && !doorOpen && !keypadOpen);
+      if(hot) ui.disc(W * 0.5f, H * 0.5f, 4.7f, 1.0f, 0.839f, 0.588f, 0.95f, 20);
+      else ui.disc(W * 0.5f, H * 0.5f, 2.5f, 1.0f, 0.871f, 0.788f, 0.75f, 18);
+    }
+    // #peekCue
+    if(std::fabs(lean) > 0.15f)
+      ui.textTrackedCentered(W * 0.5f, H * 0.44f, lean < 0 ? "PEEK LEFT" : "PEEK RIGHT", PXS(10.0f), 3.4f, AMB_R, AMB_G, AMB_B);
+    // ---- #prompt: the click cue, amber left border
+    {
+      const char* pr = nullptr;
+      if(nearVent && !enc.active) pr = hidden ? "CLICK - LEAVE THE VENT" : "CLICK - HIDE IN THE VENT";
+      else if(nearNote >= 0 && !noteOpen && !hidden) pr = "CLICK - READ THE NOTE";
+      else if(nearDoor && keysTaken >= keysNeeded && !doorOpen && !keypadOpen) pr = "CLICK - ENTER THE CODE";
+      if(pr){
+        float pw2 = ui.trackedWidth(pr, PXS(12.5f), 2.0f) + 36.0f;
+        float pxx = W * 0.5f - pw2 * 0.5f, pyy = H * 0.81f - 34.0f;
+        ui.quad(pxx, pyy, pw2, 34.0f, 0.047f, 0.039f, 0.047f, 0.80f);
+        ui.frame(pxx, pyy, pw2, 34.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.12f);
+        ui.quad(pxx, pyy, 2.0f, 34.0f, AMB_R, AMB_G, AMB_B, 1.0f);
+        ui.textTrackedCentered(W * 0.5f, pyy + 9.0f, pr, PXS(12.5f), 2.0f, 0.941f, 0.906f, 0.863f);
+      }
+    }
+    // ---- #toast, amber top border
+    {
+      float ty = H * 0.20f;
       for(auto& t : toasts){
         float fade = t.t > 2.4f ? clampf(1.0f - (t.t - 2.4f) / 0.8f, 0.0f, 1.0f) : 1.0f;
-        ui.textCentered(W * 0.5f, ty, t.text.c_str(), 1.4f, 0.92f * fade, 0.86f * fade, 0.62f * fade);
-        ty += 26.0f;
+        float tw2 = ui.trackedWidth(t.text.c_str(), PXS(12.5f), 1.2f) + 44.0f;
+        float txx = W * 0.5f - tw2 * 0.5f;
+        ui.quad(txx, ty, tw2, 40.0f, 0.039f, 0.035f, 0.043f, 0.88f * fade);
+        ui.frame(txx, ty, tw2, 40.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.10f * fade);
+        ui.quad(txx, ty, tw2, 2.0f, AMB_R, AMB_G, AMB_B, fade);
+        ui.textTrackedCentered(W * 0.5f, ty + 12.0f, t.text.c_str(), PXS(12.5f), 1.2f, 0.949f * fade, 0.914f * fade, 0.871f * fade);
+        ty += 48.0f;
       }
     }
-    // paper overlays
+    // ---- paper overlays: #noteOverlay, #mapOverlay, #keypadOverlay
+    ui.flush(RW, RH);
     if(noteOpen && noteIdx >= 0){
-      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.72f);
-      float pw = 520, ph = 320, px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
-      ui.quad(px, py, pw, ph, 0.86f, 0.82f, 0.70f, 1.0f);
-      ui.frame(px, py, pw, ph, 2, 0.55f, 0.50f, 0.40f);
-      ui.text(px + 30, py + 26, "NOTE", 1.6f, 0.30f, 0.24f, 0.18f);
+      ui.quad(0, 0, (float)W, (float)H, 0, 0, 0, 0.72f);
+      float pw2 = 460, ph2 = 330, pxx = (W - pw2) * 0.5f, pyy = (H - ph2) * 0.5f;
+      paperBox(pxx, pyy, pw2, ph2);
       const std::string& t = notes[noteIdx].text;
-      float ly = py + 66;
+      float ly2 = pyy + 34.0f;
       size_t start = 0;
       while(start <= t.size()){
         size_t nl = t.find('\n', start);
         std::string line = t.substr(start, (nl == std::string::npos ? t.size() : nl) - start);
-        if(!line.empty()) ui.text(px + 30, ly, line.c_str(), 1.5f, 0.20f, 0.16f, 0.12f);
-        ly += 24;
+        if(!line.empty()) ui.text(pxx + 38, ly2, line.c_str(), PXS(14.0f), 0.165f, 0.141f, 0.098f);
+        ly2 += 25.0f;
         if(nl == std::string::npos) break;
         start = nl + 1;
       }
-      ui.textCentered(W * 0.5f, py + ph - 30, "CLICK OR ESC - PUT IT DOWN", 1.3f, 0.40f, 0.34f, 0.26f);
+      ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 28.0f, "CLICK OR ESC - PUT IT DOWN", PXS(10.5f), 1.2f, 0.416f, 0.376f, 0.314f);
     }
+    ui.flush(RW, RH);
     if(mapOpen){
-      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.30f);
+      ui.quad(0, 0, (float)W, (float)H, 0, 0, 0, 0.78f);
       float msz = std::min((float)H - 190.0f, (float)W - 380.0f);
       float ps2 = msz / (float)std::max(maze.W, maze.H);
-      float mx0 = (W - maze.W * ps2) * 0.5f, my0 = 100.0f;
-      ui.quad(mx0 - 10, my0 - 10, maze.W * ps2 + 20, maze.H * ps2 + 20, 0.80f, 0.76f, 0.64f, 0.93f);
+      float pw2 = maze.W * ps2 + 44.0f, ph2 = maze.H * ps2 + 86.0f;
+      float pxx = (W - pw2) * 0.5f, pyy = (H - ph2) * 0.5f;
+      paperBox(pxx, pyy, pw2, ph2);
+      ui.textTrackedCentered(W * 0.5f, pyy + 18.0f, "MAZE MAP", PXS(10.5f), 3.4f, 0.227f, 0.196f, 0.149f);
+      float mx0 = pxx + 22.0f, my0 = pyy + 40.0f;
       for(int z = 0; z < maze.H; z++)
         for(int x = 0; x < maze.W; x++){
           if(maze.grid[maze.idx(x, z)] != 1) continue;
-          ui.quad(mx0 + x * ps2, my0 + z * ps2, ps2 + 0.5f, ps2 + 0.5f, 0.28f, 0.25f, 0.20f, 1.0f);
+          ui.quad(mx0 + x * ps2, my0 + z * ps2, ps2 + 0.5f, ps2 + 0.5f, 0.227f, 0.196f, 0.149f, 1.0f);
         }
       for(auto& k : keys) if(!k.taken)
-        ui.quad(mx0 + (k.x / CELL) * ps2, my0 + (k.z / CELL) * ps2, ps2, ps2, 0.85f, 0.65f, 0.15f, 1.0f);
-      ui.quad(mx0 + maze.exitX * ps2, my0 + maze.exitZ * ps2, ps2 * 1.5f, ps2 * 1.5f, 0.75f, 0.12f, 0.10f, 1.0f);
-      ui.quad(mx0 + (pos.x / CELL) * ps2 - 2, my0 + (pos.z / CELL) * ps2 - 2, ps2 + 4, ps2 + 4, 0.10f, 0.20f, 0.55f, 1.0f);
-      ui.textTrackedCentered(W * 0.5f, my0 + maze.H * ps2 + 20.0f, "TAB OR ESC - FOLD IT UP   -   YOU KEEP MOVING", 0.95f, 1.4f, 0.62f, 0.58f, 0.52f);
+        ui.quad(mx0 + (k.x / CELL) * ps2, my0 + (k.z / CELL) * ps2, ps2, ps2, AMB_R, AMB_G, AMB_B, 1.0f);
+      ui.quad(mx0 + maze.exitX * ps2 - 1, my0 + maze.exitZ * ps2 - 1, ps2 * 2.0f, ps2 * 2.0f, 0.706f, 0.157f, 0.118f, 1.0f);
+      ui.disc(mx0 + (pos.x / CELL) * ps2 + ps2 * 0.5f, my0 + (pos.z / CELL) * ps2 + ps2 * 0.5f, std::max(2.5f, ps2 * 0.45f), 0.067f, 0.067f, 0.067f, 1.0f, 16);
+      ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 26.0f, "TAB OR ESC - FOLD IT UP   -   YOU KEEP MOVING", PXS(10.5f), 1.2f, 0.416f, 0.376f, 0.314f);
     }
+    ui.flush(RW, RH);
     if(keypadOpen){
-      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.80f);
-      float pw = 360, ph = 300, px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
-      ui.quad(px, py, pw, ph, 0.10f, 0.11f, 0.12f, 1.0f);
-      ui.frame(px, py, pw, ph, 2, 0.45f, 0.48f, 0.50f);
-      ui.textCentered(W * 0.5f, py + 22, "EXIT KEYPAD", 1.8f, 0.85f, 0.88f, 0.90f);
-      ui.quad(px + 60, py + 56, pw - 120, 44, 0.03f, 0.12f, 0.06f, 1.0f);
-      ui.textCentered(W * 0.5f, py + 68, keypadBuf.empty() ? "_ _ _ _" : keypadBuf.c_str(), 2.2f, 0.55f, 0.95f, 0.60f);
-      const char* krows[4] = { "1 2 3", "4 5 6", "7 8 9", "C 0 ENTER" };
+      ui.quad(0, 0, (float)W, (float)H, 0, 0, 0, 0.80f);
+      float pw2 = 260, ph2 = 400, pxx = (W - pw2) * 0.5f, pyy = (H - ph2) * 0.5f;
+      ui.quad(pxx, pyy, pw2, ph2, 0.157f, 0.149f, 0.165f, 1.0f);
+      ui.quad(pxx, pyy + ph2 * 0.5f, pw2, ph2 * 0.5f, 0.082f, 0.075f, 0.090f, 1.0f);
+      ui.frame(pxx, pyy, pw2, ph2, 1.0f, 0.290f, 0.259f, 0.290f, 1.0f);
+      ui.textTrackedCentered(W * 0.5f, pyy + 20.0f, "EXIT DOOR KEYPAD", PXS(10.0f), 3.4f, 0.545f, 0.510f, 0.478f);
+      ui.quad(pxx + 20, pyy + 44, pw2 - 40, 46, 0, 0, 0, 0.55f);
+      ui.frame(pxx + 20, pyy + 44, pw2 - 40, 46, 1.0f, 0.239f, 0.208f, 0.239f, 1.0f);
+      if(keypadBuf.empty()){
+        for(int d2 = 0; d2 < 4; d2++) ui.disc(W * 0.5f - 30.0f + (float)d2 * 20.0f, pyy + 67.0f, 2.5f, 0.847f, 0.706f, 0.416f, 1.0f, 14);
+      } else {
+        ui.textTrackedCentered(W * 0.5f, pyy + 53.0f, keypadBuf.c_str(), PXS(30.0f), 6.0f, 0.847f, 0.706f, 0.416f);
+      }
+      const char* kl[4] = { "1", "2", "3" };
       for(int r = 0; r < 4; r++)
-        ui.textCentered(W * 0.5f, py + 124 + r * 34, krows[r], 1.8f, 0.70f, 0.74f, 0.78f);
-      ui.textCentered(W * 0.5f, py + ph - 34, "TYPE THE CODE - ESC - STEP BACK", 1.2f, 0.50f, 0.54f, 0.58f);
+        for(int c = 0; c < 3; c++){
+          const char* lbl = (r == 3) ? (c == 0 ? "CLEAR" : (c == 1 ? "0" : "ENTER")) : kl[c];
+          if(r < 3) lbl = kl[(r * 3 + c)];
+          char one[2] = { (char)('1' + r * 3 + c), 0 };
+          const char* txt = (r < 3) ? one : lbl;
+          float bx2 = W * 0.5f - 95.0f + (float)c * 66.0f, by2 = pyy + 108.0f + (float)r * 56.0f;
+          bool hov = hit(bx2, by2, 58, 48);
+          ui.quad(bx2, by2, 58, 48, 0.200f, 0.180f, 0.212f, 1.0f);
+          ui.quad(bx2, by2 + 26, 58, 22, 0.114f, 0.102f, 0.125f, 1.0f);
+          ui.frame(bx2, by2, 58, 48, 1.0f, hov ? AMB_R : 0.290f, hov ? AMB_G : 0.259f, hov ? AMB_B : 0.290f, 1.0f);
+          ui.textTrackedCentered(bx2 + 29, by2 + 15, txt, (r < 3 ? PXS(16.0f) : PXS(11.0f)), 1.2f, 0.812f, 0.769f, 0.722f);
+          if(hov && clickNow){
+            if(r == 3 && c == 0) keypadBuf.clear();
+            else if(r == 3 && c == 2){ /* ENTER handled by the keyboard path */ }
+            else if(keypadBuf.size() < 4) keypadBuf.push_back((char)('0' + (r < 3 ? (r * 3 + c) : 0)));
+          }
+        }
+      ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 28.0f, "ESC - STEP BACK", PXS(10.5f), 1.2f, 0.545f, 0.510f, 0.478f);
     }
+    // ---- #breathOverlay
+    ui.flush(RW, RH);
     if(enc.active){
-      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.01f, 0.01f, 0.55f);
-      ui.textCentered(W * 0.5f, H * 0.20f, "IT KNOWS YOU ARE IN THERE", 2.2f, 0.92f, 0.30f, 0.26f);
-      ui.textCentered(W * 0.5f, H * 0.28f, enc.listening ? "IT IS LISTENING - HOLD YOUR BREATH" : "BREATHE...",
-                      1.6f, enc.listening ? 0.95f : 0.50f, enc.listening ? 0.30f : 0.72f, enc.listening ? 0.28f : 0.42f);
-      ui.text(W * 0.5f - 220, H * 0.40f, "BREATH", 1.3f, 0.62f, 0.68f, 0.74f);
-      ui.quad(W * 0.5f - 120, H * 0.40f, 340, 14, 0.10f, 0.11f, 0.13f, 1.0f);
-      ui.quad(W * 0.5f - 120, H * 0.40f, 340 * (enc.breath / 100.0f), 14, 0.35f, 0.72f, 0.45f, 1.0f);
-      ui.text(W * 0.5f - 220, H * 0.46f, "SUSPICION", 1.3f, 0.62f, 0.68f, 0.74f);
-      ui.quad(W * 0.5f - 120, H * 0.46f, 340, 14, 0.10f, 0.11f, 0.13f, 1.0f);
-      ui.quad(W * 0.5f - 120, H * 0.46f, 340 * (enc.susp / 100.0f), 14, 0.85f, 0.28f, 0.22f, 1.0f);
-      ui.textCentered(W * 0.5f, H * 0.55f, "HOLD THE JUMP KEY TO HOLD YOUR BREATH", 1.3f, 0.55f, 0.58f, 0.62f);
+      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.01f, 0.01f, 0.45f);
+      float ow = 400.0f, ox2 = W * 0.5f - ow * 0.5f, oy = H * 0.72f;
+      ui.textTrackedCentered(W * 0.5f, oy, enc.listening ? "HOLD YOUR BREATH" : "IT IS LISTENING", PXS(15.0f), 4.5f,
+                             enc.listening ? 0.95f : 0.80f, enc.listening ? 0.95f : 0.75f, enc.listening ? 0.95f : 0.72f);
+      ui.textTracked(ox2, oy + 30.0f, "BREATH", PXS(8.5f), 2.2f, 0.490f, 0.455f, 0.420f);
+      meterBar(ox2, oy + 44.0f, ow, 9.0f, enc.breath / 100.0f, 0.435f, 0.702f, 0.847f);
+      ui.textTracked(ox2, oy + 60.0f, "IT IS LISTENING", PXS(8.5f), 2.2f, 0.490f, 0.455f, 0.420f);
+      meterBar(ox2, oy + 74.0f, ow, 9.0f, enc.susp / 100.0f, 0.851f, 0.290f, 0.227f);
+      ui.textTrackedCentered(W * 0.5f, oy + 94.0f, "HOLD THE JUMP KEY TO HOLD YOUR BREATH. BREATHE ONLY WHEN IT IS DISTRACTED.", PXS(9.5f), 1.2f, 0.427f, 0.392f, 0.361f);
     }
-    if(nearVent){
-      ui.quad(W * 0.5f - 200, H * 0.5f + 34, 400, 30, 0.05f, 0.06f, 0.07f, 0.78f);
-      if(!enc.active) ui.textCentered(W * 0.5f, H * 0.5f + 43, hidden ? "CLICK - LEAVE THE VENT" : "CLICK - HIDE IN THE VENT", 1.4f, 0.90f, 0.85f, 0.60f);
-    }
-    if(hidden){
-      ui.quad(W * 0.5f - 90, 16, 180, 34, 0.06f, 0.10f, 0.08f, 0.85f);
-      ui.textCentered(W * 0.5f, 27, "HIDDEN", 1.6f, 0.55f, 0.90f, 0.62f);
-    }
-    if(st.crosshair){
-      ui.quad(W * 0.5f - 1, H * 0.5f - 7, 2, 14, 0.85f, 0.87f, 0.9f, 0.8f);
-      ui.quad(W * 0.5f - 7, H * 0.5f - 1, 14, 2, 0.85f, 0.87f, 0.9f, 0.8f);
-    }
+    if(hidden && !enc.active)
+      ui.textTrackedCentered(W * 0.5f, 18.0f, "HIDDEN", PXS(11.0f), 3.0f, 0.545f, 0.851f, 0.604f);
+    // ---- #pauseMenu
+    ui.flush(RW, RH);
     if(state == 2){
-      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.025f, 0.035f, 0.84f);
+      screenBg(W, H, 1.0f);
       titleBlock(W * 0.5f, H * 0.10f, "PAUSED", "THE HUNTERS ARE STILL MOVING");
       const char* pitems[4] = { "RESUME", "SETTINGS", "RESTART", "MAIN MENU" };
       for(int i = 0; i < 4; i++){
-        float y = H * 0.40f + (float)i * 62.0f;
-        bool hov = hit(W * 0.5f - 150, y, 300, 50);
+        float y = H * 0.40f + (float)i * 54.0f;
+        int kind = (i == 0) ? 1 : (i == 3 ? 2 : 0);
+        float w2 = (kind == 2) ? 230.0f : 330.0f;
+        bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
         if(hov) pauseSel = i;
-        if(menuButton(W * 0.5f, y, 300, 50, pitems[i], "", i == 0 ? 1 : 0, pauseSel == i && !hov)){
+        if(btn3(W * 0.5f, y, w2, pitems[i], "", kind, pauseSel == i && !hov)){
           if(i == 0) state = 1;
           else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 2; state = 6; }
           else if(i == 2) startRun(false);
           else state = 0;
         }
-        continue;
-        bool sel = (pauseSel == i);
-        ui.quad(W * 0.5f - 170, y, 340, 50, sel ? 0.20f : 0.09f, sel ? 0.15f : 0.10f, sel ? 0.06f : 0.11f, 0.95f);
-        ui.frame(W * 0.5f - 170, y, 340, 50, 2, sel ? 0.94f : 0.22f, sel ? 0.65f : 0.25f, sel ? 0.24f : 0.27f);
-        ui.textCentered(W * 0.5f, y + 18, pitems[i], 2.0f, sel ? 0.96f : 0.60f, sel ? 0.78f : 0.64f, sel ? 0.45f : 0.68f);
       }
-      ui.textTrackedCentered(W * 0.5f, H - 40, "CLICK OR USE THE ARROWS", 0.95f, 1.6f, 0.42f, 0.40f, 0.38f);
     }
   } else {
-    ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.025f, 0.035f, 0.88f);
+    screenBg(W, H, 1.0f);
     bool win = (state == 4);
-    ui.textCentered(W * 0.5f, H * 0.20f, win ? "YOU ESCAPED" : "IT FOUND YOU", 5.0f,
-                    win ? 0.55f : 0.85f, win ? 0.92f : 0.25f, win ? 0.55f : 0.20f);
-    snprintf(buf, sizeof buf, "TIME %02d:%02d", (int)timeSec / 60, (int)timeSec % 60);
-    ui.textCentered(W * 0.5f, H * 0.33f, buf, 2.0f, 0.92f, 0.93f, 0.94f);
-    snprintf(buf, sizeof buf, "DIFFICULTY %s", DIFFS[diffSel].label);
-    ui.textCentered(W * 0.5f, H * 0.385f, buf, 1.5f, 0.62f, 0.66f, 0.70f);
-    snprintf(buf, sizeof buf, "KEYS %d / %d", keysTaken, keysNeeded);
-    ui.textCentered(W * 0.5f, H * 0.425f, buf, 1.5f, 0.62f, 0.66f, 0.70f);
-    if(win && newBest) ui.textCentered(W * 0.5f, H * 0.475f, "NEW BEST TIME", 1.6f, 0.95f, 0.78f, 0.35f);
+    endTitle(W * 0.5f, H * 0.18f, win ? "YOU ESCAPED" : "IT FOUND YOU", win);
+    char line[160];
+    if(win){
+      snprintf(line, sizeof line, "%02d:%02d", (int)timeSec / 60, (int)timeSec % 60);
+      ui.textTracked(W * 0.5f - 150.0f, H * 0.34f, "TIME", PXS(12.0f), 3.4f, 0.553f, 0.518f, 0.478f);
+      ui.textTracked(W * 0.5f + 20.0f, H * 0.34f, line, PXS(12.0f), 3.4f, 0.886f, 0.839f, 0.784f);
+      ui.textTracked(W * 0.5f - 150.0f, H * 0.34f + 30.0f, "DIFFICULTY", PXS(12.0f), 3.4f, 0.553f, 0.518f, 0.478f);
+      ui.textTracked(W * 0.5f + 20.0f, H * 0.34f + 30.0f, DIFFS[diffSel].label, PXS(12.0f), 3.4f, 0.886f, 0.839f, 0.784f);
+      if(newBest) ui.textTrackedCentered(W * 0.5f, H * 0.34f + 66.0f, "NEW BEST TIME", PXS(11.0f), 3.0f, AMB_R, AMB_G, AMB_B);
+    } else {
+      snprintf(line, sizeof line, "KEYS FOUND %d/%d   -   SURVIVED %02d:%02d ON %s", keysTaken, keysNeeded,
+               (int)timeSec / 60, (int)timeSec % 60, DIFFS[diffSel].label);
+      ui.textTrackedCentered(W * 0.5f, H * 0.34f, line, PXS(12.0f), 2.4f, 0.553f, 0.518f, 0.478f);
+    }
     const char* eitems[2] = { win ? "PLAY AGAIN" : "RESTART", "MAIN MENU" };
     for(int i = 0; i < 2; i++){
-      float y = H * 0.55f + (float)i * 62.0f;
-      bool hov = hit(W * 0.5f - 150, y, 300, 50);
+      float y = H * 0.50f + (float)i * 54.0f;
+      int kind = (i == 0) ? 1 : 2;
+      float w2 = (kind == 2) ? 230.0f : 330.0f;
+      bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
       if(hov) endSel = i;
-      if(menuButton(W * 0.5f, y, 300, 50, eitems[i], "", i == 0 ? 1 : 0, endSel == i && !hov)){
+      if(btn3(W * 0.5f, y, w2, eitems[i], "", kind, endSel == i && !hov)){
         if(i == 0) startRun(false);
         else state = 0;
       }
-      continue;
-      bool sel = (endSel == i);
-      ui.quad(W * 0.5f - 170, y, 340, 50, sel ? 0.20f : 0.09f, sel ? 0.15f : 0.10f, sel ? 0.06f : 0.11f, 0.95f);
-      ui.frame(W * 0.5f - 170, y, 340, 50, 2, sel ? 0.94f : 0.22f, sel ? 0.65f : 0.25f, sel ? 0.24f : 0.27f);
-      ui.textCentered(W * 0.5f, y + 18, eitems[i], 2.0f, sel ? 0.96f : 0.60f, sel ? 0.78f : 0.64f, sel ? 0.45f : 0.68f);
     }
+  }
+  ui.flush(RW, RH);
+  // #loadingScreen, then the #fader fading the menu in
+  if(loadT > 0.0f){
+    const int LB = 26;
+    for(int i = 0; i < LB; i++){
+      float t = (float)i / (float)(LB - 1);
+      ui.quad(0, (float)H * t - 1.0f, (float)W, (float)H / (float)(LB - 1) + 2.0f,
+              0.055f + (0.008f - 0.055f) * t, 0.110f + (0.016f - 0.110f) * t, 0.149f + (0.024f - 0.149f) * t, 1.0f);
+    }
+    ui.textTrackedCentered(W * 0.5f, H * 0.40f, "THE MAZE", PXS(52.0f), 12.5f, 0.933f, 0.953f, 0.965f);
+    ui.textTrackedCentered(W * 0.5f, H * 0.52f, "LOADING", PXS(11.0f), 4.6f, 0.482f, 0.533f, 0.580f);
+    ui.quad(W * 0.5f - 90.0f, H * 0.58f, 180.0f, 2.0f, 0.086f, 0.133f, 0.169f, 1.0f);
+    float bt = fmodf(uiTime * 0.85f, 1.1f) / 1.1f;
+    ui.quad(W * 0.5f - 90.0f - 72.0f + bt * 324.0f, H * 0.58f, 72.0f, 2.0f, AMB_R, AMB_G, AMB_B, 1.0f);
+  } else if(fadeT > 0.0f){
+    ui.quad(0, 0, (float)W, (float)H, 0, 0, 0, clampf(fadeT, 0.0f, 1.0f));
   }
   ui.flush(RW, RH);
 }
@@ -2132,37 +2443,52 @@ void Game::drawSettings(){
   ui.setScale(st.uiScale);
   char buf[160], kb[32];
   screenBg(W, H, 1.0f);
-  ui.textTrackedCentered(W * 0.5f, 20, "SETTINGS", 2.0f, 6.0f, 0.88f, 0.85f, 0.81f);
+  float pw = std::min(760.0f, W * 0.94f);
+  int nrows = tabRows(setTab);
+  float rowH0 = 36.0f;
+  float ph = std::min(H * 0.90f, 96.0f + (float)nrows * rowH0 + 78.0f);
+  float px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
+  panelBox(px, py, pw, ph);
+  // .panelHead
+  ui.textTracked(px + 22, py + 18, "SETTINGS", PXS(15.0f), 5.0f, 0.871f, 0.827f, 0.784f);
   snprintf(buf, sizeof buf, "%d FPS", (int)(fps + 0.5f));
-  ui.text(W - 160, 30, buf, 1.4f, 0.55f, 0.70f, 0.50f);
-
+  ui.textTracked(px + pw - 22 - ui.trackedWidth(buf, PXS(9.5f), 2.2f), py + 22, buf, PXS(9.5f), 2.2f, 0.302f, 0.349f, 0.384f);
+  ui.quad(px + 1, py + 48, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
+  // .tabs
   const char* tabs[4] = { "GRAPHICS", "AUDIO", "CONTROLS", "GAMEPLAY" };
-  float tw = 190, gap = 10, total = 4 * tw + 3 * gap, tx0 = (W - total) * 0.5f;
-  for(int i = 0; i < 4; i++){
-    float x = tx0 + i * (tw + gap);
-    bool hovT = hit(x, 62, tw, 40);
-    if(hovT && clickNow){ setTab = i; setRow = 0; }
-    bool on = (setTab == i);
-    ui.quad(x, 62, tw, 40, on ? 0.20f : (hovT ? 0.12f : 0.07f), on ? 0.15f : (hovT ? 0.10f : 0.08f), on ? 0.06f : 0.10f, 0.95f);
-    ui.frame(x, 62, tw, 40, 2, on ? 0.94f : 0.20f, on ? 0.65f : 0.24f, on ? 0.24f : 0.27f);
-    ui.textCentered(x + tw * 0.5f, 74, tabs[i], 1.5f, on ? 0.96f : 0.62f, on ? 0.80f : 0.66f, on ? 0.48f : 0.70f);
+  ui.quad(px + 1, py + 49, pw - 2, 40, 0, 0, 0, 0.25f);
+  {
+    float tx = px + 14;
+    for(int i = 0; i < 4; i++){
+      float tw = ui.trackedWidth(tabs[i], PXS(10.5f), 2.6f) + 36.0f;
+      bool hov = hit(tx, py + 49, tw, 40);
+      if(hov && clickNow){ setTab = i; setRow = 0; }
+      bool on = (setTab == i);
+      ui.textTracked(tx + 18, py + 62, tabs[i], PXS(10.5f), 2.6f,
+                     on ? 0.910f : (hov ? 0.765f : 0.482f), on ? 0.863f : (hov ? 0.722f : 0.447f), on ? 0.812f : (hov ? 0.678f : 0.412f));
+      if(on) ui.quad(tx + 18, py + 86, tw - 36, 2, 0.627f, 0.188f, 0.157f, 1.0f);
+      tx += tw + 2;
+    }
   }
-
+  ui.quad(px + 1, py + 89, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
+  // .setRow rows
   int rows = tabRows(setTab);
-  // the row block is as wide as the virtual canvas allows, so a big GUI scale does not run off the side
-  float rowW = std::min(920.0f, W - 40.0f);
-  float rowL = (W - rowW) * 0.5f;
-  float rh = std::min(40.0f, (H - 230.0f) / (float)rows);
-  float y0 = 118.0f;
+  float rowW = pw - 44.0f, rowL = px + 22.0f, y0 = py + 96.0f;
+  float rh = std::min(36.0f, (ph - 170.0f) / (float)std::max(1, rows));
   for(int r = 0; r < rows; r++){
-    float y = y0 + r * rh;
-    bool hovRow = hit(rowL, y - 6, rowW, rh - 4);
+    float y = y0 + (float)r * rh;
+    bool hovRow = hit(rowL, y - 4.0f, rowW, rh - 2.0f);
     if(hovRow) setRow = r;
     bool sel = (r == setRow);
-    if(sel) ui.quad(rowL, y - 6, rowW, rh - 4, 0.10f, 0.12f, 0.10f, hovRow ? 0.95f : 0.85f);
+    if(sel){
+      ui.quad(rowL, y - 4.0f, rowW, rh - 2.0f, 1.0f, 1.0f, 1.0f, 0.035f);
+      ui.quad(rowL, y - 4.0f, 2.0f, rh - 2.0f, AMB_R, AMB_G, AMB_B, 0.85f);
+    }
+    if(r < rows - 1) ui.quad(rowL, y + rh - 5.0f, rowW, 1, 1.0f, 1.0f, 1.0f, 0.045f);
     const char* label = "";
     char val[96] = "";
-    float slider = -1.0f;   // 0..1 when the row is a slider
+    float slider = -1.0f;
+    bool toggle = false, isKey = false;
     if(setTab == 0){
       const char* lb[9] = { "QUALITY PRESET", "RENDER SCALE", "GUI SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "FULLSCREEN", "RESET DEFAULTS" };
       label = lb[r];
@@ -2172,8 +2498,8 @@ void Game::drawSettings(){
       else if(r == 3){ snprintf(val, sizeof val, "%d m", (int)(st.fogFar + 0.5f)); slider = (st.fogFar - 16.0f) / 44.0f; }
       else if(r == 4){ snprintf(val, sizeof val, "%d deg", (int)(st.fov + 0.5f)); slider = (st.fov - 60.0f) / 40.0f; }
       else if(r == 5){ snprintf(val, sizeof val, "%d%%", (int)(st.brightness * 100 + 0.5f)); slider = (st.brightness - 0.50f) / 1.30f; }
-      else if(r == 6) snprintf(val, sizeof val, "%s", st.aa ? "ON (4x MSAA)" : "OFF");
-      else if(r == 7) snprintf(val, sizeof val, "%s", st.full ? "ON (F11)" : "OFF (F11)");
+      else if(r == 6){ toggle = true; snprintf(val, sizeof val, "%s", st.aa ? "ON" : "OFF"); }
+      else if(r == 7){ toggle = true; snprintf(val, sizeof val, "%s", st.full ? "ON" : "OFF"); }
       else snprintf(val, sizeof val, "CLICK TO RESET");
     } else if(setTab == 1){
       const char* lb[4] = { "MASTER VOLUME", "EFFECTS VOLUME", "MONSTER VOLUME", "PLAY A TEST SOUND" };
@@ -2186,38 +2512,50 @@ void Game::drawSettings(){
       if(r < A_COUNT){
         label = ACTION_LABELS[r];
         snprintf(val, sizeof val, "%s", (rebindAction == r) ? "PRESS A KEY..." : Settings::keyName(st.keys[r], kb, sizeof kb));
+        isKey = true;
       } else if(r == A_COUNT){
         label = "MOUSE SENSITIVITY";
         snprintf(val, sizeof val, "%d%%", (int)(st.sens + 0.5f));
         slider = (st.sens - 20.0f) / 180.0f;
       } else {
         label = "INVERT LOOK Y";
+        toggle = true;
         snprintf(val, sizeof val, "%s", st.invertY ? "ON" : "OFF");
       }
     } else {
       const char* lb[4] = { "HEAD BOB", "CROSSHAIR", "SHOW FPS", "RESET DEFAULTS" };
       label = lb[r];
-      if(r == 0) snprintf(val, sizeof val, "%s", st.bob ? "ON" : "OFF");
-      else if(r == 1) snprintf(val, sizeof val, "%s", st.crosshair ? "ON" : "OFF");
-      else if(r == 2) snprintf(val, sizeof val, "%s", st.showFps ? "ON" : "OFF");
+      if(r == 0){ toggle = true; snprintf(val, sizeof val, "%s", st.bob ? "ON" : "OFF"); }
+      else if(r == 1){ toggle = true; snprintf(val, sizeof val, "%s", st.crosshair ? "ON" : "OFF"); }
+      else if(r == 2){ toggle = true; snprintf(val, sizeof val, "%s", st.showFps ? "ON" : "OFF"); }
       else snprintf(val, sizeof val, "ENTER TO RESET");
     }
-    ui.text(rowL + 20.0f, y + 6, label, 1.5f, sel ? 0.96f : 0.68f, sel ? 0.94f : 0.72f, sel ? 0.86f : 0.76f);
-    float barW = rowW * 0.26f, barX = rowL + rowW * 0.575f;
+    ui.textTracked(rowL + 10, y + 4, label, PXS(11.5f), 1.6f, sel ? 0.910f : 0.659f, sel ? 0.875f : 0.620f, sel ? 0.839f : 0.580f);
+    float rightEdge = rowL + rowW - 12.0f;
     if(slider >= 0.0f){
-      ui.quad(barX, y + 8, barW, 12, 0.12f, 0.14f, 0.16f, 1.0f);
-      ui.quad(barX, y + 8, barW * clampf(slider, 0.0f, 1.0f), 12, sel ? 0.94f : 0.45f, sel ? 0.65f : 0.50f, sel ? 0.24f : 0.55f, 1.0f);
-      ui.text(barX + barW + 20, y + 6, val, 1.5f, sel ? 0.96f : 0.70f, sel ? 0.90f : 0.74f, sel ? 0.70f : 0.78f);
-      // the mouse sets the value directly: click the bar, or hold and drag along it
-      bool onBar = mouseX >= barX - 6.0f && mouseX <= barX + barW + 6.0f;
+      float barW = 190.0f, barX = rightEdge - barW - 58.0f;
+      ui.quad(barX, y + 9.0f, barW, 3.0f, 0.227f, 0.196f, 0.227f, 1.0f);
+      ui.quad(barX, y + 9.0f, barW * clampf(slider, 0.0f, 1.0f), 3.0f, AMB_R, AMB_G, AMB_B, 0.9f);
+      float thx = barX + barW * clampf(slider, 0.0f, 1.0f);
+      ui.disc(thx, y + 10.5f, 6.5f, 0.753f, 0.224f, 0.169f, 1.0f, 18);
+      ui.textTracked(rightEdge - ui.trackedWidth(val, PXS(11.0f), 1.0f), y + 3.0f, val, PXS(11.0f), 1.0f, 0.847f, 0.784f, 0.714f);
+      bool onBar = mouseX >= barX - 8.0f && mouseX <= barX + barW + 8.0f;
       if(hovRow && onBar && (clickNow || p->in.mouse[0])) applySlider(setTab, r, (mouseX - barX) / barW);
+    } else if(toggle){
+      togglePill(rightEdge - 64.0f, y + 1.0f, val[0] == 'O' && val[1] == 'N');
+      if(hovRow && clickNow) uiClickRow = r;
+    } else if(isKey){
+      keyCell(rightEdge - 90.0f, y, 90.0f, val, rebindAction == r);
+      if(hovRow && clickNow) uiClickRow = r;
     } else {
-      ui.text(barX, y + 6, val, 1.5f, sel ? 0.96f : 0.70f, sel ? 0.90f : 0.74f, sel ? 0.70f : 0.78f);
+      ui.textTracked(rightEdge - ui.trackedWidth(val, PXS(11.0f), 1.0f), y + 3.0f, val, PXS(11.0f), 1.0f, 0.847f, 0.784f, 0.714f);
       if(hovRow && clickNow) uiClickRow = r;
     }
   }
-  if(menuButton(W * 0.5f, H - 66, 200, 40, "BACK", "", 2)){ st.clampAll(); saveCfg(); state = settingsReturn; }
-  ui.textTrackedCentered(W * 0.5f, H - 96, "CLICK A ROW TO CHANGE IT  -  ESC TO GO BACK", 0.9f, 1.4f, 0.42f, 0.40f, 0.38f);
+  // .panelFoot
+  ui.quad(px + 1, py + ph - 56, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
+  if(btn3(px + pw - 240.0f, py + ph - 44.0f, 100, "BACK", "", 2, false)){ st.clampAll(); saveCfg(); state = settingsReturn; }
+  if(btn3(px + pw - 350.0f, py + ph - 44.0f, 100, "RESET", "", 2, false)){ st.defaults(); p->setFullscreen(false); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
   ui.flush(RW, RH);
 }
 
@@ -2228,6 +2566,7 @@ int gameRun(Platform* p, int argc, char** argv){
   int frames = 0;
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false;
   bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
+  bool controlsShot = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
   bool verifyStage5 = false, noteShot = false, mapShot = false, keypadShot = false, aaShot = false;
   uint32_t seedOverride = 0; bool haveSeed = false;
@@ -2270,6 +2609,7 @@ int gameRun(Platform* p, int argc, char** argv){
     }
     else if(!strcmp(argv[i], "--seed") && i + 1 < argc) seedOverride = (uint32_t)strtoul(argv[++i], nullptr, 10);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
+    else if(!strcmp(argv[i], "--controls")) controlsShot = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
     else if(!strcmp(argv[i], "--verify-stage3")) verifyStage3 = true;
     else if(!strcmp(argv[i], "--verify-stage4")) verifyStage4 = true;
@@ -2307,6 +2647,7 @@ int gameRun(Platform* p, int argc, char** argv){
   if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = 0; g.settingsReturn = 0; }
   if(diffScreen) g.state = 3;
   if(modesShot) g.state = 9;
+  if(controlsShot) g.state = 8;
   if(winShot){ g.state = 4; g.timeSec = 187.0f; g.keysNeeded = DIFFS[g.diffSel].keys; g.keysTaken = g.keysNeeded; g.newBest = true; }
   if(loseShot){ g.state = 5; g.timeSec = 94.0f; }
   if(pauseSelOverride >= 0) g.pauseSel = pauseSelOverride;
@@ -2729,11 +3070,12 @@ int gameRun(Platform* p, int argc, char** argv){
       p->in.pressed[KEY_ENTER] = false;
     }
     if(g.state == 0){
-      if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.menuSel = (g.menuSel + 1) % 3;
-      if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.menuSel = (g.menuSel + 2) % 3;
+      if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.menuSel = (g.menuSel + 1) % 4;
+      if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.menuSel = (g.menuSel + 3) % 4;
       if(p->in.pressed[KEY_ENTER]){
         if(g.menuSel == 0){ g.modeSel = 0; g.state = 9; }
         else if(g.menuSel == 1){ g.setTab = 0; g.setRow = 0; g.rebindAction = -1; g.settingsReturn = 0; g.state = 6; }
+        else if(g.menuSel == 2) g.state = 8;
         else if(!p->headless()) break;
       }
       if(p->in.pressed[KEY_F1]) g.state = 8;
@@ -2745,7 +3087,7 @@ int gameRun(Platform* p, int argc, char** argv){
     } else if(g.state == 9){
       if(p->in.pressed[KEY_RIGHT] || p->in.pressed[KEY_D] || p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.modeSel = 1;
       if(p->in.pressed[KEY_LEFT] || p->in.pressed[KEY_A] || p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.modeSel = 0;
-      if(p->in.pressed[KEY_ENTER] && g.modeSel == 0) g.buildPreview();
+      if(p->in.pressed[KEY_ENTER] && g.modeSel == 0){ g.buildPreview(); g.state = 3; }
       if(p->in.pressed[KEY_ESC]) g.state = 0;
     } else if(g.state == 3){
       if(p->in.pressed[KEY_RIGHT] || p->in.pressed[KEY_D]) g.diffSel = (g.diffSel + 1) % 6;

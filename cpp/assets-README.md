@@ -1,4 +1,4 @@
-# THE MAZE - Windows build v3.10.0
+# THE MAZE - Windows build v3.11.0
 
 Native C++ rebuild of the browser game. Single executable, no installer, no internet.
 
@@ -173,6 +173,32 @@ stb_truetype; the old built-in bitmap font is only used if the file is missing.
 | glad (OpenGL loader) | MIT / public domain generated code |
 | stb_image, stb_image_write, stb_easy_font, stb_truetype | MIT / public domain |
 | miniaudio | public domain (or MIT-0) |
+
+## The GUI
+
+The interface is a port of the browser build's GUI, element by element, from its HTML and CSS.
+
+Screens: the loading splash with the sliding amber bar, the main menu, mode select, the difficulty
+screen, settings, controls, pause, game over and victory.
+
+HUD: the vignette, the red danger vignette that thickens as a hunter closes in, the crosshair with
+its amber hot state, the keys card with one pip per key, the objective card with its amber edge,
+the time card, the exit-code card, the flashlight card with a percentage and a bar that turns amber
+then red, the blinking warning mark when the lamp is nearly out, the noise card with six bars, the
+prompt bar, the toast, the peek cue, and the breathing overlay with its two meters.
+
+Overlays: the paper map, the keypad with its dot display and CLEAR/ENTER keys, and the note on its
+paper.
+
+Styling: the cold-concrete and amber palette, the drifting screen glows, the scanline overlay, the
+title with its amber glow and diamond rule, the primary/ghost buttons with the shine that sweeps
+across on hover, the panels and tabs, the sliders with amber thumbs, the toggles, the key cells with
+the rebind pulse, the mode cards with the SOON ribbon, the difficulty cards and the stat chips.
+
+Not carried over: the touch controls and the rotate-your-phone screen (there is no touch input on
+Windows), the browser's background blur and its gradient-clipped title text (both approximated with
+the flat 2D layer), and the puzzle overlay, which belongs to the mode that is still under
+construction.
 
 ## Build
 
