@@ -368,10 +368,10 @@ static const char* WORLD_FS =
   "  float spot=max(dot(N,L),0.0)*cone*atten*uTorchOn*4.4;\n"
   "  spot=spot/(1.0+spot*0.45);\n"
   "  float dc=length(vWorld-uCam);\n"
-  // no ambient fill to speak of: the beam is the light. A dim pool right around the feet is all
-  // that is left, so the floor is readable at arms length and nothing beyond it is.
-  "  float pool=1.0/(1.0+1.25*dc*dc);\n"
-  "  vec3 col=base*(vec3(uAmbient*0.10)+vec3(0.55,0.66,0.85)*moon*0.16+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.55);\n"
+  // the beam is the light. What is left is a tight pool at the feet and nothing else: no ambient
+  // fill worth the name, no moon wash, no haze to see shapes by.
+  "  float pool=1.0/(1.0+2.30*dc*dc);\n"
+  "  vec3 col=base*(vec3(uAmbient*0.035)+vec3(0.55,0.66,0.85)*moon*0.05+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.34);\n"
   "  float f=clamp((dc-uFogNear)/(uFogFar-uFogNear),0.0,1.0);\n"
   "  col=col*1.18*uBright; col=col/(col+0.62);\n"
   "  FragColor=vec4(mix(col,uFogColor,f),1.0);\n"
@@ -409,6 +409,70 @@ static const char* SKY_FS =
   "  float md=dot(dir,normalize(uMoonDir));\n"
   "  col+=vec3(0.55,0.62,0.75)*smoothstep(0.9955,0.9990,md)*0.35;\n"
   "  col+=vec3(0.95,0.96,0.90)*smoothstep(0.9993,0.9997,md);\n"
+  "  FragColor=vec4(col,1.0);\n"
+  "}\n";
+
+// ---- the handheld: the panel is drawn into its own texture, then hung in front of the
+// camera as a real quad, so it tilts and moves with the head bob instead of sitting flat on the glass
+static const char* DEV_VS =
+  "#version 330 core\n"
+  "layout(location=0) in vec3 aPos;\nlayout(location=1) in vec2 aUV;\n"
+  "uniform mat4 uVP; out vec2 vUV;\n"
+  "void main(){ vUV=aUV; gl_Position=uVP*vec4(aPos,1.0); }\n";
+static const char* DEV_FS =
+  "#version 330 core\n"
+  "in vec2 vUV; out vec4 FragColor; uniform sampler2D uTex;\n"
+  "void main(){ FragColor=texture(uTex,vUV); }\n";
+
+// ---- screen effects: one fullscreen pass between the 3D render and the HUD.
+// Every effect is a uniform, so switching one off costs nothing but the instruction.
+static const char* FX_FS =
+  "#version 330 core\n"
+  "in vec2 vUV; out vec4 FragColor;\n"
+  "uniform sampler2D uScene;\n"
+  "uniform float uTime, uAspect, uCurve, uVig, uChroma, uGrain, uFog, uGrade, uVhs, uBloom;\n"
+  "float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }\n"
+  "void main(){\n"
+  "  vec2 uv=vUV;\n"
+  "  if(uCurve>0.001){ vec2 c=uv*2.0-1.0; c*=1.0+uCurve*0.20*dot(c,c); uv=c*0.5+0.5; }\n"
+  "  if(uVhs>0.001){\n"
+  "    float band=step(0.986, hash(vec2(floor(uTime*7.0), floor(uv.y*70.0))));\n"
+  "    uv.x+=band*uVhs*0.05*sin(uv.y*130.0+uTime*18.0);\n"
+  "  }\n"
+  "  bool inside = uv.x>0.0 && uv.x<1.0 && uv.y>0.0 && uv.y<1.0;\n"
+  "  vec2 d=uv-0.5;\n"
+  "  vec3 col;\n"
+  "  if(uChroma>0.001){\n"
+  "    float ca=uChroma*0.006;\n"
+  "    col=vec3(texture(uScene,uv+d*ca).r, texture(uScene,uv).g, texture(uScene,uv-d*ca).b);\n"
+  "  } else col=texture(uScene,uv).rgb;\n"
+  "  if(!inside) col=vec3(0.0);\n"
+  "  if(uBloom>0.001){\n"
+  "    vec3 bl=vec3(0.0);\n"
+  "    for(int i=0;i<8;i++){\n"
+  "      float a=float(i)*0.7853982;\n"
+  "      bl+=texture(uScene, uv+vec2(cos(a),sin(a))*0.0075*vec2(1.0,1.0)).rgb;\n"
+  "    }\n"
+  "    bl*=0.125;\n"
+  "    bl=max(bl-vec3(0.42), vec3(0.0));\n"
+  "    col+=bl*uBloom*1.6;\n"
+  "  }\n"
+  "  if(uGrade>0.001){\n"
+  "    float l=dot(col, vec3(0.299,0.587,0.114));\n"
+  "    col=mix(col, vec3(l*0.84, l*1.03, l*0.99), uGrade*0.75);\n"
+  "  }\n"
+  "  if(uFog>0.001){\n"
+  "    float low=smoothstep(0.42, 0.0, uv.y);\n"
+  "    col=mix(col, vec3(0.055,0.065,0.075), uFog*low*0.70);\n"
+  "  }\n"
+  "  if(uVig>0.001){\n"
+  "    float vg=smoothstep(1.05, 0.28, length((uv-0.5)*vec2(uAspect,1.0)));\n"
+  "    col*=mix(1.0, vg, uVig);\n"
+  "  }\n"
+  "  if(uGrain>0.001){\n"
+  "    float g=hash(uv*vec2(1280.0,720.0)+fract(uTime)*97.0)-0.5;\n"
+  "    col+=g*uGrain*0.11;\n"
+  "  }\n"
   "  FragColor=vec4(col,1.0);\n"
   "}\n";
 
@@ -482,7 +546,12 @@ static const float BOR_R = 0.122f, BOR_G = 0.173f, BOR_B = 0.212f;   // #1f2c36
 struct Game {
   Platform* p = nullptr;
   UiBatch ui;
-  GLuint worldProg = 0, skyProg = 0, skyVao = 0, propProg = 0, cubeVao = 0;
+  GLuint worldProg = 0, skyProg = 0, skyVao = 0, propProg = 0, cubeVao = 0, fxProg = 0;
+  GLuint devProg = 0, devFbo = 0, devCol = 0, devVao = 0, devVbo = 0;
+  int devW = 0, devH = 0;
+  Mat4 lastVP; Vec3 lastEye, lastRight, lastUp, lastFwd;
+  void ensureDevTarget(int w, int h);
+  void drawDevice3D();
   GLuint floorTex = 0, wallTex = 0, metalTex = 0;
   GLuint floorVao = 0, floorVbo = 0;
   GLuint msFbo = 0, msCol = 0, msDepth = 0;
@@ -573,7 +642,9 @@ struct Game {
   float mouseX = 0, mouseY = 0;    // framebuffer pixels, for the mouse-driven menus
   bool clickNow = false;
   int uiClickRow = -1;             // a settings row the mouse clicked, consumed by settingsInput
-  GLuint sceneFbo = 0, sceneCol = 0, sceneDepth = 0;
+  GLuint sceneFbo = 0, sceneCol = 0, sceneDepth = 0, postFbo = 0, postCol = 0;
+  int postW = 0, postH = 0;
+  void ensurePostTarget(int w, int h);
   int sceneW = 0, sceneH = 0;
   float stepT = 0.0f;
   bool usedAssets = false;
@@ -1409,7 +1480,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
   glUniform3f(glGetUniformLocation(propProg, "uTorchPos"), pos.x, pos.y - 0.12f, pos.z);
   glUniform3f(glGetUniformLocation(propProg, "uTorchDir"), fwd.x, fwd.y, fwd.z);
   glUniform3f(glGetUniformLocation(propProg, "uMoonDir"), -0.35f, 0.42f, -0.84f);
-  glUniform3f(glGetUniformLocation(propProg, "uFogColor"), 0.012f, 0.020f, 0.032f);
+  glUniform3f(glGetUniformLocation(propProg, "uFogColor"), 0.004f, 0.007f, 0.012f);
   glUniform1f(glGetUniformLocation(propProg, "uTorchOn"), torchOn ? 1.0f : 0.0f);
   glUniform1f(glGetUniformLocation(propProg, "uTorchRange"), 22.0f);
   glUniform1f(glGetUniformLocation(propProg, "uFogNear"), 2.0f);
@@ -1760,6 +1831,70 @@ void Game::ensureSceneTarget(int w, int h){
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
+void Game::ensurePostTarget(int w, int h){
+  // the effect pass runs at the scene resolution, not the window's, so render scale still buys
+  // speed on a weak GPU. One extra blit is cheaper than a full-resolution pass.
+  if(w == postW && h == postH && postFbo) return;
+  postW = w; postH = h;
+  if(!postFbo){ glGenFramebuffers(1, &postFbo); glGenTextures(1, &postCol); }
+  glBindTexture(GL_TEXTURE_2D, postCol);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glBindFramebuffer(GL_FRAMEBUFFER, postFbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, postCol, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void Game::ensureDevTarget(int w, int h){
+  if(w == devW && h == devH && devFbo) return;
+  devW = w; devH = h;
+  if(!devFbo){ glGenFramebuffers(1, &devFbo); glGenTextures(1, &devCol); }
+  glBindTexture(GL_TEXTURE_2D, devCol);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glBindFramebuffer(GL_FRAMEBUFFER, devFbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, devCol, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void Game::drawDevice3D(){
+  // hang the panel in front of the eye: tilted in towards the middle of the screen, and it
+  // carries the head bob, so it moves with him instead of sitting on the glass
+  float bx = bobX * 0.55f, by = (bobY + landDip) * 0.45f;
+  float dist = 0.46f;
+  Vec3 c = lastEye + lastFwd * dist + lastRight * (0.155f + bx) - lastUp * (0.128f - by);
+  float a = 0.30f;                          // swing the screen towards the middle
+  float tilt = 0.10f;                       // and tip the top back a touch
+  Vec3 r2 = lastRight * std::cos(a) + lastFwd * std::sin(a);
+  Vec3 u2 = lastUp * std::cos(tilt) + lastFwd * std::sin(tilt);
+  float w = 0.285f, h = 0.293f;             // metres: 362 x 372 panel
+  Vec3 tl = c - r2 * (w * 0.5f) + u2 * (h * 0.5f);
+  Vec3 tr = c + r2 * (w * 0.5f) + u2 * (h * 0.5f);
+  Vec3 br = c + r2 * (w * 0.5f) - u2 * (h * 0.5f);
+  Vec3 bl = c - r2 * (w * 0.5f) - u2 * (h * 0.5f);
+  // the render target's origin is bottom-left, so the top corners take v=1
+  float v[30] = {
+    tl.x, tl.y, tl.z, 0.0f, 1.0f,  tr.x, tr.y, tr.z, 1.0f, 1.0f,  br.x, br.y, br.z, 1.0f, 0.0f,
+    tl.x, tl.y, tl.z, 0.0f, 1.0f,  br.x, br.y, br.z, 1.0f, 0.0f,  bl.x, bl.y, bl.z, 0.0f, 0.0f };
+  glUseProgram(devProg);
+  glUniformMatrix4fv(glGetUniformLocation(devProg, "uVP"), 1, GL_FALSE, lastVP.m);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, devCol);
+  glUniform1i(glGetUniformLocation(devProg, "uTex"), 0);
+  glDisable(GL_DEPTH_TEST);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glBindVertexArray(devVao);
+  glBindBuffer(GL_ARRAY_BUFFER, devVbo);
+  glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof v, v);
+  glDrawArrays(GL_TRIANGLES, 0, 6);
+  glBindVertexArray(0);
+  glDisable(GL_BLEND);
+  glEnable(GL_DEPTH_TEST);
+}
+
 void Game::ensureMsTarget(int w, int h){
   if(w == msW && h == msH && msFbo) return;
   msW = w; msH = h;
@@ -1800,6 +1935,7 @@ void Game::render(){
   ensureSceneTarget(rw, rh);
   Mat4 proj = Mat4::perspective(st.fov, (float)rw / (float)rh, 0.06f, st.fogFar + 8.0f);
   Mat4 vp = proj * view;
+  lastVP = vp; lastEye = eye; lastRight = right; lastUp = up; lastFwd = fwd;
   frustum.fromMatrix(vp);
 
   if(st.aa){ ensureMsTarget(rw, rh); glBindFramebuffer(GL_FRAMEBUFFER, msFbo); }
@@ -1832,7 +1968,7 @@ void Game::render(){
   glUniform3f(glGetUniformLocation(worldProg, "uTorchPos"), torchPos.x, torchPos.y - 0.12f, torchPos.z);
   glUniform3f(glGetUniformLocation(worldProg, "uTorchDir"), fwd.x, fwd.y, fwd.z);
   glUniform3f(glGetUniformLocation(worldProg, "uMoonDir"), moonDir.x, moonDir.y, moonDir.z);
-  glUniform3f(glGetUniformLocation(worldProg, "uFogColor"), 0.012f, 0.020f, 0.032f);
+  glUniform3f(glGetUniformLocation(worldProg, "uFogColor"), 0.004f, 0.007f, 0.012f);
   glUniform1f(glGetUniformLocation(worldProg, "uTorchOn"), (torchOn && state != 0) ? 1.0f : 0.0f);
   glUniform1f(glGetUniformLocation(worldProg, "uTorchRange"), 22.0f);
   glUniform1f(glGetUniformLocation(worldProg, "uFogNear"), 2.0f);
@@ -1870,11 +2006,41 @@ void Game::render(){
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sceneFbo);
     glBlitFramebuffer(0, 0, rw, rh, 0, 0, rw, rh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   }
-  // upscale the scaled render target to the window, then draw the HUD at full resolution
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, sceneFbo);
-  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, p->targetFbo());
-  glBlitFramebuffer(0, 0, rw, rh, 0, 0, p->width, p->height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-  glBindFramebuffer(GL_FRAMEBUFFER, p->targetFbo());
+  // upscale the scaled render target to the window, then draw the HUD at full resolution.
+  // With any screen effect on, the upscale happens inside the effect pass instead.
+  if(st.anyFx()){
+    ensurePostTarget(rw, rh);
+    glBindFramebuffer(GL_FRAMEBUFFER, postFbo);
+    glViewport(0, 0, rw, rh);
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(fxProg);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, sceneCol);
+    glUniform1i(glGetUniformLocation(fxProg, "uScene"), 0);
+    glUniform1f(glGetUniformLocation(fxProg, "uTime"), timeSec);
+    glUniform1f(glGetUniformLocation(fxProg, "uAspect"), (float)rw / (float)std::max(1, rh));
+    glUniform1f(glGetUniformLocation(fxProg, "uCurve"), st.fxOn[7] ? st.fxAmt[7] : 0.0f);
+    glUniform1f(glGetUniformLocation(fxProg, "uVig"), st.fxOn[0] ? st.fxAmt[0] : 0.0f);
+    glUniform1f(glGetUniformLocation(fxProg, "uChroma"), st.fxOn[1] ? st.fxAmt[1] : 0.0f);
+    glUniform1f(glGetUniformLocation(fxProg, "uGrain"), st.fxOn[2] ? st.fxAmt[2] : 0.0f);
+    glUniform1f(glGetUniformLocation(fxProg, "uFog"), st.fxOn[3] ? st.fxAmt[3] : 0.0f);
+    glUniform1f(glGetUniformLocation(fxProg, "uGrade"), st.fxOn[4] ? st.fxAmt[4] : 0.0f);
+    glUniform1f(glGetUniformLocation(fxProg, "uVhs"), st.fxOn[5] ? st.fxAmt[5] : 0.0f);
+    glUniform1f(glGetUniformLocation(fxProg, "uBloom"), st.fxOn[6] ? st.fxAmt[6] : 0.0f);
+    glBindVertexArray(skyVao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, postFbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, p->targetFbo());
+    glBlitFramebuffer(0, 0, rw, rh, 0, 0, p->width, p->height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glBindFramebuffer(GL_FRAMEBUFFER, p->targetFbo());
+  } else {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, sceneFbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, p->targetFbo());
+    glBlitFramebuffer(0, 0, rw, rh, 0, 0, p->width, p->height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glBindFramebuffer(GL_FRAMEBUFFER, p->targetFbo());
+  }
   glViewport(0, 0, p->width, p->height);
 
   drawHud();
@@ -1994,19 +2160,21 @@ void Game::drawDevice(float W, float H){
   float dx = W - dw - 26.0f, dy = H - dh - 20.0f;
   // body: dark shell, a lighter rim, a shadow under it
   for(int k = 7; k >= 1; k--) ui.quad(dx - (float)k * 3.0f, dy + 10.0f - (float)k * 3.0f, dw + (float)k * 6.0f, dh + (float)k * 6.0f, 0, 0, 0, 0.05f);
-  ui.quad(dx, dy, dw, dh, 0.043f, 0.043f, 0.051f, 1.0f);
-  ui.quad(dx + 3, dy + 3, dw - 6, 10, 0.086f, 0.086f, 0.098f, 1.0f);
-  ui.frame(dx, dy, dw, dh, 1.0f, 0.157f, 0.157f, 0.176f, 1.0f);
+  ui.quad(dx, dy, dw, dh, 0.062f, 0.070f, 0.055f, 1.0f);          // olive shell
+  ui.quad(dx + 3, dy + 3, dw - 6, 10, 0.115f, 0.126f, 0.100f, 1.0f); // lighter top plate
+  ui.frame(dx, dy, dw, dh, 1.0f, 0.165f, 0.180f, 0.140f, 1.0f);
+  ui.quad(dx + 8, dy + dh - 20, dw - 16, 2, 0.130f, 0.142f, 0.112f, 1.0f);   // a seam across the foot
   // grip ridges down the left edge, two screws, a speaker grille at the bottom
-  for(int i = 0; i < 7; i++) ui.quad(dx + 6, dy + 70.0f + (float)i * 22.0f, 5.0f, 12.0f, 0.106f, 0.106f, 0.122f, 1.0f);
-  ui.disc(dx + 14, dy + 20, 2.2f, 0.180f, 0.180f, 0.196f, 1.0f, 12);
-  ui.disc(dx + dw - 14, dy + 20, 2.2f, 0.180f, 0.180f, 0.196f, 1.0f, 12);
-  for(int i = 0; i < 9; i++) ui.quad(dx + dw * 0.5f - 36.0f + (float)i * 8.0f, dy + dh - 12.0f, 4.0f, 4.0f, 0.086f, 0.086f, 0.098f, 1.0f);
+  for(int i = 0; i < 7; i++) ui.quad(dx + 6, dy + 70.0f + (float)i * 22.0f, 5.0f, 12.0f, 0.140f, 0.152f, 0.120f, 1.0f);
+  ui.disc(dx + 14, dy + 20, 2.2f, 0.230f, 0.240f, 0.200f, 1.0f, 12);
+  ui.disc(dx + dw - 14, dy + 20, 2.2f, 0.230f, 0.240f, 0.200f, 1.0f, 12);
+  ui.disc(dx + 26, dy + 12, 2.6f, 0.949f, 0.784f, 0.376f, 1.0f, 12);           // power LED
+  for(int i = 0; i < 9; i++) ui.quad(dx + dw * 0.5f - 36.0f + (float)i * 8.0f, dy + dh - 12.0f, 4.0f, 4.0f, 0.115f, 0.126f, 0.100f, 1.0f);
   // screen
   float sx = dx + 16.0f, sy = dy + 34.0f, sw = dw - 32.0f, sh = dh - 84.0f;
-  ui.quad(sx, sy, sw, sh, 0.020f, 0.016f, 0.031f, 1.0f);
-  ui.frame(sx, sy, sw, sh, 1.0f, 0.267f, 0.196f, 0.353f, 1.0f);
-  ui.quad(sx + 1, sy + 1, sw - 2, 1, 0.353f, 0.267f, 0.451f, 0.35f);
+  ui.quad(sx, sy, sw, sh, 0.012f, 0.030f, 0.018f, 1.0f);
+  ui.frame(sx, sy, sw, sh, 1.0f, 0.243f, 0.412f, 0.263f, 1.0f);
+  ui.quad(sx + 1, sy + 1, sw - 2, 1, 0.360f, 0.600f, 0.380f, 0.28f);
 
   // ---- header: heading arrow, and the two counts
   float hx = sx + 10.0f, hy = sy + 8.0f;
@@ -2030,7 +2198,7 @@ void Game::drawDevice(float W, float H){
     ui.quad(bxx + 18.0f, byy + 3.0f, 2.0f, 4.0f, 0.502f, 0.667f, 0.478f, 1.0f);
     ui.quad(bxx + 2.0f, byy + 2.0f, 14.0f * clampf(battery, 0.0f, 1.0f), 6.0f, 0.667f, 0.902f, 0.647f, 1.0f);
   }
-  ui.quad(sx + 8, sy + 46, sw - 16, 1, 0.204f, 0.157f, 0.278f, 1.0f);
+  ui.quad(sx + 8, sy + 46, sw - 16, 1, 0.180f, 0.300f, 0.200f, 1.0f);
 
   // ---- the scanner: a window of cells around the player, nothing further
   const int R = 11;
@@ -2039,13 +2207,13 @@ void Game::drawDevice(float W, float H){
   float ox = mx0 + (mw - cs * (float)(2 * R + 1)) * 0.5f;
   float oy = my0 + (mh - cs * (float)(2 * R + 1)) * 0.5f;
   int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
-  ui.quad(ox, oy, cs * (float)(2 * R + 1), cs * (float)(2 * R + 1), 0.012f, 0.008f, 0.024f, 1.0f);
+  ui.quad(ox, oy, cs * (float)(2 * R + 1), cs * (float)(2 * R + 1), 0.008f, 0.020f, 0.012f, 1.0f);
   for(int z = pcz - R; z <= pcz + R; z++)
     for(int x = pcx - R; x <= pcx + R; x++){
       if(x < 0 || z < 0 || x >= maze.W || z >= maze.H) continue;
       if(maze.grid[maze.idx(x, z)] != 1) continue;
       float px = ox + (float)(x - (pcx - R)) * cs, py = oy + (float)(z - (pcz - R)) * cs;
-      ui.quad(px, py, cs + 0.4f, cs + 0.4f, 0.416f, 0.278f, 0.545f, 1.0f);
+      ui.quad(px, py, cs + 0.4f, cs + 0.4f, 0.196f, 0.412f, 0.243f, 1.0f);
     }
   // the player, a small arrow at the middle
   float ccx = ox + cs * (float)R + cs * 0.5f, ccy = oy + cs * (float)R + cs * 0.5f;
@@ -2068,6 +2236,25 @@ void Game::drawDevice(float W, float H){
       arrows++;
     }
   }
+  // hunters: shown on the device only on EASY, NORMAL and HARD, where the difficulty is
+  // meant to help you find them. Nightmare and Hell leave you on your own.
+  if(diffSel >= 1 && diffSel <= 3){
+    for(auto& mn : monsters){
+      int hx2 = (int)(mn.x / CELL), hz2 = (int)(mn.z / CELL);
+      if(std::abs(hx2 - pcx) <= R && std::abs(hz2 - pcz) <= R){
+        float px = ox + (float)(hx2 - (pcx - R)) * cs + cs * 0.5f;
+        float py = oy + (float)(hz2 - (pcz - R)) * cs + cs * 0.5f;
+        float r0 = std::max(2.6f, cs * 0.42f);
+        ui.tri(px, py - r0, r0, 3.14159265f, 0.898f, 0.243f, 0.278f, 1.0f);
+        ui.tri(px, py + r0, r0, 0.0f, 0.898f, 0.243f, 0.278f, 1.0f);
+      } else {
+        float ax = mn.x - pos.x, az = mn.z - pos.z;
+        float ang = std::atan2(ax, -az);
+        float rr = edge - 5.0f;
+        ui.tri(ccx + std::sin(ang) * rr, ccy - std::cos(ang) * rr, 6.0f, ang, 0.898f, 0.243f, 0.278f, 0.95f);
+      }
+    }
+  }
   // the way out: red dot in range, red arrow on the edge when it is not
   {
     int ex = maze.exitX, ez = maze.exitZ;
@@ -2084,7 +2271,7 @@ void Game::drawDevice(float W, float H){
   // ---- footer
   char fb[64];
   snprintf(fb, sizeof fb, "KEYS %d/%d   -   TAB - PUT IT AWAY", keysTaken, keysNeeded);
-  ui.textTrackedCentered(dx + dw * 0.5f, dy + dh - 44.0f, fb, PXS(9.0f), 1.4f, 0.396f, 0.353f, 0.451f);
+  ui.textTrackedCentered(dx + dw * 0.5f, dy + dh - 44.0f, fb, PXS(9.0f), 1.4f, 0.380f, 0.470f, 0.390f);
 }
 
 void Game::statChip(float x, float y, float w, const char* val, const char* lab){
@@ -2320,7 +2507,7 @@ void Game::drawScreenState(float W, float H){
       if(!any) snprintf(line, sizeof line, "NO BEST TIME YET");
       ui.textTrackedCentered(W * 0.5f, by + 4.0f * 56.0f + 26.0f, line, PXS(10.5f), 1.5f, 0.400f, 0.451f, 0.490f);
     }
-    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.16.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.17.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -2592,7 +2779,19 @@ void Game::drawScreenState(float W, float H){
       ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 28.0f, "CLICK OR ESC - PUT IT DOWN", PXS(10.5f), 1.2f, 0.416f, 0.376f, 0.314f);
     }
     ui.flush(p->width, p->height);
-    if(mapOpen) drawDevice(W, H);
+    if(mapOpen){
+      // draw the panel into its own texture, then hang it in front of the camera as a quad
+      ensureDevTarget(362, 372);
+      glBindFramebuffer(GL_FRAMEBUFFER, devFbo);
+      glViewport(0, 0, 362, 372);
+      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+      glClear(GL_COLOR_BUFFER_BIT);
+      drawDevice(362.0f, 372.0f);
+      ui.flush(362, 372);
+      glBindFramebuffer(GL_FRAMEBUFFER, p->targetFbo());
+      glViewport(0, 0, p->width, p->height);
+      drawDevice3D();
+    }
     ui.flush(p->width, p->height);
     // ---- #breathOverlay
     ui.flush(p->width, p->height);
@@ -2820,6 +3019,18 @@ void Game::init(Platform* pl){
   worldProg = uiLink(WORLD_VS, WORLD_FS);
   propProg = uiLink(PROP_VS, WORLD_FS);
   skyProg = uiLink(SKY_VS, SKY_FS);
+  fxProg = uiLink(SKY_VS, FX_FS);
+  devProg = uiLink(DEV_VS, DEV_FS);
+  {
+    glGenVertexArrays(1, &devVao);
+    glGenBuffers(1, &devVbo);
+    glBindVertexArray(devVao);
+    glBindBuffer(GL_ARRAY_BUFFER, devVbo);
+    glBufferData(GL_ARRAY_BUFFER, 6 * 5 * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
+    glBindVertexArray(0);
+  }
   {
     const float V[] = {
       -0.5f,-0.5f,-0.5f, 0,0,-1, 0,0,  0.5f,-0.5f,-0.5f, 0,0,-1, 1,0,  0.5f,0.5f,-0.5f, 0,0,-1, 1,1,
@@ -2892,7 +3103,8 @@ static int tabRows(int tab){
     case 0: return 9;   // preset, render scale, GUI scale, distance, fov, brightness, antialiasing, fullscreen, reset
     case 1: return 4;   // master, effects, monster, test
     case 2: return A_COUNT + 2;   // bindings, sensitivity, invert
-    default: return 4;  // bob, crosshair, fps, reset
+    case 3: return 4;  // bob, crosshair, fps, reset
+    default: return 9; // the eight screen effects, then reset
   }
 }
 
@@ -2904,7 +3116,7 @@ void Game::settingsInput(){
     for(int b = 0; b < 3; b++) if(p->in.mousePressed[b]){ st.bind(rebindAction, -(b + 1)); rebindAction = -1; saveCfg(); return; }
     return;
   }
-  if(p->in.pressed[KEY_TAB]){ setTab = (setTab + 1) % 4; setRow = 0; return; }
+  if(p->in.pressed[KEY_TAB]){ setTab = (setTab + 1) % 5; setRow = 0; return; }
   if(p->in.pressed[KEY_ESC]){ st.clampAll(); saveCfg(); state = settingsReturn; return; }
   if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) setRow = (setRow + 1) % rows;
   if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) setRow = (setRow + rows - 1) % rows;
@@ -2933,6 +3145,14 @@ void Game::settingsInput(){
     if(setRow < A_COUNT){ if(enter) rebindAction = setRow; }
     else if(setRow == A_COUNT && dir){ st.sens = clampf(st.sens + dir * 5.0f, 20.0f, 200.0f); saveCfg(); }
     else if(setRow == A_COUNT + 1 && (enter || dir)){ st.invertY = !st.invertY; saveCfg(); }
+  } else if(setTab == 4){
+    if(setRow < Settings::FX_COUNT){
+      if(enter){ st.fxOn[setRow] = st.fxOn[setRow] ? 0 : 1; saveCfg(); }
+      else if(dir){
+        if(!st.fxOn[setRow]){ st.fxOn[setRow] = 1; saveCfg(); }
+        else { st.fxAmt[setRow] = clampf(st.fxAmt[setRow] + dir * 0.05f, 0.05f, 1.0f); saveCfg(); }
+      }
+    } else if(enter){ st.defaults(); saveCfg(); }
   } else {
     if(setRow == 0 && (enter || dir)){ st.bob = !st.bob; saveCfg(); }
     else if(setRow == 1 && (enter || dir)){ st.crosshair = !st.crosshair; saveCfg(); }
@@ -2959,12 +3179,12 @@ void Game::drawSettings(){
   ui.textTracked(px + pw - 22 - ui.trackedWidth(buf, PXS(9.5f), 2.2f), py + 22, buf, PXS(9.5f), 2.2f, 0.302f, 0.349f, 0.384f);
   ui.quad(px + 1, py + 48, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
   // .tabs
-  const char* tabs[4] = { "GRAPHICS", "AUDIO", "CONTROLS", "GAMEPLAY" };
+  const char* tabs[5] = { "GRAPHICS", "AUDIO", "CONTROLS", "GAMEPLAY", "EFFECTS" };
   ui.quad(px + 1, py + 49, pw - 2, 40, 0, 0, 0, 0.25f);
   {
     float tx = px + 14, onX = tx + 18, onW = 100.0f;
-    float txa[4], twa[4];
-    for(int i = 0; i < 4; i++){
+    float txa[5], twa[5];
+    for(int i = 0; i < 5; i++){
       float tw = ui.trackedWidth(tabs[i], PXS(10.5f), 2.6f) + 36.0f;
       txa[i] = tx; twa[i] = tw;
       tx += tw + 2;
@@ -2975,7 +3195,7 @@ void Game::drawSettings(){
     if(tabAnimX < -0.5f){ tabAnimX = onX; tabAnimW = onW; }
     if(tabSlideHold){ tabAnimX = txa[0] + 18.0f + (onX - txa[0] - 18.0f) * 0.45f; tabAnimW = onW; }
     tabAnimX += (onX - tabAnimX) * k; tabAnimW += (onW - tabAnimW) * k;
-    for(int i = 0; i < 4; i++){
+    for(int i = 0; i < 5; i++){
       float tw = twa[i], ttx = txa[i];
       bool hov = hit(ttx, py + 49, tw, 40);
       if(hov && clickNow){ setTab = i; setRow = 0; }
@@ -3006,7 +3226,7 @@ void Game::drawSettings(){
     const char* label = "";
     char val[96] = "";
     float slider = -1.0f;
-    bool toggle = false, isKey = false;
+    bool toggle = false, isKey = false, pillOn = false;
     if(setTab == 0){
       const char* lb[9] = { "QUALITY PRESET", "RENDER SCALE", "GUI SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "FULLSCREEN", "RESET DEFAULTS" };
       label = lb[r];
@@ -3040,6 +3260,16 @@ void Game::drawSettings(){
         toggle = true;
         snprintf(val, sizeof val, "%s", st.invertY ? "ON" : "OFF");
       }
+    } else if(setTab == 4){
+      const char* lb[8] = { "VIGNETTE", "CHROMATIC ABERRATION", "FILM GRAIN", "LOW FOG",
+                            "COLD COLOUR GRADE", "VHS GLITCH", "BLOOM", "SCREEN CURVATURE" };
+      if(r < 8){
+        label = lb[r];
+        toggle = true;
+        pillOn = st.fxOn[r] != 0;
+        if(pillOn) snprintf(val, sizeof val, "%d%%", (int)(st.fxAmt[r] * 100.0f + 0.5f));
+        else snprintf(val, sizeof val, "OFF");
+      } else snprintf(val, sizeof val, "ENTER TO RESET");
     } else {
       const char* lb[4] = { "HEAD BOB", "CROSSHAIR", "SHOW FPS", "RESET DEFAULTS" };
       label = lb[r];
@@ -3060,7 +3290,11 @@ void Game::drawSettings(){
       bool onBar = mouseX >= barX - 8.0f && mouseX <= barX + barW + 8.0f;
       if(hovRow && onBar && (clickNow || p->in.mouse[0])) applySlider(setTab, r, (mouseX - barX) / barW);
     } else if(toggle){
-      togglePill(rightEdge - 64.0f, y + 1.0f, val[0] == 'O' && val[1] == 'N');
+      if(setTab == 4 && r < Settings::FX_COUNT && pillOn){
+        // the strength sits left of the switch, so the whole row reads at a glance
+        ui.textTracked(rightEdge - 76.0f - ui.trackedWidth(val, PXS(11.0f), 1.0f), y + 3.0f, val, PXS(11.0f), 1.0f, 0.847f, 0.784f, 0.714f);
+      }
+      togglePill(rightEdge - 64.0f, y + 1.0f, pillOn || (val[0] == 'O' && val[1] == 'N'));
       if(hovRow && clickNow) uiClickRow = r;
     } else if(isKey){
       keyCell(rightEdge - 90.0f, y, 90.0f, val, rebindAction == r);
@@ -3089,6 +3323,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool verifyStage5 = false, noteShot = false, mapShot = false, invShot = false, aaShot = false;
   bool verifyKeys = false, verifyBob = false, verifyDoor = false, behindKeyShot = false;
   bool verifyHunters = false, verifySearch = false, verifyAudio = false, verifyLight = false, torchOffShot = false;
+  int fxAll = -1, fxSolo = -1;
   std::string audioOut = "/tmp/hunter_audio.wav";
   int diffOverride = -1;
   float insertShot = -1.0f;
@@ -3161,6 +3396,9 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-audio")) verifyAudio = true;
     else if(!strcmp(argv[i], "--verify-light")) verifyLight = true;
     else if(!strcmp(argv[i], "--torch-off")) torchOffShot = true;
+    else if(!strcmp(argv[i], "--fx-all")) fxAll = 1;
+    else if(!strcmp(argv[i], "--fx-none")) fxAll = 0;
+    else if(!strcmp(argv[i], "--fx-solo") && i + 1 < argc) fxSolo = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--audio-out") && i + 1 < argc) audioOut = argv[++i];
     else if(!strcmp(argv[i], "--behind-key")) behindKeyShot = true;
     else if(!strcmp(argv[i], "--insert") && i + 1 < argc) insertShot = (float)atof(argv[++i]);
@@ -3202,6 +3440,11 @@ int gameRun(Platform* p, int argc, char** argv){
   if(diffScreen) g.state = 3;
   if(modesShot) g.state = 9;
   if(controlsShot) g.state = 8;
+  if(fxAll >= 0){ for(int i = 0; i < Settings::FX_COUNT; i++) g.st.fxOn[i] = fxAll; }
+  if(fxSolo >= 0 && fxSolo < Settings::FX_COUNT){
+    for(int i = 0; i < Settings::FX_COUNT; i++) g.st.fxOn[i] = (i == fxSolo) ? 1 : 0;
+    if(g.st.fxAmt[fxSolo] < 0.05f) g.st.fxAmt[fxSolo] = 0.6f;
+  }
   if(pauseSelOverride >= 0) g.pauseSel = pauseSelOverride;
   if(endSelOverride >= 0) g.endSel = endSelOverride;
   if(autorun){ if(haveSeed) g.startRun(true); else g.startRun(); }
@@ -3710,14 +3953,14 @@ int gameRun(Platform* p, int argc, char** argv){
       col = col * 1.18f;
       return col / (col + 0.62f);
     };
-    auto poolAt = [](float d){ return 0.55f / (1.0f + 1.25f * d * d) * 0.65f; };
+    auto poolAt = [](float d){ return 0.34f / (1.0f + 2.30f * d * d) * 0.65f; };
     auto spotAt = [](float d){ float a = 1.0f / (1.0f + 0.07f * d * d); float sp = a * 4.4f; return sp / (1.0f + sp * 0.45f); };
     fprintf(stderr, "verify-light A: down the beam, torch on\n  dist   old    new\n");
     float oldReach = 0, newReach = 0;
     for(int i = 1; i <= 24; i++){
       float d = (float)i;
       float o = lum(0.5f, 0.42f * 0.55f, spotAt(d), 0.0f);
-      float n = lum(0.5f, 0.42f * 0.10f, spotAt(d), poolAt(d));
+      float n = lum(0.5f, 0.42f * 0.035f, spotAt(d), poolAt(d));
       if(i <= 6 || i % 3 == 0) fprintf(stderr, "  %3.0f m  %.3f  %.3f\n", d, o, n);
       if(o > 0.055f) oldReach = d;
       if(n > 0.055f) newReach = d;
@@ -3727,7 +3970,7 @@ int gameRun(Platform* p, int argc, char** argv){
     for(int i = 1; i <= 10; i++){
       float d = (float)i;
       float o = lum(0.5f, 0.42f * 0.55f, 0.0f, 0.0f);
-      float nOn = lum(0.5f, 0.42f * 0.10f, 0.0f, poolAt(d));
+      float nOn = lum(0.5f, 0.42f * 0.035f, 0.0f, poolAt(d));
       float nOff = nOn;
       fprintf(stderr, "  %3.0f m   %.3f          %.3f          %.3f\n", d, o, nOn, nOff);
       if(o > 0.055f) oldSide = d;
@@ -3736,8 +3979,8 @@ int gameRun(Platform* p, int argc, char** argv){
     }
     fprintf(stderr, "  beam-lit readable to: old %.0f m, new %.0f m\n", oldReach, newReach);
     fprintf(stderr, "  off-beam readable to: old %.0f m, new %.0f m (torch off %.0f m)\n", oldSide, newSideOn, newSideOff);
-    fprintf(stderr, "  ambient multiplier: %.3f -> %.3f (%.0f%% of what it was)\n",
-            0.42f * 0.55f, 0.42f * 0.10f, (0.42f * 0.10f) / (0.42f * 0.55f) * 100.0f);
+    fprintf(stderr, "  ambient multiplier: %.3f -> %.3f (%.1f%% of what it was)\n",
+            0.42f * 0.55f, 0.42f * 0.035f, (0.42f * 0.035f) / (0.42f * 0.55f) * 100.0f);
     return 0;
   }
   if(verifySearch){
