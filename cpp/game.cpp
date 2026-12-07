@@ -712,6 +712,7 @@ struct Game {
   bool settingsInit = false; float applyFlash = 0.0f;
   void applySettings();
   float mouseX = 0, mouseY = 0;    // framebuffer pixels, for the mouse-driven menus
+  float presetArrowC[4] = {-1,-1,-1,-1};   // the two preset arrows, centres, recorded as they are drawn
   bool clickNow = false;
   int uiClickRow = -1;             // a settings row the mouse clicked, consumed by settingsInput
   GLuint sceneFbo = 0, sceneCol = 0, sceneDepth = 0, postFbo = 0, postCol = 0;
@@ -3246,7 +3247,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.16", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.17", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -4077,6 +4078,32 @@ void Game::drawSettings(){
       ui.textTracked(rightEdge - ui.trackedWidth(val, PXS(11.0f), 1.0f), y + 3.0f, val, PXS(11.0f), 1.0f, 0.847f, 0.784f, 0.714f);
       bool onBar = mouseX >= barX - 8.0f && mouseX <= barX + barW + 8.0f;
       if(hovRow && onBar && (clickNow || p->in.mouse[0])) applySlider(setTab, r, (mouseX - barX) / barW);
+    } else if(setTab == 0 && r == 0){
+      // two arrows either side of the preset name, so the preset can be stepped with the mouse
+      // instead of hunting for the arrow keys. Clicking one wraps round the five presets.
+      // both arrows sit at fixed spots and the name is right-aligned in a fixed box between them,
+      // so stepping from HIGH to DEFAULT does not make the arrows jump under the pointer
+      const float ah = 24.0f, aw = 24.0f, boxW = 110.0f;
+      float rxc = rightEdge - aw * 0.5f;
+      float boxR = rxc - aw * 0.5f - 10.0f;
+      float vxc = boxR - ui.trackedWidth(val, PXS(11.0f), 1.0f);
+      float lxc = boxR - boxW - 10.0f - aw * 0.5f;
+      float ayc = y + 9.0f;
+      presetArrowC[0] = lxc; presetArrowC[1] = ayc; presetArrowC[2] = rxc; presetArrowC[3] = ayc;
+      auto arrowBtn = [&](float cx, bool leftSide){
+        bool hov = mouseX >= cx - aw * 0.5f && mouseX <= cx + aw * 0.5f &&
+                   mouseY >= ayc - ah * 0.5f && mouseY <= ayc + ah * 0.5f;
+        ui.quad(cx - aw * 0.5f, ayc - ah * 0.5f, aw, ah, 1.0f, 1.0f, 1.0f, hov ? 0.10f : 0.045f);
+        ui.frame(cx - aw * 0.5f, ayc - ah * 0.5f, aw, ah, 1.0f, AMB_R, AMB_G, AMB_B, hov ? 0.85f : 0.35f);
+        ui.textTrackedCentered(cx, ayc - 8.0f, leftSide ? "<" : ">", PXS(16.0f), 0.0f,
+                               hov ? 1.00f : 0.90f, hov ? 0.95f : 0.85f, hov ? 0.88f : 0.80f);
+        if(hov && clickNow) pend.applyPreset((pend.preset + (leftSide ? -1 : 1) + PRESET_COUNT) % PRESET_COUNT);
+        return hov;
+      };
+      bool hovL = arrowBtn(lxc, true);
+      ui.textTracked(vxc, y + 3.0f, val, PXS(11.0f), 1.0f, 0.847f, 0.784f, 0.714f);
+      bool hovR = arrowBtn(rxc, false);
+      if(hovRow && clickNow && !hovL && !hovR) uiClickRow = r;
     } else if(toggle){
       togglePill(rightEdge - 64.0f, y + 1.0f, pillOn || (val[0] == 'O' && val[1] == 'N'));
       if(hovRow && clickNow) uiClickRow = r;
@@ -4156,6 +4183,7 @@ int gameRun(Platform* p, int argc, char** argv){
   const char* dumpCues = nullptr;
   const char* dumpRingPath = nullptr;
   bool verifyTimer = false;
+  bool verifyPresetArrows = false;
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
   bool atNoteShot = false, atDoorShot = false, doorOpenShot = false;
   bool verifyInteract = false, verifyMap = false, verifyHunter = false, calmShot = false, mazeStatsShot = false;
@@ -4207,6 +4235,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--dump-cues") && i + 1 < argc) dumpCues = argv[++i];
     else if(!strcmp(argv[i], "--dump-ring") && i + 1 < argc) dumpRingPath = argv[++i];
     else if(!strcmp(argv[i], "--verify-timer")) verifyTimer = true;
+    else if(!strcmp(argv[i], "--verify-preset-arrows")) verifyPresetArrows = true;
     else if(!strcmp(argv[i], "--mouse") && i + 2 < argc){ mouseAt = true; mousePX = (float)atof(argv[++i]); mousePY = (float)atof(argv[++i]); }
     else if(!strcmp(argv[i], "--click")) clickAt = true;
     else if(!strcmp(argv[i], "--click2") && i + 2 < argc){ click2At = true; click2PX = (float)atof(argv[++i]); click2PY = (float)atof(argv[++i]); }
@@ -4277,6 +4306,28 @@ int gameRun(Platform* p, int argc, char** argv){
   if(dumpSteps){
     bool ok = g.audio.dumpFootsteps(dumpSteps);
     fprintf(stderr, "dump-steps: %s -> %s\n", ok ? "wrote" : "FAILED", dumpSteps);
+    return 0;
+  }
+  if(verifyPresetArrows){
+    g.startRun(true);
+    g.st.applyPreset(2); g.pend = g.st;
+    g.state = 6; g.setTab = 0; g.setRow = 0; g.settingsInit = true;
+    auto drawWithMouse = [&](float mx, float my, bool click){
+      g.mouseX = mx; g.mouseY = my; g.clickNow = click;
+      g.drawSettings();
+      g.clickNow = false;
+    };
+    drawWithMouse(-100.0f, -100.0f, false);          // lay the row out, no pointer on it
+    float lx = g.presetArrowC[0], ly = g.presetArrowC[1], rx = g.presetArrowC[2], ry = g.presetArrowC[3];
+    int p0 = g.pend.preset;
+    drawWithMouse(rx, ry, true);  int p1 = g.pend.preset;
+    drawWithMouse(rx, ry, true);  int p2 = g.pend.preset;
+    drawWithMouse(lx, ly, true);  int p3 = g.pend.preset;
+    drawWithMouse(lx, ly, true);  int p4 = g.pend.preset;
+    drawWithMouse(lx, ly, true);  int p5 = g.pend.preset;
+    drawWithMouse(200.0f, 20.0f, true); int p6 = g.pend.preset;   // a click away from the arrows
+    fprintf(stderr, "verify-preset-arrows: left arrow at (%.1f,%.1f), right arrow at (%.1f,%.1f) | preset %d -> right %d -> right %d -> left %d -> left %d -> left %d -> click elsewhere %d (%s) | step %d, %d, %d, %d, %d, %d\n",
+            lx, ly, rx, ry, p0, p1, p2, p3, p4, p5, p6, PRESET_NAMES[g.pend.preset], p1 - p0, p2 - p1, p3 - p2, p4 - p3, p5 - p4, p6 - p5);
     return 0;
   }
   if(dumpRingPath){
