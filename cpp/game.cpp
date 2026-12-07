@@ -504,6 +504,7 @@ static const Diff DIFFS[6] = {
 
 // noise radii, straight from the web build's NOISE table
 static float g_shotNoise = -1.0f;        // capture hook: hold the noise meter at a level
+static bool g_aimAtMonster = false;      // capture hook: keep the camera on the nearest hunter
 static const float NOISE_WALK = 4.5f, NOISE_RUN = 10.0f, NOISE_CROUCH = 1.6f,
                    NOISE_JUMP = 6.0f, NOISE_LAND = 7.5f, NOISE_DROP = 9.0f;
 
@@ -3189,6 +3190,7 @@ void Game::init(Platform* pl){
   objLoad(g_assetRoot + "assets/models/bat.obj", monMesh[1]);
   objLoad(g_assetRoot + "assets/models/slime.obj", monMesh[2]);
   skelLoad(g_assetRoot + "assets/models/hunter.skel", skelHunter);
+  fprintf(stderr, "asset hunter.skel ok=%d verts=%d tris=%d joints=%d anims=%d [%s|%s|%s|%s] h=%.2f\n", (int)skelHunter.ok, skelHunter.vertCount, skelHunter.indexCount / 3, skelHunter.jointCount, skelHunter.animCount, skelHunter.anims[0].name, skelHunter.anims[1].name, skelHunter.anims[2].name, skelHunter.anims[3].name, skelHunter.height);
   skelLoad(g_assetRoot + "assets/models/bat.skel", skelBat);
   skelLoad(g_assetRoot + "assets/models/slime.skel", skelSlime);
   hunterTex = texFromFile("assets/models/hunter.png", metalTex);
@@ -3728,19 +3730,20 @@ int gameRun(Platform* p, int argc, char** argv){
       // a hunter in its hunting state, a few metres off with a clear line, so the danger flag
       // on the device can be seen working instead of guessed at
       Monster& mn = g.monsters[0];
-      int mx = (int)(mn.x / CELL), mz = (int)(mn.z / CELL);
-      static const int ddx4[4] = { 1, -1, 0, 0 }, ddz4[4] = { 0, 0, 1, -1 };
-      for(int k = 0; k < 4; k++){
-        int x = mx + ddx4[k] * 2, z = mz + ddz4[k] * 2;
-        if(g.maze.isWall(x, z)) continue;
-        g.pos = Vec3((x + 0.5f) * CELL, 1.62f, (z + 0.5f) * CELL);
-        if(losClear(g.maze, x, z, mx, mz)) break;      // two cells off, in its sight
+      // stand the hunter in front of the player, down the corridor he is already facing, so the
+      // camera, the torch cone and the creature are all on the same line
+      float fx = -std::sin(g.yaw), fz = -std::cos(g.yaw);
+      float placed = -1.0f;
+      for(float d = 5.0f; d >= 1.6f; d -= 0.4f){
+        float nx = g.pos.x + fx * d, nz = g.pos.z + fz * d;
+        if(!g.maze.isWall((int)(nx / CELL), (int)(nz / CELL))){ mn.x = nx; mn.z = nz; placed = d; break; }
       }
+      g_aimAtMonster = true;
       mn.state = 1;
       mn.lastSeenX = g.pos.x; mn.lastSeenZ = g.pos.z;
       mn.path.clear(); mn.pathI = 0;
       g.yaw = std::atan2(-(mn.x - g.pos.x), -(mn.z - g.pos.z));
-      fprintf(stderr, "danger-shot: hunter state=%d dist=%.1f\n", mn.state,
+      fprintf(stderr, "danger-shot: hunter state=%d placed=%.1f dist=%.1f\n", mn.state, placed,
               std::sqrt((mn.x - g.pos.x) * (mn.x - g.pos.x) + (mn.z - g.pos.z) * (mn.z - g.pos.z)));
     }
     if(lookDown) g.pitch = -0.55f;

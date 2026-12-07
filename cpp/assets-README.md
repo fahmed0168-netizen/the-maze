@@ -100,19 +100,20 @@ hot-linked; the files ship in `assets/` and are loaded from disk next to the exe
 | `assets/models/grate.obj` | Dungeon floor grate, https://grab3d.com/dl/dungeon-floor-grate/dungeon-floor-grate.glb | Grab3D | CC0 1.0 |
 | `assets/models/keypad.obj` | Sci-fi terminal, https://grab3d.com/models/sci-fi/sci-fi-terminal/ | Grab3D | CC0 1.0 |
 | `assets/models/note.obj` | Newspaper, https://grab3d.com/models/props/newspaper/ | Grab3D | CC0 1.0 |
-| `assets/models/hunter.skel` | KayKit Character Pack: Skeletons, https://kaylousberg.itch.io/kaykit-skeletons - the Skeleton_Warrior character, converted offline to a skinned binary (mesh, 41-joint rig, Idle/Walking_A/Running_A) | Kay Lousberg (kaylousberg.com) | CC0 1.0 |
-| `assets/models/hunter.png` | the same pack's character texture atlas | Kay Lousberg (kaylousberg.com) | CC0 1.0 |
+| `assets/models/hunter.skel` | CreepCreature from the Ultimate Monsters pack, https://quaternius.com/packs/ultimatemonsters.html (file fetched from the CC0 mirror https://raw.githubusercontent.com/511action/descent-3d-assets/HEAD/models/CreepCreature.glb), converted offline to a skinned binary (mesh, 55-joint rig, Idle1/Walk1/Walk2 at 20 fps) | Quaternius (quaternius.com) | CC0 1.0 |
+| `assets/models/hunter.png` | the same pack's base colour texture for that creature, resized 1024 to 256 | Quaternius (quaternius.com) | CC0 1.0 |
 | `assets/models/bat.skel` | Bat, https://poly.pizza/m/hNO9XvjlKa - the same model from Quaternius' LowPoly Animated Monsters pack, https://quaternius.itch.io/lowpoly-animated-monsters, converted offline to a skinned binary (23 joints, Bat_Flying) | Quaternius (quaternius.com) | CC0 1.0 |
 | `assets/models/slime.skel` | Slime, https://poly.pizza/m/LyjSUKHKnh - same pack, converted offline (12 joints, Slime_Idle and Slime_Walk) | Quaternius (quaternius.com) | CC0 1.0 |
 
 The pack's own licence text ships alongside them as `assets/models/LICENSE-Quaternius.txt`.
-The pack's own licence text ships as `assets/models/LICENSE-KayKit.txt`.
+The KayKit pack's licence text ships as `assets/models/LICENSE-KayKit.txt`, and the hunter's own provenance note as `assets/models/LICENCE-hunter.txt`.
 
 All three monsters are real skinned meshes, skinned on the CPU and drawn through the same shader as
 everything else, at 24 fps:
 
-- Skeleton hunter: 6117 vertices, 5934 triangles, 41-joint rig, clips Idle / Walking_A / Running_A,
-  textured with the KayKit atlas.
+- Hunter: 9142 vertices, 15852 triangles, 55-joint rig, clips Idle1 / Walk1 / Walk2 at 20 fps,
+  textured with the pack's 256x256 base colour map. (Before v3.19.5 this was the KayKit skeleton
+  at 6117 vertices and 5934 triangles.)
 - Bat: 2330 vertices, 1046 triangles, 23-joint rig, clip Bat_Flying. Flat colour, no texture.
 - Slime: 2912 vertices, 1440 triangles, 12-joint rig, clips Slime_Idle and Slime_Walk. Flat colour,
   no texture.
