@@ -25,7 +25,7 @@ static const float PLAYER_R = 0.42f;
 // key codes match GLFW's (letters are ASCII); the game never includes GLFW itself
 enum { KEY_A=65, KEY_D=68, KEY_F=70, KEY_S=83, KEY_W=87, KEY_Q=81, KEY_E=69,
        KEY_M=77, KEY_TAB=258, KEY_SPACE=32, KEY_ESC=256, KEY_ENTER=257, KEY_RIGHT=262, KEY_LEFT=263, KEY_DOWN=264, KEY_UP=265, KEY_LSHIFT=340,
-       KEY_F1=290, KEY_F11=300, KEY_LALT=342 };
+       KEY_R=82, KEY_F1=290, KEY_F11=300, KEY_LALT=342 };
 
 struct Rng {
   uint32_t s;
@@ -40,13 +40,16 @@ struct Maze {
   std::vector<uint8_t> grid;      // 1 = wall, 0 = floor
   int spawnX = 1, spawnZ = 1, exitX = 1, exitZ = 1;
   std::vector<int> keyCells, monsterCells, ventCells, batteryCells;
+  struct Room { int x, z, w, h; };
+  std::vector<Room> rooms;        // open halls carved into the layout
   int idx(int x, int z) const { return z * W + x; }
   bool isWall(int x, int z) const { return x < 0 || z < 0 || x >= W || z >= H || grid[idx(x, z)] == 1; }
 };
 
 
 // shape of a generated maze: dead ends, junctions, how much of it loops, and how long the straights are
-struct MazeStats { int deadEnds = 0, junctions = 0, cycles = 0, cells = 0, plazas = 0, maxRun = 0; float avgRun = 0; };
+struct MazeStats { int deadEnds = 0, junctions = 0, cycles = 0, cells = 0, plazas = 0, maxRun = 0;
+                   int rooms = 0, roomCells = 0, minSide = 0, maxSide = 0; float avgRun = 0; };
 static MazeStats mazeStats(const Maze& m){
   MazeStats st;
   int edges = 0;
@@ -65,6 +68,13 @@ static MazeStats mazeStats(const Maze& m){
       if(open == 4) st.plazas++;
     }
   st.cycles = edges / 2 - st.cells + 1;
+  st.rooms = (int)m.rooms.size();
+  for(const auto& r : m.rooms){
+    st.roomCells += r.w * r.h;
+    int lo = std::min(r.w, r.h), hi = std::max(r.w, r.h);
+    if(st.minSide == 0 || lo < st.minSide) st.minSide = lo;
+    if(hi > st.maxSide) st.maxSide = hi;
+  }
   // longest straight corridor: a run of floor cells in one line with walls on both sides
   int total = 0, runs = 0;
   for(int pass = 0; pass < 2; pass++){
@@ -89,7 +99,7 @@ static MazeStats mazeStats(const Maze& m){
   return st;
 }
 
-static float BRAID_P = 0.12f, STUB_P = 0.45f, SIDE_P = 0.0f;
+static float BRAID_P = 0.12f, STUB_P = 0.0f, SIDE_P = 0.0f;   // STUB_P makes one-cell alcoves, i.e. dead ends
 static void generateMaze(Maze& m, uint32_t seed){
   Rng rng(seed);
   m.W = MW; m.H = MH;
@@ -137,6 +147,68 @@ static void generateMaze(Maze& m, uint32_t seed){
         if(!m.isWall(x, z + 1)) floors++;
         if(floors == 1 && rng.next() < STUB_P) m.grid[m.idx(x, z)] = 0;
       }
+  }
+  // 3) open rooms: rectangular halls carved straight through the walls. Carving only removes
+  //    walls, so every room stays connected to the maze through the passages that already
+  //    crossed its outline.
+  m.rooms.clear();
+  {
+    int area = m.W * m.H;
+    int want = std::max(4, area / 450);          // roughly one hall per 450 cells
+    if(want > 20) want = 20;
+    for(int tries = 0; tries < 400 && (int)m.rooms.size() < want; tries++){
+      int rw = rng.range(4, 9), rh = rng.range(4, 9);
+      if(m.W - 4 - rw < 2 || m.H - 4 - rh < 2) break;
+      int rx = rng.range(2, m.W - 2 - rw), rz = rng.range(2, m.H - 2 - rh);
+      bool clash = false;
+      for(const auto& o : m.rooms){
+        if(rx - 1 < o.x + o.w + 1 && rx + rw + 1 > o.x - 1 && rz - 1 < o.z + o.h + 1 && rz + rh + 1 > o.z - 1){ clash = true; break; }
+      }
+      if(clash) continue;
+      if(rx <= 3 && rz <= 3) continue;           // leave the spawn corner alone
+      for(int z = rz; z < rz + rh; z++)
+        for(int x = rx; x < rx + rw; x++) m.grid[m.idx(x, z)] = 0;
+      m.rooms.push_back(Maze::Room{rx, rz, rw, rh});
+    }
+  }
+  // 4) no dead ends: every cell with a single open side gets a wall knocked out. A wall cell that
+  //    would itself become a stub (only one open side) is skipped in favour of one that turns the
+  //    branch into a loop, and the pass repeats until nothing is left to fix.
+  for(int pass = 0; pass < 12; pass++){
+    int fixed = 0;
+    for(int z = 1; z < m.H - 1; z++)
+      for(int x = 1; x < m.W - 1; x++){
+        if(m.grid[m.idx(x, z)] != 0) continue;
+        int open = 0;
+        if(!m.isWall(x + 1, z)) open++;
+        if(!m.isWall(x - 1, z)) open++;
+        if(!m.isWall(x, z + 1)) open++;
+        if(!m.isWall(x, z - 1)) open++;
+        if(open != 1) continue;
+        int order[4] = { 0, 1, 2, 3 };
+        for(int i = 3; i > 0; i--) std::swap(order[i], order[rng.range(0, i)]);
+        int bestW = -1, bestZ = -1, bestScore = -1;
+        for(int k = 0; k < 4; k++){
+          int dx = (order[k] == 0) - (order[k] == 1), dz = (order[k] == 2) - (order[k] == 3);
+          int wx = x + dx, wz = z + dz;
+          if(wx < 1 || wz < 1 || wx > m.W - 2 || wz > m.H - 2) continue;
+          if(m.grid[m.idx(wx, wz)] != 1) continue;
+          // how open would that wall cell be afterwards? 2 or more means a passage, not a stub
+          int nOpen = 0;
+          if(!m.isWall(wx + 1, wz)) nOpen++;
+          if(!m.isWall(wx - 1, wz)) nOpen++;
+          if(!m.isWall(wx, wz + 1)) nOpen++;
+          if(!m.isWall(wx, wz - 1)) nOpen++;
+          int bx = x + 2 * dx, bz = z + 2 * dz;
+          bool beyond = (bx >= 1 && bz >= 1 && bx <= m.W - 2 && bz <= m.H - 2 && m.grid[m.idx(bx, bz)] == 0);
+          int score = nOpen + (beyond ? 4 : 0);
+          if(score > bestScore){ bestScore = score; bestW = wx; bestZ = wz; }
+        }
+        if(bestW < 0) continue;
+        m.grid[m.idx(bestW, bestZ)] = 0;
+        fixed++;
+      }
+    if(!fixed) break;
   }
   // spawn in the first open cell, exit far away by BFS distance
   m.spawnX = 1; m.spawnZ = 1;
@@ -1854,7 +1926,7 @@ void Game::drawScreenState(float W, float H){
       if(!any) snprintf(line, sizeof line, "NO BEST TIME YET");
       ui.textTrackedCentered(W * 0.5f, by + 4.0f * 56.0f + 26.0f, line, PXS(10.5f), 1.5f, 0.400f, 0.451f, 0.490f);
     }
-    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.13.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.14.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -1974,6 +2046,7 @@ void Game::drawScreenState(float W, float H){
       float ay2 = cy2 + 62.0f;
       if(btn3(W * 0.5f - 130.0f, ay2, 240, "BACK", "", 2, false)) goScreen(9, false);
       if(btn3(W * 0.5f + 130.0f, ay2, 240, "ENTER THE MAZE", "", 1, false)) startRun(true);
+      if(btn3(W * 0.5f, ay2 + 56.0f, 260, "REGENERATE", "NEW LAYOUT", 0, false)) buildPreview();
     }
   } else if(state == 6){
     drawSettings();
@@ -2310,7 +2383,9 @@ void Game::drawBootLayers(float W, float H){
 
 void Game::buildPreview(){
   // the maze the difficulty screen shows is the maze the run uses
-  runSeed = 0xC0FFEEu + (uint32_t)(time(nullptr) & 0xffff);
+  static uint32_t rolls = 0;
+  rolls++;
+  runSeed = 0xC0FFEEu + (uint32_t)(time(nullptr) & 0xffff) + rolls * 7919u;
   buildWorld(runSeed);
   state = 3;   // re-roll the preview in place: this is not a screen change
 }
@@ -2352,7 +2427,9 @@ void Game::startRun(bool keepMaze){
     for(int x = 1; x < maze.W - 1 && (int)vents.size() < d.vents; x++){
       if(maze.isWall(x, z)) continue;
       int open = (!maze.isWall(x - 1, z)) + (!maze.isWall(x + 1, z)) + (!maze.isWall(x, z - 1)) + (!maze.isWall(x, z + 1));
-      if(open != 1) continue;
+      if(open < 2) continue;                      // a vent sits against a wall in a corridor
+      int walls = 4 - open;
+      if(walls < 1) continue;
       bool tooClose = false;
       for(auto& v : vents){
         float ddx = v.x - (x + 0.5f) * CELL, ddz = v.z - (z + 0.5f) * CELL;
@@ -2976,13 +3053,20 @@ int gameRun(Platform* p, int argc, char** argv){
   }
   if(mazeStatsShot){
     int n = 40; double de = 0, ju = 0, cy = 0, mx = 0, av = 0, ce = 0, pl = 0;
+    double rm = 0, rc = 0, mn = 0, mxs = 0; int worstDead = 0, minRooms = 999, maxRooms = 0;
     for(int i = 0; i < n; i++){
       Maze mm; generateMaze(mm, 1000u + (uint32_t)i * 7919u);
       MazeStats st = mazeStats(mm);
       de += st.deadEnds; ju += st.junctions; cy += st.cycles; mx += st.maxRun; av += st.avgRun; ce += st.cells; pl += st.plazas;
+      rm += st.rooms; rc += st.roomCells; mn += st.minSide; mxs += st.maxSide;
+      if(st.deadEnds > worstDead) worstDead = st.deadEnds;
+      if(st.rooms < minRooms) minRooms = st.rooms;
+      if(st.rooms > maxRooms) maxRooms = st.rooms;
     }
-    fprintf(stderr, "maze-stats: seeds=%d cells=%.0f deadEnds=%.1f junctions=%.1f plazas=%.1f cycles=%.1f maxStraight=%.1f avgStraight=%.2f\n",
-            n, ce / n, de / n, ju / n, pl / n, cy / n, mx / n, av / n);
+    fprintf(stderr, "maze-stats: seeds=%d cells=%.0f deadEnds=%.1f(worst %d) junctions=%.1f plazas=%.1f cycles=%.1f maxStraight=%.1f avgStraight=%.2f\n",
+            n, ce / n, de / n, worstDead, ju / n, pl / n, cy / n, mx / n, av / n);
+    fprintf(stderr, "maze-rooms: rooms=%.1f (min %d max %d) roomCells=%.0f avgSide=%.1fx%.1f\n",
+            rm / n, minRooms, maxRooms, rc / n, mn / n, mxs / n);
     return 0;
   }
   if(verifyPreview){
@@ -3264,6 +3348,7 @@ int gameRun(Platform* p, int argc, char** argv){
       if(p->in.pressed[KEY_RIGHT] || p->in.pressed[KEY_D]) g.diffSel = (g.diffSel + 1) % 6;
       if(p->in.pressed[KEY_LEFT] || p->in.pressed[KEY_A]) g.diffSel = (g.diffSel + 5) % 6;
       if(p->in.pressed[KEY_ENTER]) g.startRun(true);
+      if(p->in.pressed[KEY_R]) g.buildPreview();          // regenerate the layout
       if(p->in.pressed[KEY_ESC]) g.goScreen(9, false);
     } else if(g.state == 1){
       // the paper map is an overlay, not a pause: TAB folds it out and you keep playing
