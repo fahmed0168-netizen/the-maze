@@ -1918,12 +1918,15 @@ void Game::drawDevice3D(){
   // carries the head bob, so it moves with him instead of sitting on the glass
   float bx = bobX * 0.55f, by = (bobY + landDip) * 0.45f;
   float dist = 0.42f;
+  // the size setting: the panel grows about its own centre, so a bigger handheld shows more
+  // map instead of sliding further off the corner
+  float s = clampf(st.devScale, 0.70f, 1.60f);
   Vec3 c = lastEye + lastFwd * dist + lastRight * (0.205f + bx) - lastUp * (0.128f - by);
   float a = -0.20f;                         // swing the screen towards the middle
   float tilt = 0.13f;                       // and tip the top back a touch
   Vec3 r2 = lastRight * std::cos(a) + lastFwd * std::sin(a);
   Vec3 u2 = lastUp * std::cos(tilt) + lastFwd * std::sin(tilt);
-  float w = 0.375f, h = 0.387f;             // metres: 512 x 528 canvas
+  float w = 0.375f * s, h = 0.387f * s;     // metres: 512 x 528 canvas, times the size setting
   Vec3 tl = c - r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 tr = c + r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 br = c + r2 * (w * 0.5f) - u2 * (h * 0.5f);
@@ -2573,6 +2576,8 @@ void Game::applySlider(int tab, int row, float t){
   } else if(tab == 1){
     int v = (int)(t * 100.0f + 0.5f);
     if(row == 0) pend.volume = v; else if(row == 1) pend.sfxVol = v; else if(row == 2) pend.monVol = v;
+  } else if(tab == 3 && row == 2){
+    pend.devScale = 0.70f + t * 0.90f;
   } else if(tab == 2 && row == A_COUNT){
     pend.sens = 20.0f + t * 180.0f;
   } else if(tab == 4 && row < Settings::FX_COUNT){
@@ -3215,7 +3220,7 @@ static int tabRows(int tab){
     case 0: return 10;  // preset, render scale, GUI scale, distance, fov, brightness, antialiasing, fullscreen, resolution, reset
     case 1: return 4;   // master, effects, monster, test
     case 2: return A_COUNT + 2;   // bindings, sensitivity, invert
-    case 3: return 4;  // bob, crosshair, fps, reset
+    case 3: return 5;  // bob, crosshair, device size, fps, reset
     default: return 9; // the eight screen effects, then reset
   }
 }
@@ -3286,8 +3291,9 @@ void Game::settingsInput(){
   } else {
     if(setRow == 0 && (enter || dir)){ pend.bob = !pend.bob;  }
     else if(setRow == 1 && (enter || dir)){ pend.crosshair = !pend.crosshair;  }
-    else if(setRow == 2 && (enter || dir)){ pend.showFps = !pend.showFps;  }
-    else if(setRow == 3 && enter){ pend.defaults();  }
+    else if(setRow == 2 && dir){ pend.devScale = clampf(pend.devScale + dir * 0.05f, 0.70f, 1.60f);  }
+    else if(setRow == 3 && (enter || dir)){ pend.showFps = !pend.showFps;  }
+    else if(setRow == 4 && enter){ pend.defaults();  }
   }
 }
 
@@ -3423,11 +3429,12 @@ void Game::drawSettings(){
         else snprintf(val, sizeof val, "OFF");
       } else snprintf(val, sizeof val, "ENTER TO RESET");
     } else {
-      const char* lb[4] = { "HEAD BOB", "CROSSHAIR", "SHOW FPS", "RESET DEFAULTS" };
+      const char* lb[5] = { "HEAD BOB", "CROSSHAIR", "DEVICE SIZE", "SHOW FPS", "RESET DEFAULTS" };
       label = lb[r];
       if(r == 0){ toggle = true; snprintf(val, sizeof val, "%s", pend.bob ? "ON" : "OFF"); }
       else if(r == 1){ toggle = true; snprintf(val, sizeof val, "%s", pend.crosshair ? "ON" : "OFF"); }
-      else if(r == 2){ toggle = true; snprintf(val, sizeof val, "%s", pend.showFps ? "ON" : "OFF"); }
+      else if(r == 2){ snprintf(val, sizeof val, "%d%%", (int)(pend.devScale * 100.0f + 0.5f)); slider = (pend.devScale - 0.70f) / 0.90f; }
+      else if(r == 3){ toggle = true; snprintf(val, sizeof val, "%s", pend.showFps ? "ON" : "OFF"); }
       else snprintf(val, sizeof val, "ENTER TO RESET");
     }
     ui.textTracked(rowL + 10, y + 4, label, PXS(11.5f), 1.6f, sel ? 0.910f : 0.659f, sel ? 0.875f : 0.620f, sel ? 0.839f : 0.580f);
@@ -3527,7 +3534,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool atNoteShot = false, atDoorShot = false, doorOpenShot = false;
   bool verifyInteract = false, verifyMap = false, verifyHunter = false, calmShot = false, mazeStatsShot = false;
   bool click2At = false; float click2PX = 0, click2PY = 0;
-  float uiScaleOverride = -1.0f;
+  float uiScaleOverride = -1.0f, devScaleOverride = -1.0f;
   int settingsTab = 0, settingsRow = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   int transA = -1, transB = -1; float transP = 0.0f, uiTimeOverride = -1.0f; bool holdShot = false;
   int rebindShot = -1, tabSlide = -1, benchFrames = 0;
@@ -3557,6 +3564,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--settings-row") && i + 1 < argc) settingsRow = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--scale") && i + 1 < argc) scaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--ui-scale") && i + 1 < argc) uiScaleOverride = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--dev-size") && i + 1 < argc) devScaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--aa")) aaShot = true;
     else if(!strcmp(argv[i], "--dump-steps") && i + 1 < argc) dumpSteps = argv[++i];
     else if(!strcmp(argv[i], "--dump-cues") && i + 1 < argc) dumpCues = argv[++i];
@@ -3614,6 +3622,7 @@ int gameRun(Platform* p, int argc, char** argv){
   }
   if(scaleOverride > 0.0f) g.st.scale = scaleOverride;
   if(uiScaleOverride > 0.0f) g.st.uiScale = uiScaleOverride;
+  if(devScaleOverride > 0.0f){ g.st.devScale = devScaleOverride; g.st.clampAll(); }
   if(aaShot) g.st.aa = 1;
   if(seedOverride){ haveSeed = true; g.runSeed = seedOverride; g.buildWorld(seedOverride); }
   if(dumpSteps){

@@ -48,6 +48,7 @@ struct Settings {
   float fov = 74.0f;        // degrees
   float brightness = 1.0f;  // 0.50 - 1.80
   float fogFar = 32.0f;     // view distance, metres
+  float devScale = 1.00f;   // handheld size 0.70 - 1.60, 1.00 is the size it has always been
   int volume = 70, sfxVol = 85, monVol = 100;
   float sens = 100.0f;      // percent
   bool invertY = false, bob = true, crosshair = true, showFps = false, full = false;
@@ -63,7 +64,7 @@ struct Settings {
   Settings(){ defaults(); }
 
   void defaults(){
-    preset = 1; aa = 1; uiAuto = true; resIdx = 1; scale = 0.75f; uiScale = 1.00f; fov = 74.0f; brightness = 1.0f; fogFar = 32.0f;
+    preset = 1; aa = 1; uiAuto = true; resIdx = 1; scale = 0.75f; uiScale = 1.00f; fov = 74.0f; brightness = 1.0f; fogFar = 32.0f; devScale = 1.00f;
     volume = 70; sfxVol = 85; monVol = 100; sens = 100.0f;
     invertY = false; bob = true; crosshair = true; showFps = false; full = false;
     for(int i = 0; i < A_COUNT; i++) keys[i] = ACTION_DEFAULT_KEYS[i];
@@ -131,7 +132,7 @@ struct Settings {
     FILE* f = fopen(path.c_str(), "wb");
     if(!f) return false;
     fprintf(f, "# THE MAZE settings\n");
-    fprintf(f, "preset %d\naa %d\nscale %.3f\nui %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\n", preset, aa, scale, uiScale, fov, brightness, fogFar);
+    fprintf(f, "preset %d\naa %d\nscale %.3f\nui %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\ndevsize %.3f\n", preset, aa, scale, uiScale, fov, brightness, fogFar, devScale);
     fprintf(f, "volume %d\nsfxvol %d\nmonvol %d\nsens %.2f\n", volume, sfxVol, monVol, sens);
     fprintf(f, "inverty %d\nbob %d\ncrosshair %d\nshowfps %d\nfull %d\n", (int)invertY, (int)bob, (int)crosshair, (int)showFps, (int)full);
     fprintf(f, "uiauto %d\nresidx %d\n", (int)uiAuto, resIdx);
@@ -157,6 +158,7 @@ struct Settings {
       else if(!strcmp(k, "fov")) fov = (float)v;
       else if(!strcmp(k, "brightness")) brightness = (float)v;
       else if(!strcmp(k, "fogfar")) fogFar = (float)v;
+      else if(!strcmp(k, "devsize")) devScale = (float)v;
       else if(!strcmp(k, "volume")) volume = (int)v;
       else if(!strcmp(k, "sfxvol")) sfxVol = (int)v;
       else if(!strcmp(k, "monvol")) monVol = (int)v;
@@ -186,6 +188,7 @@ struct Settings {
     fov = fov < 60.0f ? 60.0f : (fov > 100.0f ? 100.0f : fov);
     brightness = brightness < 0.50f ? 0.50f : (brightness > 1.80f ? 1.80f : brightness);
     fogFar = fogFar < 16.0f ? 16.0f : (fogFar > 60.0f ? 60.0f : fogFar);
+    devScale = devScale < 0.70f ? 0.70f : (devScale > 1.60f ? 1.60f : devScale);
     if(volume < 0) volume = 0; if(volume > 100) volume = 100;
     if(sfxVol < 0) sfxVol = 0; if(sfxVol > 100) sfxVol = 100;
     if(monVol < 0) monVol = 0; if(monVol > 100) monVol = 100;
