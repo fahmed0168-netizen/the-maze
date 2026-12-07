@@ -557,12 +557,21 @@ struct Game {
   void ensureDevTarget(int w, int h);
   void ensureBatTarget(int w, int h);
   void drawBattery3D();
+  bool setupMode = false; int setupStep = 0;
+  void setupNext();
+  void setupFinish(bool commit);
   void drawBatteryCanvas(float W, float H);
   void drawDevice3D();
   float uiScaleNow(){
     if(!st.uiAuto) return st.uiScale;
-    float f = (float)p->height / 1080.0f;              // the GUI keeps its share of the screen
-    return clampf(f, 0.70f, 1.80f);
+    // the GUI scale is tied to the resolution: 2K and 1080p 150%, 720p 100%, 480p 90%,
+    // 360p 85%, 240p 75%. Read off the window height, so a resize or a mode change follows.
+    int h = p->height;
+    if(h >= 1080) return 1.50f;
+    if(h >= 720) return 1.00f;
+    if(h >= 480) return 0.90f;
+    if(h >= 360) return 0.85f;
+    return 0.75f;
   }
   GLuint floorTex = 0, wallTex = 0, metalTex = 0;
   GLuint floorVao = 0, floorVbo = 0;
@@ -2014,8 +2023,10 @@ void Game::drawBattery3D(){
   float roll = -0.050f;
   Vec3 r2 = lastRight * std::cos(roll) + lastUp * std::sin(roll);
   Vec3 u2 = lastUp * std::cos(roll) - lastRight * std::sin(roll);
-  float w = 0.460f, h = 0.251f;
-  Vec3 c = lastEye + lastFwd * dist + r2 * (-0.318f) + u2 * (-0.178f);
+  // the size setting grows it away from the corner, so its bottom left stays put
+  float bs = clampf(st.battScale, 0.60f, 2.00f);
+  float w = 0.460f * bs, h = 0.251f * bs;
+  Vec3 c = lastEye + lastFwd * dist + r2 * (-0.548f + w * 0.5f) + u2 * (-0.3035f + h * 0.5f);
   Vec3 tl = c - r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 tr = c + r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 br = c + r2 * (w * 0.5f) - u2 * (h * 0.5f);
@@ -2735,35 +2746,26 @@ void Game::drawScreenState(float W, float H){
   if(state == 0){
     screenBg(W, H, 1.0f);
     titleBlock(W * 0.5f, H * 0.085f, "MAZEBOUND", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
-    const char* items[4] = { "PLAY", "SETTINGS", "CONTROLS", "QUIT" };
-    const char* subs[4] = { "PICK A MODE", "", "", "" };
+    const char* items[3] = { "PLAY", "SETTINGS", "QUIT" };
+    const char* subs[3] = { "PICK A MODE", "", "" };
     float by = H * 0.375f;
-    for(int i = 0; i < 4; i++){
-      int kind = (i == 0) ? 1 : (i == 3 ? 2 : 0);
+    for(int i = 0; i < 3; i++){
+      int kind = (i == 0) ? 1 : (i == 2 ? 2 : 0);
       float w2 = (kind == 2) ? 230.0f : 330.0f;
       float y = by + (float)i * 56.0f;
       bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
       if(hov) menuSel = i;
       if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, menuSel == i && !hov)){
-        if(i == 0){ modeSel = 0; goScreen(9, true); }
+        if(i == 0){
+          modeSel = 0;
+          if(!st.setupDone){ setupMode = true; setupStep = 0; setTab = 0; setRow = 0; rebindAction = -1; pend = st; settingsInit = true; settingsReturn = 9; goScreen(6, true); }
+          else goScreen(9, true);
+        }
         else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; goScreen(6, true); }
-        else if(i == 2) goScreen(8, true);
         else p->requestClose();
       }
     }
-    {   // #menuBest: one entry per difficulty that has a time
-      char line[320] = ""; int any = 0;
-      for(int i = 0; i < 6; i++){
-        if(!st.bestSet[i]) continue;
-        char one[64];
-        snprintf(one, sizeof one, "%s BEST %02d:%02d    ", DIFFS[i].label, (int)st.best[i] / 60, (int)st.best[i] % 60);
-        strncat(line, one, sizeof line - strlen(line) - 1);
-        any = 1;
-      }
-      if(!any) snprintf(line, sizeof line, "NO BEST TIME YET");
-      ui.textTrackedCentered(W * 0.5f, by + 4.0f * 56.0f + 26.0f, line, PXS(10.5f), 1.5f, 0.400f, 0.451f, 0.490f);
-    }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.6", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.7", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -3287,7 +3289,7 @@ void Game::init(Platform* pl){
   else audio.loadAssets((g_assetRoot + "assets/audio").c_str());
   cfgPath = g_assetRoot + "settings.cfg";
   if(!p->headless()) st.load(cfgPath);
-  if(st.full) p->setFullscreen(true);   // remembered from last time
+  if(st.full){ p->setFullscreen(true); p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h); }   // fullscreen by default
   st.clampAll();
   audio.setVolumes(st.volume, st.sfxVol, st.monVol);
   buildWorld(1234567u);
@@ -3304,21 +3306,22 @@ static int tabRows(int tab){
     case 0: return 10;  // preset, render scale, GUI scale, distance, fov, brightness, antialiasing, fullscreen, resolution, reset
     case 1: return 4;   // master, effects, monster, test
     case 2: return A_COUNT + 2;   // bindings, sensitivity, invert
-    case 3: return 5;  // bob, crosshair, device size, fps, reset
+    case 3: return 6;  // bob, crosshair, device size, power bar size, fps, reset
     default: return 9; // the eight screen effects, then reset
   }
 }
 
 void Game::settingsInput(){
-  int rows = tabRows(setTab) + 1;      // the last row is APPLY
+  int rows = tabRows(setTab) + (setupMode ? 0 : 1);   // the last row is APPLY, except in setup
   if(rebindAction >= 0){
     if(p->in.pressed[KEY_ESC]){ rebindAction = -1; return; }
     for(int c = 0; c < 512; c++) if(p->in.pressed[c]){ pend.bind(rebindAction, c); rebindAction = -1;  return; }
     for(int b = 0; b < 3; b++) if(p->in.mousePressed[b]){ pend.bind(rebindAction, -(b + 1)); rebindAction = -1;  return; }
     return;
   }
-  if(p->in.pressed[KEY_TAB]){ setTab = (setTab + 1) % 5; setRow = 0; return; }
-  if(p->in.pressed[KEY_ESC]){ pend.clampAll();  state = settingsReturn; return; }
+  if(p->in.pressed[KEY_TAB] && !setupMode){ setTab = (setTab + 1) % 5; setRow = 0; return; }
+  if(p->in.pressed[KEY_ESC]){ if(setupMode){ setupFinish(false); return; } pend.clampAll();  state = settingsReturn; return; }
+  if(setupMode && p->in.pressed[KEY_ENTER] && !p->in.pressed[KEY_LEFT] && !p->in.pressed[KEY_RIGHT]){ /* rows still take ENTER */ }
   if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) setRow = (setRow + 1) % rows;
   if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) setRow = (setRow + rows - 1) % rows;
   int dir = 0;
@@ -3327,7 +3330,7 @@ void Game::settingsInput(){
   bool enter = p->in.pressed[KEY_ENTER];
   if(uiClickRow >= 0){ setRow = uiClickRow; uiClickRow = -1; enter = true; }
 
-  if(setRow == rows - 1 && (enter || p->in.pressed[KEY_SPACE])){ applySettings(); return; }
+  if(!setupMode && setRow == rows - 1 && (enter || p->in.pressed[KEY_SPACE])){ applySettings(); return; }
 
   if(setTab == 0){
     if(setRow == 0 && dir){ pend.applyPreset(pend.preset + dir);  }
@@ -3376,8 +3379,9 @@ void Game::settingsInput(){
     if(setRow == 0 && (enter || dir)){ pend.bob = !pend.bob;  }
     else if(setRow == 1 && (enter || dir)){ pend.crosshair = !pend.crosshair;  }
     else if(setRow == 2 && dir){ pend.devScale = clampf(pend.devScale + dir * 0.05f, 0.70f, 1.60f);  }
-    else if(setRow == 3 && (enter || dir)){ pend.showFps = !pend.showFps;  }
-    else if(setRow == 4 && enter){ pend.defaults();  }
+    else if(setRow == 3 && dir){ pend.battScale = clampf(pend.battScale + dir * 0.10f, 0.60f, 2.00f);  }
+    else if(setRow == 4 && (enter || dir)){ pend.showFps = !pend.showFps;  }
+    else if(setRow == 5 && enter){ pend.defaults();  }
   }
 }
 
@@ -3392,6 +3396,31 @@ void Game::applySettings(){
   saveCfg();
   pend = st;
   applyFlash = 1.1f;
+}
+
+static const int SETUP_TABS[5] = { 0, 4, 2, 3, 1 };   // graphics, effects, controls, gameplay, audio
+
+void Game::setupNext(){
+  // confirming a step keeps its edits and walks to the next one; on the last step it finishes
+  fprintf(stderr, "setup: confirm step %d of 5\n", setupStep + 1);
+  applySettings();
+  if(setupStep < 4){
+    setupStep++;
+    setTab = SETUP_TABS[setupStep];
+    setRow = 0;
+    pend = st;
+  } else setupFinish(true);
+}
+
+void Game::setupFinish(bool commit){
+  fprintf(stderr, "setup: finish commit=%d done=1\n", (int)commit);
+  if(commit) applySettings();
+  else pend = st;
+  st.setupDone = true;
+  saveCfg();
+  setupMode = false;
+  settingsInit = false;
+  goScreen(9, true);
 }
 
 void Game::drawSettings(){
@@ -3409,14 +3438,28 @@ void Game::drawSettings(){
   float px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
   panelBox(px, py, pw, ph);
   // .panelHead
-  ui.textTracked(px + 22, py + 18, "SETTINGS", PXS(15.0f), 5.0f, 0.871f, 0.827f, 0.784f);
+  ui.textTracked(px + 22, py + 18, setupMode ? "FIRST RUN SETUP" : "SETTINGS", PXS(15.0f), 5.0f, 0.871f, 0.827f, 0.784f);
   snprintf(buf, sizeof buf, "%d FPS", (int)(fps + 0.5f));
   ui.textTracked(px + pw - 22 - ui.trackedWidth(buf, PXS(9.5f), 2.2f), py + 22, buf, PXS(9.5f), 2.2f, 0.302f, 0.349f, 0.384f);
   ui.quad(px + 1, py + 48, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
   // .tabs
   const char* tabs[5] = { "GRAPHICS", "AUDIO", "CONTROLS", "GAMEPLAY", "EFFECTS" };
   ui.quad(px + 1, py + 49, pw - 2, 40, 0, 0, 0, 0.25f);
-  {
+  if(setupMode){
+    // first run: the five steps as a progress row instead of a tab strip
+    char sb[48];
+    snprintf(sb, sizeof sb, "STEP %d OF 5", setupStep + 1);
+    ui.textTracked(px + 22, py + 62, sb, PXS(11.0f), 2.8f, 0.910f, 0.863f, 0.812f);
+    ui.textTracked(px + pw - 22 - ui.trackedWidth(tabs[setTab], PXS(10.5f), 2.6f), py + 63, tabs[setTab], PXS(10.5f), 2.6f, 0.627f, 0.588f, 0.549f);
+    float pipW = 56.0f, pipGap = 8.0f, pipsW = pipW * 5.0f + pipGap * 4.0f;
+    float ppx = px + (pw - pipsW) * 0.5f;
+    for(int i = 0; i < 5; i++){
+      float x = ppx + (float)i * (pipW + pipGap);
+      bool on = (i == setupStep), done = (i < setupStep);
+      ui.quad(x, py + 80, pipW, 3.0f, 1.0f, 1.0f, 1.0f, 0.10f);
+      if(on || done) ui.quad(x, py + 80, pipW, 3.0f, AMB_R, AMB_G, AMB_B, on ? 1.0f : 0.45f);
+    }
+  } else {
     float tx = px + 14, onX = tx + 18, onW = 100.0f;
     float txa[5], twa[5];
     for(int i = 0; i < 5; i++){
@@ -3430,10 +3473,10 @@ void Game::drawSettings(){
     if(tabAnimX < -0.5f){ tabAnimX = onX; tabAnimW = onW; }
     if(tabSlideHold){ tabAnimX = txa[0] + 18.0f + (onX - txa[0] - 18.0f) * 0.45f; tabAnimW = onW; }
     tabAnimX += (onX - tabAnimX) * k; tabAnimW += (onW - tabAnimW) * k;
-    for(int i = 0; i < 5; i++){
+    for(int i = 0; i < 5 && !setupMode; i++){
       float tw = twa[i], ttx = txa[i];
       bool hov = hit(ttx, py + 49, tw, 40);
-      if(hov && clickNow){ setTab = i; setRow = 0; }
+      if(hov && clickNow && !setupMode){ setTab = i; setRow = 0; }
       bool on = (setTab == i);
       float tv = animStep(1200 + i, hov, 18.0f);
       float r0 = on ? 0.910f : (0.482f + (0.765f - 0.482f) * tv);
@@ -3441,7 +3484,7 @@ void Game::drawSettings(){
       float b0 = on ? 0.812f : (0.412f + (0.678f - 0.412f) * tv);
       ui.textTracked(ttx + 18, py + 62, tabs[i], PXS(10.5f), 2.6f, r0, g0, b0);
     }
-    ui.quad(tabAnimX, py + 86, tabAnimW, 2, 0.627f, 0.188f, 0.157f, 1.0f);
+    if(!setupMode) ui.quad(tabAnimX, py + 86, tabAnimW, 2, 0.627f, 0.188f, 0.157f, 1.0f);
   }
   ui.quad(px + 1, py + 89, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
   // .setRow rows
@@ -3513,12 +3556,13 @@ void Game::drawSettings(){
         else snprintf(val, sizeof val, "OFF");
       } else snprintf(val, sizeof val, "ENTER TO RESET");
     } else {
-      const char* lb[5] = { "HEAD BOB", "CROSSHAIR", "DEVICE SIZE", "SHOW FPS", "RESET DEFAULTS" };
+      const char* lb[6] = { "HEAD BOB", "CROSSHAIR", "DEVICE SIZE", "POWER BAR SIZE", "SHOW FPS", "RESET DEFAULTS" };
       label = lb[r];
       if(r == 0){ toggle = true; snprintf(val, sizeof val, "%s", pend.bob ? "ON" : "OFF"); }
       else if(r == 1){ toggle = true; snprintf(val, sizeof val, "%s", pend.crosshair ? "ON" : "OFF"); }
       else if(r == 2){ snprintf(val, sizeof val, "%d%%", (int)(pend.devScale * 100.0f + 0.5f)); slider = (pend.devScale - 0.70f) / 0.90f; }
-      else if(r == 3){ toggle = true; snprintf(val, sizeof val, "%s", pend.showFps ? "ON" : "OFF"); }
+      else if(r == 3){ snprintf(val, sizeof val, "%d%%", (int)(pend.battScale * 100.0f + 0.5f)); slider = (pend.battScale - 0.60f) / 1.40f; }
+      else if(r == 4){ toggle = true; snprintf(val, sizeof val, "%s", pend.showFps ? "ON" : "OFF"); }
       else snprintf(val, sizeof val, "ENTER TO RESET");
     }
     ui.textTracked(rowL + 10, y + 4, label, PXS(11.5f), 1.6f, sel ? 0.910f : 0.659f, sel ? 0.875f : 0.620f, sel ? 0.839f : 0.580f);
@@ -3582,9 +3626,15 @@ void Game::drawSettings(){
   }
   // .panelFoot
   ui.quad(px + 1, py + ph - 56, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
-  if(btn3(px + pw - 240.0f, py + ph - 44.0f, 100, "BACK", "", 2, false)){ pend = st; state = settingsReturn; }
-  if(btn3(px + pw - 350.0f, py + ph - 44.0f, 100, "RESET", "", 2, false)){ pend.defaults(); }
-  if(btn3(px + pw - 460.0f, py + ph - 44.0f, 100, "APPLY", "", 1, false)) applySettings();
+  if(setupMode){
+    ui.textTracked(px + 22.0f, py + ph - 34.0f, "YOU CAN ALWAYS CHANGE THESE IN SETTINGS", PXS(8.5f), 1.2f, 0.412f, 0.459f, 0.494f);
+    if(btn3(px + pw - 190.0f, py + ph - 44.0f, 168, "SKIP", "", 2, false)) setupFinish(false);
+    if(btn3(px + pw - 372.0f, py + ph - 44.0f, 168, "CONFIRM", "", 1, false)) setupNext();
+  } else {
+    if(btn3(px + pw - 240.0f, py + ph - 44.0f, 100, "BACK", "", 2, false)){ pend = st; state = settingsReturn; }
+    if(btn3(px + pw - 350.0f, py + ph - 44.0f, 100, "RESET", "", 2, false)){ pend.defaults(); }
+    if(btn3(px + pw - 460.0f, py + ph - 44.0f, 100, "APPLY", "", 1, false)) applySettings();
+  }
   if(applyFlash > 0.0f){
     applyFlash -= clampf((float)p->dt, 0.0f, 0.1f);
     ui.textTracked(px + 22.0f, py + ph - 36.0f, "APPLIED", PXS(10.5f), 2.4f, AMB_R, AMB_G, AMB_B);
@@ -3621,7 +3671,8 @@ int gameRun(Platform* p, int argc, char** argv){
   float uiScaleOverride = -1.0f, devScaleOverride = -1.0f;
   int settingsTab = 0, settingsRow = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   int transA = -1, transB = -1; float transP = 0.0f, uiTimeOverride = -1.0f; bool holdShot = false;
-  int rebindShot = -1, tabSlide = -1, benchFrames = 0;
+  int rebindShot = -1, tabSlide = -1, benchFrames = 0, setupStepShot = -1;
+  float battSizeOverride = -1.0f;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -3644,6 +3695,8 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--danger-shot")) dangerShot = true;
     else if(!strcmp(argv[i], "--noise-level") && i + 1 < argc) g_shotNoise = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--batt-level") && i + 1 < argc) g_shotBattery = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--setup-step") && i + 1 < argc) setupStepShot = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--batt-size") && i + 1 < argc) battSizeOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--settings")) settingsShot = true;
     else if(!strcmp(argv[i], "--settings-tab") && i + 1 < argc) settingsTab = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--settings-row") && i + 1 < argc) settingsRow = atoi(argv[++i]);
@@ -3729,6 +3782,11 @@ int gameRun(Platform* p, int argc, char** argv){
     g.transT = transP; g.transFreeze = true;
   }
   if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = settingsRow; g.settingsReturn = 0; }
+  if(setupStepShot >= 0){
+    g.setupMode = true; g.setupStep = setupStepShot; g.setTab = SETUP_TABS[setupStepShot < 0 ? 0 : (setupStepShot > 4 ? 4 : setupStepShot)];
+    g.setRow = 0; g.settingsReturn = 9; g.pend = g.st; g.settingsInit = true; g.state = 6;
+  }
+  if(battSizeOverride > 0.0f) g.st.battScale = battSizeOverride;
   if(rebindShot >= 0){ g.state = 6; g.setTab = 2; g.setRow = 0; g.settingsReturn = 0; g.rebindAction = rebindShot; }
   if(tabSlide >= 0){ g.state = 6; g.setTab = tabSlide; g.setRow = 0; g.settingsReturn = 0; g.tabSlideHold = true; }
   if(diffScreen) g.state = 3;
@@ -4753,12 +4811,15 @@ int gameRun(Platform* p, int argc, char** argv){
       p->in.pressed[KEY_ENTER] = false;
     }
     if(g.state == 0){
-      if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.menuSel = (g.menuSel + 1) % 4;
-      if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.menuSel = (g.menuSel + 3) % 4;
+      if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.menuSel = (g.menuSel + 1) % 3;
+      if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.menuSel = (g.menuSel + 2) % 3;
       if(p->in.pressed[KEY_ENTER]){
-        if(g.menuSel == 0){ g.modeSel = 0; g.state = 9; }
+        if(g.menuSel == 0){
+          g.modeSel = 0;
+          if(!g.st.setupDone){ g.setupMode = true; g.setupStep = 0; g.setTab = 0; g.setRow = 0; g.rebindAction = -1; g.pend = g.st; g.settingsInit = true; g.settingsReturn = 9; g.state = 6; }
+          else g.state = 9;
+        }
         else if(g.menuSel == 1){ g.setTab = 0; g.setRow = 0; g.rebindAction = -1; g.settingsReturn = 0; g.state = 6; }
-        else if(g.menuSel == 2) g.state = 8;
         else if(!p->headless()) break;
       }
       if(p->in.pressed[KEY_F1]) g.goScreen(8, true);

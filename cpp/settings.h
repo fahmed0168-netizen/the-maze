@@ -49,9 +49,11 @@ struct Settings {
   float brightness = 1.0f;  // 0.50 - 1.80
   float fogFar = 32.0f;     // view distance, metres
   float devScale = 1.00f;   // handheld size 0.70 - 1.60, 1.00 is the size it has always been
+  float battScale = 1.00f;  // the camera's charge meter, 0.60 - 2.00, anchored in the corner
+  bool setupDone = false;   // the first-run setup has been confirmed or skipped
   int volume = 70, sfxVol = 85, monVol = 100;
   float sens = 100.0f;      // percent
-  bool invertY = false, bob = true, crosshair = true, showFps = false, full = false;
+  bool invertY = false, bob = true, crosshair = true, showFps = false, full = true;
   // screen effects, applied after the 3D pass: 0 vignette, 1 chromatic aberration, 2 film grain,
   // 3 low fog, 4 cold grade, 5 VHS glitch, 6 bloom, 7 screen curvature
   static const int FX_COUNT = 8;
@@ -64,9 +66,9 @@ struct Settings {
   Settings(){ defaults(); }
 
   void defaults(){
-    preset = 1; aa = 1; uiAuto = true; resIdx = 1; scale = 0.75f; uiScale = 1.00f; fov = 74.0f; brightness = 1.0f; fogFar = 32.0f; devScale = 1.00f;
+    preset = 1; aa = 1; uiAuto = true; resIdx = 1; scale = 0.75f; uiScale = 1.00f; fov = 70.0f; brightness = 1.0f; fogFar = 32.0f; devScale = 1.00f; battScale = 1.00f;
     volume = 70; sfxVol = 85; monVol = 100; sens = 100.0f;
-    invertY = false; bob = true; crosshair = true; showFps = false; full = false;
+    invertY = false; bob = true; crosshair = true; showFps = false; full = true;
     for(int i = 0; i < A_COUNT; i++) keys[i] = ACTION_DEFAULT_KEYS[i];
     for(int i = 0; i < 6; i++){ best[i] = 0.0f; bestSet[i] = false; }
     // defaults tuned for a GT 210: the cheap ones on, the two that cost a pass or fight the
@@ -86,8 +88,8 @@ struct Settings {
     // render scale is the biggest speed lever, then view distance
     static const float ps[PRESET_COUNT] = { 0.55f, 0.75f, 1.00f, 1.00f };
     static const float pf[PRESET_COUNT] = { 18.0f, 32.0f, 44.0f, 60.0f };
-    static const float pv[PRESET_COUNT] = { 68.0f, 74.0f, 78.0f, 82.0f };
-    scale = ps[preset]; fogFar = pf[preset]; fov = pv[preset];
+    // the field of view is his, not the preset's: a preset must not move it
+    scale = ps[preset]; fogFar = pf[preset];
   }
 
   bool down(const bool* keysDown, const bool* mouseDown, int action) const {
@@ -132,10 +134,10 @@ struct Settings {
     FILE* f = fopen(path.c_str(), "wb");
     if(!f) return false;
     fprintf(f, "# MAZEBOUND settings\n");
-    fprintf(f, "preset %d\naa %d\nscale %.3f\nui %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\ndevsize %.3f\n", preset, aa, scale, uiScale, fov, brightness, fogFar, devScale);
+    fprintf(f, "preset %d\naa %d\nscale %.3f\nui %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\ndevsize %.3f\nbattscale %.3f\n", preset, aa, scale, uiScale, fov, brightness, fogFar, devScale, battScale);
     fprintf(f, "volume %d\nsfxvol %d\nmonvol %d\nsens %.2f\n", volume, sfxVol, monVol, sens);
     fprintf(f, "inverty %d\nbob %d\ncrosshair %d\nshowfps %d\nfull %d\n", (int)invertY, (int)bob, (int)crosshair, (int)showFps, (int)full);
-    fprintf(f, "uiauto %d\nresidx %d\n", (int)uiAuto, resIdx);
+    fprintf(f, "uiauto %d\nresidx %d\nsetup %d\n", (int)uiAuto, resIdx, (int)setupDone);
     for(int i = 0; i < A_COUNT; i++) fprintf(f, "key%d %d\n", i, keys[i]);
     for(int i = 0; i < 6; i++) if(bestSet[i]) fprintf(f, "best%d %.2f\n", i, best[i]);
     for(int i = 0; i < FX_COUNT; i++) fprintf(f, "fx%d %d %.3f\n", i, fxOn[i], fxAmt[i]);
@@ -147,6 +149,7 @@ struct Settings {
     FILE* f = fopen(path.c_str(), "rb");
     if(!f) return false;
     char line[256];
+    bool sawSetup = false;
     while(fgets(line, sizeof line, f)){
       char k[32] = {0}; double v = 0, v2 = 0;
       int got = sscanf(line, "%31s %lf %lf", k, &v, &v2);
@@ -159,6 +162,8 @@ struct Settings {
       else if(!strcmp(k, "brightness")) brightness = (float)v;
       else if(!strcmp(k, "fogfar")) fogFar = (float)v;
       else if(!strcmp(k, "devsize")) devScale = (float)v;
+      else if(!strcmp(k, "battscale")) battScale = (float)v;
+      else if(!strcmp(k, "setup")){ setupDone = v != 0; sawSetup = true; }
       else if(!strcmp(k, "volume")) volume = (int)v;
       else if(!strcmp(k, "sfxvol")) sfxVol = (int)v;
       else if(!strcmp(k, "monvol")) monVol = (int)v;
@@ -175,6 +180,7 @@ struct Settings {
       else if(!strncmp(k, "fx", 2)){ int i = atoi(k + 2); if(i >= 0 && i < FX_COUNT){ fxOn[i] = v != 0 ? 1 : 0; if(got >= 3) fxAmt[i] = (float)v2; } }
     }
     fclose(f);
+    if(!sawSetup) setupDone = true;   // a settings.cfg from before the setup screen: skip it
     clampAll();
     return true;
   }
@@ -189,6 +195,7 @@ struct Settings {
     brightness = brightness < 0.50f ? 0.50f : (brightness > 1.80f ? 1.80f : brightness);
     fogFar = fogFar < 16.0f ? 16.0f : (fogFar > 60.0f ? 60.0f : fogFar);
     devScale = devScale < 0.70f ? 0.70f : (devScale > 1.60f ? 1.60f : devScale);
+    battScale = battScale < 0.60f ? 0.60f : (battScale > 2.00f ? 2.00f : battScale);
     if(volume < 0) volume = 0; if(volume > 100) volume = 100;
     if(sfxVol < 0) sfxVol = 0; if(sfxVol > 100) sfxVol = 100;
     if(monVol < 0) monVol = 0; if(monVol > 100) monVol = 100;
