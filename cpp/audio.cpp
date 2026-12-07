@@ -276,8 +276,9 @@ void Audio::loadAssets(const char* assetDir){
   loadWav(g_dir + "sfx-drip.wav", g_smp[SMP_DRIP]);
   loadWav(g_dir + "sfx-ambience.wav", g_smp[SMP_AMBIENCE]);
   {
-    const char* stepNames[6] = { "steps/step_L1.wav", "steps/step_L2.wav", "steps/step_L3.wav",
-                                 "steps/step_R1.wav", "steps/step_R2.wav", "steps/step_R3.wav" };
+    // CC0 recorded footsteps, six takes: see assets/CREDITS-steps.txt
+    const char* stepNames[6] = { "steps/step1.wav", "steps/step2.wav", "steps/step3.wav",
+                                 "steps/step4.wav", "steps/step5.wav", "steps/step6.wav" };
     for(int i = 0; i < 6; i++){
       Sample st;
       if(loadWav(g_dir + stepNames[i], st)) g_steps.push_back(st);
@@ -329,11 +330,25 @@ static void oneShot(int cue, int smpId, float dur, float vol, float rate = 1.0f)
   if(smpId >= 0 && g_smp[smpId].ok){ v->smp = &g_smp[smpId]; v->rate = rate; }
 }
 
+// one shot from a recorded sample, with a pitch and a lowpass, used for the step pack
+static void oneShotStep(int cue, const Sample* smp, float vol, float rate, float lp){
+  if(!g_devOk || !smp || smp->pcm.empty()) return;
+  Voice* v = allocVoice(cue);
+  v->smp = smp; v->pos = 0.0f; v->rate = rate; v->vol = vol; v->lpc = lp; v->dur = 2.0f;
+}
+
 void Audio::footstep(int mode){
   if(muted) return;
-  // every step gets a little variation so it never sounds like a loop
-  float jitter = ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.10f;
-  // synthesised, always: the recorded pack is what sounded like dirt underfoot
+  // the recorded CC0 pack, a different take every step so it never sounds like a loop
+  float jitter = ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.08f;
+  if(!g_steps.empty()){
+    const Sample& sm = g_steps[(size_t)(rand() % (int)g_steps.size())];
+    if(mode == 2)      oneShotStep(CUE_STEP_CROUCH, &sm, 0.34f, 0.86f + jitter * 0.5f, 0.30f);
+    else if(mode == 1) oneShotStep(CUE_STEP_RUN, &sm, 0.92f, 1.12f + jitter, 1.0f);
+    else               oneShotStep(CUE_STEP_WALK, &sm, 0.76f, 1.00f + jitter, 1.0f);
+    return;
+  }
+  // no pack on disk: fall back to the synth voice so the game is never silent
   if(mode == 2){
     oneShot(CUE_STEP_CROUCH, -1, 0.30f, 0.42f, 0.96f + jitter);
   } else if(mode == 1){
@@ -505,6 +520,7 @@ void Audio::hunterStep(float dist, float pan, float occl){
   v->dur = 0.55f;
   v->rate = 0.82f + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.06f;   // heavier and slower than yours
   v->vol = vol; v->pan = pan; v->lpc = cut;
+  if(!g_steps.empty()) v->smp = &g_steps[(size_t)(rand() % (int)g_steps.size())];
 }
 
 void Audio::hunterBreath(float dist, float pan, float occl){

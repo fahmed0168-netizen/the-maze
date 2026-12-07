@@ -589,6 +589,7 @@ struct Game {
   int state = 0;              // 0 menu, 1 playing, 2 paused
   std::vector<uint8_t> visible;   // per-cell visibility from the camera cell
   int visCellX = -1, visCellZ = -1, visEyeX = -1, visEyeZ = -1;
+  float aimYaw = 0.0f, aimPitch = 0.0f;   // where the camera is easing to
   bool msOk = true;                 // false once the driver refuses a 4x multisample target
   int peekForce = 0; float peekLeanForce = 0.0f;
   float peekRoom();
@@ -647,6 +648,9 @@ struct Game {
     return aimedAt(bx, bz, 0.94f);
   }
   int setTab = 0, setRow = 0, rebindAction = -1, settingsReturn = 0;
+  Settings pend;                  // settings edits land here until APPLY
+  bool settingsInit = false; float applyFlash = 0.0f;
+  void applySettings();
   float mouseX = 0, mouseY = 0;    // framebuffer pixels, for the mouse-driven menus
   bool clickNow = false;
   int uiClickRow = -1;             // a settings row the mouse clicked, consumed by settingsInput
@@ -1025,9 +1029,22 @@ void Game::updatePlayer(float dt){
   }
   cans.erase(std::remove_if(cans.begin(), cans.end(), [](const Can& c){ return c.landed && c.t > 5.0f; }), cans.end());
 
+  // camera: the mouse sets an aim point and the view eases onto it, like a camera on a
+  // gimbal instead of the view being welded to the mouse. Small moves read as a slow settle,
+  // big flicks still land quickly because the easing is exponential.
   float msens = 0.0026f * (st.sens / 100.0f);
-  yaw -= (float)p->in.dx * msens;
-  pitch = clampf(pitch - (float)p->in.dy * msens * (st.invertY ? -1.0f : 1.0f), -1.35f, 1.35f);
+  if(std::fabs(aimYaw - yaw) > 0.60f) aimYaw = yaw;          // something set yaw directly: resync
+  if(std::fabs(aimPitch - pitch) > 0.60f) aimPitch = pitch;
+  aimYaw -= (float)p->in.dx * msens;
+  aimPitch = clampf(aimPitch - (float)p->in.dy * msens * (st.invertY ? -1.0f : 1.0f), -1.35f, 1.35f);
+  {
+    float k = 1.0f - std::exp(-clampf((float)p->dt, 0.0f, 0.1f) * 16.0f);   // ~60 ms to settle
+    float dy = aimYaw - yaw;
+    while(dy > 3.14159265f) dy -= 6.2831853f;
+    while(dy < -3.14159265f) dy += 6.2831853f;
+    yaw += dy * k;
+    pitch += (aimPitch - pitch) * k;
+  }
   if(st.pressed(p->in.pressed, p->in.mousePressed, A_FLASH)) torchOn = !torchOn;
   if(p->in.pressed[KEY_M]) audio.toggleMute();
   float moved = std::sqrt(vx * vx + vz * vz) / std::max(dt, 1e-4f);
@@ -1903,13 +1920,13 @@ void Game::drawDevice3D(){
   // hang the panel in front of the eye: tilted in towards the middle of the screen, and it
   // carries the head bob, so it moves with him instead of sitting on the glass
   float bx = bobX * 0.55f, by = (bobY + landDip) * 0.45f;
-  float dist = 0.46f;
-  Vec3 c = lastEye + lastFwd * dist - lastRight * (0.155f - bx) - lastUp * (0.128f - by);
-  float a = -0.30f;                         // swing the screen towards the middle
-  float tilt = 0.10f;                       // and tip the top back a touch
+  float dist = 0.42f;
+  Vec3 c = lastEye + lastFwd * dist - lastRight * (0.205f - bx) - lastUp * (0.128f - by);
+  float a = -0.20f;                         // swing the screen towards the middle
+  float tilt = 0.13f;                       // and tip the top back a touch
   Vec3 r2 = lastRight * std::cos(a) + lastFwd * std::sin(a);
   Vec3 u2 = lastUp * std::cos(tilt) + lastFwd * std::sin(tilt);
-  float w = 0.330f, h = 0.340f;             // metres: 512 x 528 canvas
+  float w = 0.375f, h = 0.387f;             // metres: 512 x 528 canvas
   Vec3 tl = c - r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 tr = c + r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 br = c + r2 * (w * 0.5f) - u2 * (h * 0.5f);
@@ -2293,12 +2310,33 @@ void Game::drawDevice(float W, float H){
   {
     float bcx = dx + 66.0f, bcy = hy + hh * 0.5f, br = 34.0f;
     ui.disc(bcx, bcy, br, 0.075f, 0.058f, 0.075f, 0.95f, 24);
-    ui.disc(bcx, bcy, br, 0.900f, 0.190f, 0.230f, 1.0f, 24);         // red ring
-    ui.disc(bcx, bcy, br - 5.0f, 0.075f, 0.058f, 0.075f, 1.0f, 24);
-    ui.quad(bcx - 2.0f, bcy - 16.0f, 17.0f, 6.0f, 0.900f, 0.190f, 0.230f, 1.0f);   // arrow tail
-    ui.quad(bcx + 9.0f, bcy - 16.0f, 6.0f, 14.0f, 0.900f, 0.190f, 0.230f, 1.0f);
-    ui.tri(bcx - 7.0f, bcy - 11.0f, 10.0f, 3.6f, 0.900f, 0.190f, 0.230f, 1.0f);    // arrow head
-    ui.disc(bcx + 11.0f, bcy + 11.0f, 3.6f, 0.900f, 0.190f, 0.230f, 1.0f, 12);
+    // the arrow: an open ring that ends in a head, the way the reference badge reads
+    const float rr = br - 5.0f, th = 4.2f;
+    for(int k = 0; k < 26; k++){
+      float a0 = 0.75f + 4.55f * (float)k / 26.0f;
+      float a1 = 0.75f + 4.55f * (float)(k + 1) / 26.0f;
+      float x0 = bcx + std::cos(a0) * rr, y0 = bcy + std::sin(a0) * rr;
+      float x1 = bcx + std::cos(a1) * rr, y1 = bcy + std::sin(a1) * rr;
+      float ex = x1 - x0, ey = y1 - y0, len = std::sqrt(ex * ex + ey * ey);
+      if(len < 0.001f) continue;
+      float nx = -ey / len * th, ny = ex / len * th;
+      UiVert v0{x0 + nx, y0 + ny, 0.900f, 0.190f, 0.230f, 1.0f};
+      UiVert v1{x1 + nx, y1 + ny, 0.900f, 0.190f, 0.230f, 1.0f};
+      UiVert v2{x1 - nx, y1 - ny, 0.900f, 0.190f, 0.230f, 1.0f};
+      UiVert v3{x0 - nx, y0 - ny, 0.900f, 0.190f, 0.230f, 1.0f};
+      ui.v.push_back(v0); ui.v.push_back(v1); ui.v.push_back(v2);
+      ui.v.push_back(v0); ui.v.push_back(v2); ui.v.push_back(v3);
+    }
+    {   // head at the open end of the arc, pointing along the turn
+      float ah = 0.75f;
+      float hx2 = bcx + std::cos(ah) * rr, hy2 = bcy + std::sin(ah) * rr;
+      float tx = -std::sin(ah), ty = std::cos(ah);          // tangent, the direction of travel
+      float nx2 = std::cos(ah), ny2 = std::sin(ah);
+      UiVert tip{hx2 + tx * 13.0f, hy2 + ty * 13.0f, 0.900f, 0.190f, 0.230f, 1.0f};
+      UiVert l{hx2 + nx2 * 11.0f - tx * 3.0f, hy2 + ny2 * 11.0f - ty * 3.0f, 0.900f, 0.190f, 0.230f, 1.0f};
+      UiVert r{hx2 - nx2 * 11.0f - tx * 3.0f, hy2 - ny2 * 11.0f - ty * 3.0f, 0.900f, 0.190f, 0.230f, 1.0f};
+      ui.v.push_back(tip); ui.v.push_back(l); ui.v.push_back(r);
+    }
   }
   {
     char nb[24];
@@ -2346,10 +2384,10 @@ void Game::drawDevice(float W, float H){
         continue;
       }
       ui.quad(px, py, cs, cs, 0.028f, 0.020f, 0.070f, 0.90f);
-      if(!maze.isWall(x, z - 1)) ui.quad(px, py, cs, t, 0.800f, 0.460f, 1.0f, 1.0f);
-      if(!maze.isWall(x, z + 1)) ui.quad(px, py + cs - t, cs, t, 0.800f, 0.460f, 1.0f, 1.0f);
-      if(!maze.isWall(x - 1, z)) ui.quad(px, py, t, cs, 0.800f, 0.460f, 1.0f, 1.0f);
-      if(!maze.isWall(x + 1, z)) ui.quad(px + cs - t, py, t, cs, 0.800f, 0.460f, 1.0f, 1.0f);
+      if(!maze.isWall(x, z - 1)) ui.quad(px, py, cs, t, 0.780f, 0.330f, 0.980f, 1.0f);
+      if(!maze.isWall(x, z + 1)) ui.quad(px, py + cs - t, cs, t, 0.780f, 0.330f, 0.980f, 1.0f);
+      if(!maze.isWall(x - 1, z)) ui.quad(px, py, t, cs, 0.780f, 0.330f, 0.980f, 1.0f);
+      if(!maze.isWall(x + 1, z)) ui.quad(px + cs - t, py, t, cs, 0.780f, 0.330f, 0.980f, 1.0f);
       if(((x * 7 + z * 3) & 7) == 0)
         ui.quad(px + cs * 0.5f - 1.8f, py + cs * 0.5f - 1.8f, 3.6f, 3.6f, 0.400f, 0.950f, 1.0f, 0.85f);
     }
@@ -2559,26 +2597,24 @@ bool Game::menuButton(float cx, float cy, float w, float h, const char* label, c
 void Game::applySlider(int tab, int row, float t){
   t = clampf(t, 0.0f, 1.0f);
   if(tab == 0){
-    if(row == 1) st.scale = 0.40f + t * 0.60f;
-    else if(row == 2) st.uiScale = 0.75f + t * 0.75f;
-    else if(row == 3) st.fogFar = 16.0f + t * 44.0f;
-    else if(row == 4) st.fov = 60.0f + t * 40.0f;
-    else if(row == 5) st.brightness = 0.50f + t * 1.30f;
+    if(row == 1) pend.scale = 0.40f + t * 0.60f;
+    else if(row == 2) pend.uiScale = 0.75f + t * 0.75f;
+    else if(row == 3) pend.fogFar = 16.0f + t * 44.0f;
+    else if(row == 4) pend.fov = 60.0f + t * 40.0f;
+    else if(row == 5) pend.brightness = 0.50f + t * 1.30f;
   } else if(tab == 1){
     int v = (int)(t * 100.0f + 0.5f);
-    if(row == 0) st.volume = v; else if(row == 1) st.sfxVol = v; else if(row == 2) st.monVol = v;
-    audio.setVolumes(st.volume, st.sfxVol, st.monVol);
+    if(row == 0) pend.volume = v; else if(row == 1) pend.sfxVol = v; else if(row == 2) pend.monVol = v;
   } else if(tab == 2 && row == A_COUNT){
-    st.sens = 20.0f + t * 180.0f;
+    pend.sens = 20.0f + t * 180.0f;
   } else if(tab == 4 && row < Settings::FX_COUNT){
-    st.fxAmt[row] = 0.02f + t * 0.98f;
-    if(st.fxAmt[row] > 0.02f) st.fxOn[row] = 1;
-    saveCfg();
-  }
-  saveCfg();
+    pend.fxAmt[row] = 0.02f + t * 0.98f;
+    if(pend.fxAmt[row] > 0.02f) pend.fxOn[row] = 1;
+    }
 }
 
 void Game::drawHud(){
+  if(state != 6) settingsInit = false;
   // the GUI is laid out on a virtual canvas and scaled at upload, so one setting resizes the HUD,
   // the menus and the text together. The 3D scene always renders at the real window size.
   int RW = p->width, RH = p->height;
@@ -3236,15 +3272,15 @@ static int tabRows(int tab){
 }
 
 void Game::settingsInput(){
-  int rows = tabRows(setTab);
+  int rows = tabRows(setTab) + 1;      // the last row is APPLY
   if(rebindAction >= 0){
     if(p->in.pressed[KEY_ESC]){ rebindAction = -1; return; }
-    for(int c = 0; c < 512; c++) if(p->in.pressed[c]){ st.bind(rebindAction, c); rebindAction = -1; saveCfg(); return; }
-    for(int b = 0; b < 3; b++) if(p->in.mousePressed[b]){ st.bind(rebindAction, -(b + 1)); rebindAction = -1; saveCfg(); return; }
+    for(int c = 0; c < 512; c++) if(p->in.pressed[c]){ pend.bind(rebindAction, c); rebindAction = -1;  return; }
+    for(int b = 0; b < 3; b++) if(p->in.mousePressed[b]){ pend.bind(rebindAction, -(b + 1)); rebindAction = -1;  return; }
     return;
   }
   if(p->in.pressed[KEY_TAB]){ setTab = (setTab + 1) % 5; setRow = 0; return; }
-  if(p->in.pressed[KEY_ESC]){ st.clampAll(); saveCfg(); state = settingsReturn; return; }
+  if(p->in.pressed[KEY_ESC]){ pend.clampAll();  state = settingsReturn; return; }
   if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) setRow = (setRow + 1) % rows;
   if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) setRow = (setRow + rows - 1) % rows;
   int dir = 0;
@@ -3253,55 +3289,70 @@ void Game::settingsInput(){
   bool enter = p->in.pressed[KEY_ENTER];
   if(uiClickRow >= 0){ setRow = uiClickRow; uiClickRow = -1; enter = true; }
 
+  if(setRow == rows - 1 && (enter || p->in.pressed[KEY_SPACE])){ applySettings(); return; }
+
   if(setTab == 0){
-    if(setRow == 0 && dir){ st.applyPreset(st.preset + dir); saveCfg(); }
-    else if(setRow == 1 && dir){ st.scale = clampf(st.scale + dir * 0.05f, 0.40f, 1.0f); saveCfg(); }
+    if(setRow == 0 && dir){ pend.applyPreset(pend.preset + dir);  }
+    else if(setRow == 1 && dir){ pend.scale = clampf(pend.scale + dir * 0.05f, 0.40f, 1.0f);  }
     else if(setRow == 2 && (dir || enter)){
-      if(st.uiAuto){ st.uiAuto = false; st.uiScale = clampf(uiScaleNow(), 0.75f, 1.50f); }
-      else if(enter){ st.uiAuto = true; }
-      else st.uiScale = clampf(st.uiScale + dir * 0.05f, 0.75f, 1.50f);
-      saveCfg();
+      if(pend.uiAuto){ pend.uiAuto = false; pend.uiScale = clampf(uiScaleNow(), 0.75f, 1.50f); }
+      else if(enter){ pend.uiAuto = true; }
+      else pend.uiScale = clampf(pend.uiScale + dir * 0.05f, 0.75f, 1.50f);
+      
     }
-    else if(setRow == 3 && dir){ st.fogFar = clampf(st.fogFar + dir * 2.0f, 16.0f, 60.0f); saveCfg(); }
-    else if(setRow == 4 && dir){ st.fov = clampf(st.fov + dir * 1.0f, 60.0f, 100.0f); saveCfg(); }
-    else if(setRow == 5 && dir){ st.brightness = clampf(st.brightness + dir * 0.05f, 0.50f, 1.80f); saveCfg(); }
-    else if(setRow == 6 && (enter || dir)){ st.aa = st.aa ? 0 : 1; saveCfg(); }
+    else if(setRow == 3 && dir){ pend.fogFar = clampf(pend.fogFar + dir * 2.0f, 16.0f, 60.0f);  }
+    else if(setRow == 4 && dir){ pend.fov = clampf(pend.fov + dir * 1.0f, 60.0f, 100.0f);  }
+    else if(setRow == 5 && dir){ pend.brightness = clampf(pend.brightness + dir * 0.05f, 0.50f, 1.80f);  }
+    else if(setRow == 6 && (enter || dir)){ pend.aa = pend.aa ? 0 : 1;  }
     else if(setRow == 7 && (enter || dir)){
-      st.full = !st.full;
-      p->setFullscreen(st.full);
-      st.full = p->fullscreen();
-      if(st.full) p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h);
-      saveCfg();
+      pend.full = !pend.full;
+      p->setFullscreen(pend.full);
+      pend.full = p->fullscreen();
+      if(pend.full) p->setResolution(RES_MODES[pend.resIdx].w, RES_MODES[pend.resIdx].h);
+      
     }
-    else if(setRow == 8 && dir && st.full){
-      st.resIdx = (st.resIdx + dir + RES_COUNT) % RES_COUNT;
-      p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h);
-      saveCfg();
+    else if(setRow == 8 && dir && pend.full){
+      pend.resIdx = (pend.resIdx + dir + RES_COUNT) % RES_COUNT;
+      p->setResolution(RES_MODES[pend.resIdx].w, RES_MODES[pend.resIdx].h);
+      
     }
-    else if(setRow == 9 && enter){ st.defaults(); p->setFullscreen(false); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
+    else if(setRow == 9 && enter){ pend.defaults(); p->setFullscreen(false);  }
   } else if(setTab == 1){
-    if(setRow == 0 && dir){ st.volume = (int)clampf((float)st.volume + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
-    else if(setRow == 1 && dir){ st.sfxVol = (int)clampf((float)st.sfxVol + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
-    else if(setRow == 2 && dir){ st.monVol = (int)clampf((float)st.monVol + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
+    if(setRow == 0 && dir){ pend.volume = (int)clampf((float)pend.volume + dir * 5, 0, 100);  }
+    else if(setRow == 1 && dir){ pend.sfxVol = (int)clampf((float)pend.sfxVol + dir * 5, 0, 100);  }
+    else if(setRow == 2 && dir){ pend.monVol = (int)clampf((float)pend.monVol + dir * 5, 0, 100);  }
     else if(setRow == 3 && enter){ audio.test(); }
   } else if(setTab == 2){
     if(setRow < A_COUNT){ if(enter) rebindAction = setRow; }
-    else if(setRow == A_COUNT && dir){ st.sens = clampf(st.sens + dir * 5.0f, 20.0f, 200.0f); saveCfg(); }
-    else if(setRow == A_COUNT + 1 && (enter || dir)){ st.invertY = !st.invertY; saveCfg(); }
+    else if(setRow == A_COUNT && dir){ pend.sens = clampf(pend.sens + dir * 5.0f, 20.0f, 200.0f);  }
+    else if(setRow == A_COUNT + 1 && (enter || dir)){ pend.invertY = !pend.invertY;  }
   } else if(setTab == 4){
     if(setRow < Settings::FX_COUNT){
-      if(enter){ st.fxOn[setRow] = st.fxOn[setRow] ? 0 : 1; saveCfg(); }
+      if(enter){ pend.fxOn[setRow] = pend.fxOn[setRow] ? 0 : 1;  }
       else if(dir){
-        if(!st.fxOn[setRow]){ st.fxOn[setRow] = 1; saveCfg(); }
-        else { st.fxAmt[setRow] = clampf(st.fxAmt[setRow] + dir * 0.05f, 0.05f, 1.0f); saveCfg(); }
+        if(!pend.fxOn[setRow]){ pend.fxOn[setRow] = 1;  }
+        else { pend.fxAmt[setRow] = clampf(pend.fxAmt[setRow] + dir * 0.05f, 0.05f, 1.0f);  }
       }
-    } else if(enter){ st.defaults(); saveCfg(); }
+    } else if(enter){ pend.defaults();  }
   } else {
-    if(setRow == 0 && (enter || dir)){ st.bob = !st.bob; saveCfg(); }
-    else if(setRow == 1 && (enter || dir)){ st.crosshair = !st.crosshair; saveCfg(); }
-    else if(setRow == 2 && (enter || dir)){ st.showFps = !st.showFps; saveCfg(); }
-    else if(setRow == 3 && enter){ st.defaults(); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
+    if(setRow == 0 && (enter || dir)){ pend.bob = !pend.bob;  }
+    else if(setRow == 1 && (enter || dir)){ pend.crosshair = !pend.crosshair;  }
+    else if(setRow == 2 && (enter || dir)){ pend.showFps = !pend.showFps;  }
+    else if(setRow == 3 && enter){ pend.defaults();  }
   }
+}
+
+void Game::applySettings(){
+  // nothing on the settings screen takes effect until this runs
+  bool wasFull = st.full;
+  st = pend;
+  st.clampAll();
+  audio.setVolumes(st.volume, st.sfxVol, st.monVol);
+  if(st.full != wasFull) p->setFullscreen(st.full);
+  if(st.full) p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h);
+  saveCfg();
+  pend = st;
+  applyFlash = 1.1f;
 }
 
 void Game::drawSettings(){
@@ -3309,6 +3360,7 @@ void Game::drawSettings(){
   float uis = uiScaleNow();
   float W = (float)RW / uis, H = (float)RH / uis;
   ui.setScale(uis);
+  if(!settingsInit){ pend = st; settingsInit = true; applyFlash = 0.0f; }
   char buf[160], kb[32];
   screenBg(W, H, 1.0f);
   float pw = std::min(760.0f, W * 0.94f);
@@ -3374,42 +3426,42 @@ void Game::drawSettings(){
     if(setTab == 0){
       const char* lb[10] = { "QUALITY PRESET", "RENDER SCALE", "GUI SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "FULLSCREEN", "RESOLUTION", "RESET DEFAULTS" };
       label = lb[r];
-      if(r == 0) snprintf(val, sizeof val, "%s", PRESET_NAMES[st.preset]);
-      else if(r == 1){ snprintf(val, sizeof val, "%d%%", (int)(st.scale * 100 + 0.5f)); slider = (st.scale - 0.40f) / 0.60f; }
+      if(r == 0) snprintf(val, sizeof val, "%s", PRESET_NAMES[pend.preset]);
+      else if(r == 1){ snprintf(val, sizeof val, "%d%%", (int)(pend.scale * 100 + 0.5f)); slider = (pend.scale - 0.40f) / 0.60f; }
       else if(r == 2){
-        if(st.uiAuto) snprintf(val, sizeof val, "AUTO %d%%", (int)(uiScaleNow() * 100.0f + 0.5f));
-        else { snprintf(val, sizeof val, "%d%%", (int)(st.uiScale * 100 + 0.5f)); slider = (st.uiScale - 0.75f) / 0.75f; }
+        if(pend.uiAuto) snprintf(val, sizeof val, "AUTO %d%%", (int)(uiScaleNow() * 100.0f + 0.5f));
+        else { snprintf(val, sizeof val, "%d%%", (int)(pend.uiScale * 100 + 0.5f)); slider = (pend.uiScale - 0.75f) / 0.75f; }
       }
-      else if(r == 3){ snprintf(val, sizeof val, "%d m", (int)(st.fogFar + 0.5f)); slider = (st.fogFar - 16.0f) / 44.0f; }
-      else if(r == 4){ snprintf(val, sizeof val, "%d deg", (int)(st.fov + 0.5f)); slider = (st.fov - 60.0f) / 40.0f; }
-      else if(r == 5){ snprintf(val, sizeof val, "%d%%", (int)(st.brightness * 100 + 0.5f)); slider = (st.brightness - 0.50f) / 1.30f; }
-      else if(r == 6){ toggle = true; snprintf(val, sizeof val, "%s", st.aa ? "ON" : "OFF"); }
-      else if(r == 7){ toggle = true; snprintf(val, sizeof val, "%s", st.full ? "ON" : "OFF"); }
+      else if(r == 3){ snprintf(val, sizeof val, "%d m", (int)(pend.fogFar + 0.5f)); slider = (pend.fogFar - 16.0f) / 44.0f; }
+      else if(r == 4){ snprintf(val, sizeof val, "%d deg", (int)(pend.fov + 0.5f)); slider = (pend.fov - 60.0f) / 40.0f; }
+      else if(r == 5){ snprintf(val, sizeof val, "%d%%", (int)(pend.brightness * 100 + 0.5f)); slider = (pend.brightness - 0.50f) / 1.30f; }
+      else if(r == 6){ toggle = true; snprintf(val, sizeof val, "%s", pend.aa ? "ON" : "OFF"); }
+      else if(r == 7){ toggle = true; snprintf(val, sizeof val, "%s", pend.full ? "ON" : "OFF"); }
       else if(r == 8){
-        if(st.full) snprintf(val, sizeof val, "%s  %dx%d", RES_MODES[st.resIdx].label, RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h);
+        if(pend.full) snprintf(val, sizeof val, "%s  %dx%d", RES_MODES[pend.resIdx].label, RES_MODES[pend.resIdx].w, RES_MODES[pend.resIdx].h);
         else snprintf(val, sizeof val, "NEEDS FULLSCREEN");
       }
       else snprintf(val, sizeof val, "CLICK TO RESET");
     } else if(setTab == 1){
       const char* lb[4] = { "MASTER VOLUME", "EFFECTS VOLUME", "MONSTER VOLUME", "PLAY A TEST SOUND" };
       label = lb[r];
-      if(r == 0){ snprintf(val, sizeof val, "%d%%", st.volume); slider = st.volume / 100.0f; }
-      else if(r == 1){ snprintf(val, sizeof val, "%d%%", st.sfxVol); slider = st.sfxVol / 100.0f; }
-      else if(r == 2){ snprintf(val, sizeof val, "%d%%", st.monVol); slider = st.monVol / 100.0f; }
+      if(r == 0){ snprintf(val, sizeof val, "%d%%", pend.volume); slider = pend.volume / 100.0f; }
+      else if(r == 1){ snprintf(val, sizeof val, "%d%%", pend.sfxVol); slider = pend.sfxVol / 100.0f; }
+      else if(r == 2){ snprintf(val, sizeof val, "%d%%", pend.monVol); slider = pend.monVol / 100.0f; }
       else snprintf(val, sizeof val, "ENTER TO PLAY");
     } else if(setTab == 2){
       if(r < A_COUNT){
         label = ACTION_LABELS[r];
-        snprintf(val, sizeof val, "%s", (rebindAction == r) ? "PRESS A KEY..." : Settings::keyName(st.keys[r], kb, sizeof kb));
+        snprintf(val, sizeof val, "%s", (rebindAction == r) ? "PRESS A KEY..." : Settings::keyName(pend.keys[r], kb, sizeof kb));
         isKey = true;
       } else if(r == A_COUNT){
         label = "MOUSE SENSITIVITY";
-        snprintf(val, sizeof val, "%d%%", (int)(st.sens + 0.5f));
-        slider = (st.sens - 20.0f) / 180.0f;
+        snprintf(val, sizeof val, "%d%%", (int)(pend.sens + 0.5f));
+        slider = (pend.sens - 20.0f) / 180.0f;
       } else {
         label = "INVERT LOOK Y";
         toggle = true;
-        snprintf(val, sizeof val, "%s", st.invertY ? "ON" : "OFF");
+        snprintf(val, sizeof val, "%s", pend.invertY ? "ON" : "OFF");
       }
     } else if(setTab == 4){
       const char* lb[8] = { "VIGNETTE", "CHROMATIC ABERRATION", "FILM GRAIN", "LOW FOG",
@@ -3417,16 +3469,16 @@ void Game::drawSettings(){
       if(r < 8){
         label = lb[r];
         toggle = true;
-        pillOn = st.fxOn[r] != 0;
-        if(pillOn) snprintf(val, sizeof val, "%d%%", (int)(st.fxAmt[r] * 100.0f + 0.5f));
+        pillOn = pend.fxOn[r] != 0;
+        if(pillOn) snprintf(val, sizeof val, "%d%%", (int)(pend.fxAmt[r] * 100.0f + 0.5f));
         else snprintf(val, sizeof val, "OFF");
       } else snprintf(val, sizeof val, "ENTER TO RESET");
     } else {
       const char* lb[4] = { "HEAD BOB", "CROSSHAIR", "SHOW FPS", "RESET DEFAULTS" };
       label = lb[r];
-      if(r == 0){ toggle = true; snprintf(val, sizeof val, "%s", st.bob ? "ON" : "OFF"); }
-      else if(r == 1){ toggle = true; snprintf(val, sizeof val, "%s", st.crosshair ? "ON" : "OFF"); }
-      else if(r == 2){ toggle = true; snprintf(val, sizeof val, "%s", st.showFps ? "ON" : "OFF"); }
+      if(r == 0){ toggle = true; snprintf(val, sizeof val, "%s", pend.bob ? "ON" : "OFF"); }
+      else if(r == 1){ toggle = true; snprintf(val, sizeof val, "%s", pend.crosshair ? "ON" : "OFF"); }
+      else if(r == 2){ toggle = true; snprintf(val, sizeof val, "%s", pend.showFps ? "ON" : "OFF"); }
       else snprintf(val, sizeof val, "ENTER TO RESET");
     }
     ui.textTracked(rowL + 10, y + 4, label, PXS(11.5f), 1.6f, sel ? 0.910f : 0.659f, sel ? 0.875f : 0.620f, sel ? 0.839f : 0.580f);
@@ -3434,7 +3486,7 @@ void Game::drawSettings(){
     if(setTab == 4 && r < Settings::FX_COUNT){
       // strength bar on the left, switch on the right: drag the bar, click the switch
       float barW = 170.0f, barX = rightEdge - 74.0f - barW;
-      float t = clampf(st.fxAmt[r], 0.0f, 1.0f);
+      float t = clampf(pend.fxAmt[r], 0.0f, 1.0f);
       ui.quad(barX, y + 9.0f, barW, 3.0f, 0.227f, 0.196f, 0.227f, 1.0f);
       ui.quad(barX, y + 9.0f, barW * t, 3.0f, AMB_R, AMB_G, AMB_B, pillOn ? 0.9f : 0.35f);
       float thx = barX + barW * t;
@@ -3467,10 +3519,36 @@ void Game::drawSettings(){
       if(hovRow && clickNow) uiClickRow = r;
     }
   }
+  // resolution: a list of the six modes, opened on the resolution row
+  if(setTab == 0 && setRow == 8){
+    float lw = 268.0f, lh = (float)RES_COUNT * 30.0f + 34.0f;
+    float lx = px + pw + 14.0f, ly = py + 96.0f + 8.0f * rowH0;      // beside the panel, on its row
+    if(lx + lw > W - 8.0f) lx = px - lw - 14.0f;                       // or on the other side
+    if(ly + lh > H - 8.0f) ly = H - 8.0f - lh;
+    ui.quad(lx - 4, ly - 4, lw + 8, lh + 8, 0, 0, 0, 0.55f);
+    ui.quad(lx, ly, lw, lh, 0.055f, 0.063f, 0.078f, 0.98f);
+    ui.frame(lx, ly, lw, lh, 1.0f, AMB_R, AMB_G, AMB_B, 0.85f);
+    ui.textTracked(lx + 14, ly + 9, "RESOLUTION - CLICK ONE, THEN APPLY", PXS(9.0f), 1.8f, 0.62f, 0.58f, 0.55f);
+    for(int i = 0; i < RES_COUNT; i++){
+      float ry = ly + 30.0f + (float)i * 30.0f;
+      bool hov = hit(lx + 4, ry, lw - 8, 28.0f);
+      bool on = (i == pend.resIdx);
+      if(hov) ui.quad(lx + 4, ry, lw - 8, 28.0f, AMB_R, AMB_G, AMB_B, 0.16f);
+      if(on) ui.quad(lx + 4, ry, 3.0f, 28.0f, AMB_R, AMB_G, AMB_B, 1.0f);
+      ui.textTracked(lx + 16, ry + 8, RES_MODES[i].label, PXS(11.0f), 1.4f,
+                     on ? 0.95f : 0.72f, on ? 0.90f : 0.68f, on ? 0.84f : 0.62f);
+      if(hov && clickNow) pend.resIdx = i;
+    }
+  }
   // .panelFoot
   ui.quad(px + 1, py + ph - 56, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
-  if(btn3(px + pw - 240.0f, py + ph - 44.0f, 100, "BACK", "", 2, false)){ st.clampAll(); saveCfg(); state = settingsReturn; }
-  if(btn3(px + pw - 350.0f, py + ph - 44.0f, 100, "RESET", "", 2, false)){ st.defaults(); p->setFullscreen(false); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
+  if(btn3(px + pw - 240.0f, py + ph - 44.0f, 100, "BACK", "", 2, false)){ pend = st; state = settingsReturn; }
+  if(btn3(px + pw - 350.0f, py + ph - 44.0f, 100, "RESET", "", 2, false)){ pend.defaults(); }
+  if(btn3(px + pw - 460.0f, py + ph - 44.0f, 100, "APPLY", "", 1, false)) applySettings();
+  if(applyFlash > 0.0f){
+    applyFlash -= clampf((float)p->dt, 0.0f, 0.1f);
+    ui.textTracked(px + 22.0f, py + ph - 36.0f, "APPLIED", PXS(10.5f), 2.4f, AMB_R, AMB_G, AMB_B);
+  }
   ui.flush(p->width, p->height);
 }
 
@@ -3485,6 +3563,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
   bool verifyStage5 = false, noteShot = false, mapShot = false, invShot = false, aaShot = false;
   bool verifyKeys = false, verifyBob = false, verifyPeek = false, verifyPeekEye = false, peekShotOn = false;
+  bool verifyApply = false;
   bool verifyDoor = false, behindKeyShot = false;
   bool verifyHunters = false, verifySearch = false, verifyAudio = false, verifyLight = false, torchOffShot = false;
   int fxAll = -1, fxSolo = -1;
@@ -3500,7 +3579,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool verifyInteract = false, verifyMap = false, verifyHunter = false, calmShot = false, mazeStatsShot = false;
   bool click2At = false; float click2PX = 0, click2PY = 0;
   float uiScaleOverride = -1.0f;
-  int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
+  int settingsTab = 0, settingsRow = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   int transA = -1, transB = -1; float transP = 0.0f, uiTimeOverride = -1.0f; bool holdShot = false;
   int rebindShot = -1, tabSlide = -1, benchFrames = 0;
   for(int i = 1; i < argc; i++){
@@ -3524,6 +3603,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--near-monster")) nearMon = true;
     else if(!strcmp(argv[i], "--settings")) settingsShot = true;
     else if(!strcmp(argv[i], "--settings-tab") && i + 1 < argc) settingsTab = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--settings-row") && i + 1 < argc) settingsRow = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--scale") && i + 1 < argc) scaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--ui-scale") && i + 1 < argc) uiScaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--aa")) aaShot = true;
@@ -3557,6 +3637,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-bob")) verifyBob = true;
     else if(!strcmp(argv[i], "--verify-peek")) verifyPeek = true;
     else if(!strcmp(argv[i], "--verify-peek-eye")) verifyPeekEye = true;
+    else if(!strcmp(argv[i], "--verify-apply")) verifyApply = true;
     else if(!strcmp(argv[i], "--peek-shot") && i + 1 < argc){ peekShotOn = true; peekShotLean = (float)atof(argv[++i]); }
     else if(!strcmp(argv[i], "--verify-door")) verifyDoor = true;
     else if(!strcmp(argv[i], "--verify-hunters")) verifyHunters = true;
@@ -3602,7 +3683,7 @@ int gameRun(Platform* p, int argc, char** argv){
     g.transUp = (transB == 9 || transB == 3 || transB == 6 || transB == 8);
     g.transT = transP; g.transFreeze = true;
   }
-  if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = 0; g.settingsReturn = 0; }
+  if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = settingsRow; g.settingsReturn = 0; }
   if(rebindShot >= 0){ g.state = 6; g.setTab = 2; g.setRow = 0; g.settingsReturn = 0; g.rebindAction = rebindShot; }
   if(tabSlide >= 0){ g.state = 6; g.setTab = tabSlide; g.setRow = 0; g.settingsReturn = 0; g.tabSlideHold = true; }
   if(diffScreen) g.state = 3;
@@ -4478,6 +4559,19 @@ int gameRun(Platform* p, int argc, char** argv){
   }
   return 0;
 }
+  if(verifyApply){
+    g.diffSel = 2; g.startRun(false); g.loadT = 0.0f;
+    g.st.resIdx = 1; g.st.volume = 80;
+    g.pend = g.st;
+    int before = g.st.resIdx;
+    g.pend.resIdx = 4; g.pend.volume = 35;                 // what a click in the list does
+    int midway = g.st.resIdx, midVol = g.st.volume;         // the live settings must not move yet
+    g.applySettings();
+    fprintf(stderr, "verify-apply: resolution before %d, after a click %d, after APPLY %d | volume %d -> %d -> %d\n",
+            before, midway, g.st.resIdx, 80, midVol, g.st.volume);
+    g.st.resIdx = 1; g.saveCfg();
+    return 0;
+  }
   if(verifyPeekEye){
     // hugging a wall and leaning into it used to put the eye inside the solid cell, and a solid
     // cell is never drawn: you looked straight out of the wall. Measure how often that happens.
