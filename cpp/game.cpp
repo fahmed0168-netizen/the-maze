@@ -621,6 +621,7 @@ struct Game {
   int noteIdx = -1;
   float nearNoteD = 1e9f; int nearNote = -1; bool nearDoor = false;
   int lookItem = -1;
+  int lookBed = -1;                       // the bed the crosshair is on, for getting under it
   int searchIdx = -1; float searchT = 0.0f, searchX = 0.0f, searchZ = 0.0f;
   struct Toast { std::string text; float t = 0.0f; };
   std::vector<Toast> toasts;
@@ -1070,7 +1071,7 @@ void Game::updatePlayer(float dt){
   if(!solidAt(pos.x + vx + (vx > 0 ? PLAYER_R : -PLAYER_R), pos.z)) pos.x += vx;
   if(!solidAt(pos.x, pos.z + vz + (vz > 0 ? PLAYER_R : -PLAYER_R))) pos.z += vz;
   // jump and gravity; landing is loud
-  float targetEye = crouching ? 1.05f : 1.62f;
+  float targetEye = hidden ? 0.30f : (crouching ? 1.05f : 1.62f);   // under a bed he is on the floor
   if(!grounded){
     vy -= 12.0f * dt;
     eyeY += vy * dt;
@@ -1246,7 +1247,10 @@ void Game::updatePlayer(float dt){
     nearVent = true;
     break;
   }
-  if(hidden && !nearVent) hidden = false;
+  if(hidden){
+    float hdx = pos.x - hideX, hdz = pos.z - hideZ;
+    if(hdx * hdx + hdz * hdz > 1.6f * 1.6f) hidden = false;   // the bed is gone or he is not in it
+  }
   // what the crosshair is on: a key or a battery you can pick up
   lookKey = -1; lookBatt = -1;
   {
@@ -1284,13 +1288,42 @@ void Game::updatePlayer(float dt){
       float dx = roomItems[i].x - pos.x, dz = roomItems[i].z - pos.z;
       float dd = std::sqrt(dx * dx + dz * dz);
       if(roomItems[i].open) continue;
+      if(roomItems[i].type == 4) continue;          // a bed is not a drawer
       if(dd > 2.2f || dd >= bestD) continue;
       if(!aimedAt(roomItems[i].x, roomItems[i].z, 0.95f)) continue;
       bestD = dd; lookItem = i;
     }
   }
+  // the nearest bed the crosshair is on: crouch and use it to get under
+  lookBed = -1;
+  {
+    float bestD = 1e9f;
+    for(int i = 0; i < (int)roomItems.size(); i++){
+      if(roomItems[i].type != 4) continue;
+      float dx = roomItems[i].x - pos.x, dz = roomItems[i].z - pos.z;
+      float dd = std::sqrt(dx * dx + dz * dz);
+      if(dd > 2.4f || dd >= bestD) continue;
+      if(!aimedAt(roomItems[i].x, roomItems[i].z, 0.93f)) continue;
+      bestD = dd; lookBed = i;
+    }
+  }
   bool interactNow = st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT);
-  if(interactNow && !enc.active && !hidden && nearNote >= 0 && aimedAt(notes[nearNote].x, notes[nearNote].z, 0.966f)){
+  if(interactNow && hidden && !enc.active){
+    // slide back out from under it: the same noise as going in, and he is on his feet in the open
+    hidden = false;
+    emitNoise(pos.x, pos.z, 5.0f);
+    toast("YOU SLIP OUT FROM UNDER IT");
+  } else if(interactNow && !enc.active && !hidden && lookBed >= 0){
+    if(!crouching){
+      toast("CROUCH TO GET UNDER IT");
+    } else {
+      hidden = true;
+      hideX = roomItems[lookBed].x; hideZ = roomItems[lookBed].z;
+      pos.x = hideX; pos.z = hideZ;
+      emitNoise(pos.x, pos.z, 5.0f);          // the frame knocks against the wall
+      toast("UNDER THE BED - PRESS E TO COME OUT");
+    }
+  } else if(interactNow && !enc.active && !hidden && nearNote >= 0 && aimedAt(notes[nearNote].x, notes[nearNote].z, 0.966f)){
     noteIdx = nearNote; noteOpen = true;
   } else if(interactNow && !enc.active && !hidden && nearDoor && keysTaken >= keysNeeded && !doorOpen && aimedAt(doorX, doorZ, 0.966f)){
     doorOpen = true; doorAnim = 0.0f; audio.door();
@@ -1336,7 +1369,7 @@ void Game::updatePlayer(float dt){
   if(hidden){
     // pressed into the vent: low, narrow view that leans through the grille
     pos.x = hideX; pos.z = hideZ;
-    eyeY += (1.18f - eyeY) * clampf(dt * 10.0f, 0.0f, 1.0f);
+    eyeY += (0.30f - eyeY) * clampf(dt * 10.0f, 0.0f, 1.0f);
     pos.y = eyeY;
     crouching = true;
   }
@@ -1986,12 +2019,24 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
         part(it, 0.0f, 0.90f, 0.0f, 0.30f, 1.80f, 0.95f, 0.34f, 0.25f, 0.18f);
         for(int i2 = 0; i2 < 3; i2++) part(it, 0.02f, 0.42f + (float)i2 * 0.52f, 0.0f, 0.34f, 0.04f, 0.88f, 0.44f, 0.33f, 0.23f);
         part(it, 0.22f * o, 0.28f, 0.0f, 0.34f, 0.24f, 0.60f, 0.46f, 0.34f, 0.22f);
-      } else {
+      } else if(it.type == 3){
         part(it, 0.0f, 0.95f, 0.0f, 0.52f, 1.90f, 0.98f, 0.30f, 0.23f, 0.17f);
         part(it, 0.27f, 0.95f, -0.46f * o, 0.05f, 1.74f, 0.47f, 0.38f, 0.29f, 0.21f);
         part(it, 0.27f, 0.95f,  0.46f * o, 0.05f, 1.74f, 0.47f, 0.36f, 0.27f, 0.20f);
+      } else {
+        // the bed: a headboard against the wall, four legs, a low base, a mattress and a pillow.
+        // The base is at 0.34 m, so there is a real gap underneath it, and the camera goes down
+        // there when he is under it.
+        part(it, -0.94f, 0.62f, 0.0f, 0.10f, 1.24f, 1.42f, 0.26f, 0.20f, 0.15f);
+        for(int sx2 = -1; sx2 <= 1; sx2 += 2)
+          for(int sz2 = -1; sz2 <= 1; sz2 += 2)
+            part(it, (float)sx2 * 0.84f, 0.17f, (float)sz2 * 0.60f, 0.10f, 0.34f, 0.10f, 0.24f, 0.18f, 0.13f);
+        part(it, 0.0f, 0.40f, 0.0f, 2.00f, 0.12f, 1.40f, 0.30f, 0.23f, 0.17f);
+        part(it, 0.02f, 0.57f, 0.0f, 1.92f, 0.22f, 1.32f, 0.50f, 0.48f, 0.46f);
+        part(it, -0.62f, 0.73f, 0.0f, 0.44f, 0.14f, 0.92f, 0.70f, 0.68f, 0.64f);
+        part(it, 0.45f, 0.71f, 0.0f, 0.92f, 0.09f, 1.30f, 0.34f, 0.28f, 0.26f);
       }
-      if(!it.taken && it.openT > 0.55f){
+      if(!it.taken && it.kind >= 0 && it.openT > 0.55f){
         static const float ic[IT_COUNT][3] = {
           { 0.45f, 0.95f, 0.50f }, { 0.95f, 0.70f, 0.30f }, { 0.75f, 0.45f, 1.00f },
           { 0.40f, 0.90f, 0.95f }, { 0.95f, 0.55f, 0.20f },
@@ -2585,42 +2630,80 @@ int Game::roomAt(float x, float z){
   return -1;
 }
 
-// 2 to 4 things in every big room, on floor cells, never in a wall and never in a doorway
+// ten pieces in every big room, on floor cells, never in a wall and never on a doorway cell.
+// Every piece stands against a wall and faces into the room. Two of the ten hold an item and
+// the rest are empty, and one of the five kinds is a bed, which is where he hides.
 void Game::spawnOneRoom(int r){
   if(r < 0 || r >= (int)maze.rooms.size() || r >= 64) return;
   const Maze::Room& rm = maze.rooms[r];
   if(rm.w < 4 || rm.h < 4 || rm.w * rm.h < 20) { roomLeft[r] = 0; return; }   // big rooms only
-  int want = 2 + (int)(frand() * 3.0f);
-  // no two pieces of the same kind in one room: shuffle the four types and take the first few
-  int order[4] = { 0, 1, 2, 3 };
-  for(int i = 3; i > 0; i--){ int j = (int)(frand() * (float)(i + 1)); if(j < 0) j = 0; if(j > i) j = i; int t = order[i]; order[i] = order[j]; order[j] = t; }
-  int placed = 0;
-  for(int tries = 0; tries < 200 && placed < want; tries++){
-    int cx = rm.x + (int)(frand() * (float)rm.w);
-    int cz = rm.z + (int)(frand() * (float)rm.h);
-    if(cx < 1 || cz < 1 || cx >= maze.W - 1 || cz >= maze.H - 1) continue;
-    if(maze.isWall(cx, cz)) continue;
+  const int want = 10;
+  int firstNew = (int)roomItems.size();
+  // a cell a piece may stand on: floor, not a dead end, not on a doorway cell, and 2 m clear of
+  // every piece already placed. pass 0 wants a wall to stand against, pass 1 is free-standing.
+  auto eligible = [&](int cx, int cz, bool wallOnly, float& fx, float& fz) -> bool {
+    if(cx < 1 || cz < 1 || cx >= maze.W - 1 || cz >= maze.H - 1) return false;
+    if(maze.isWall(cx, cz)) return false;
     float x = ((float)cx + 0.5f) * CELL, z = ((float)cz + 0.5f) * CELL;
-    bool near = false;
-    for(auto& it : roomItems) if(std::fabs(it.x - x) < 2.0f && std::fabs(it.z - z) < 2.0f){ near = true; break; }
-    if(near) continue;
+    for(auto& it : roomItems) if(std::fabs(it.x - x) < 2.0f && std::fabs(it.z - z) < 2.0f) return false;
     int wl = maze.isWall(cx - 1, cz) ? 1 : 0, wr = maze.isWall(cx + 1, cz) ? 1 : 0;
     int wu = maze.isWall(cx, cz - 1) ? 1 : 0, wd = maze.isWall(cx, cz + 1) ? 1 : 0;
     int walls = wl + wr + wu + wd;
-    if(walls >= 3) continue;          // a doorway cell: never put furniture in the way of it
-    // stand it against a wall when there is one, and face it out into the room
-    float fx = 0.0f, fz = 0.0f;
-    if(wl){ fx = 1.0f; } else if(wr){ fx = -1.0f; }
-    if(fx == 0.0f){ if(wu){ fz = 1.0f; } else if(wd){ fz = -1.0f; } }
-    if(fx == 0.0f && fz == 0.0f) continue;
-    RoomItem it;
-    it.x = x; it.z = z; it.fx = fx; it.fz = fz;
-    it.taken = false; it.open = false; it.openT = 0.0f;
-    it.type = order[placed & 3];
-    it.kind = (int)(frand() * (float)IT_COUNT);
-    if(it.kind < 0 || it.kind >= IT_COUNT) it.kind = IT_BATTERY;
-    roomItems.push_back(it);
-    placed++;
+    if(walls >= 3) return false;          // a dead end: never put furniture in the way of it
+    // a doorway is a cell on the room's outline whose outward neighbour is floor, i.e. the room
+    // opens into a corridor there. At CELL 3 m, skipping the doorway cell keeps every piece at
+    // least 3 m from the opening, which is the 1 m clearance with room to spare.
+    if(cx == rm.x && !maze.isWall(cx - 1, cz)) return false;
+    if(cx == rm.x + rm.w - 1 && !maze.isWall(cx + 1, cz)) return false;
+    if(cz == rm.z && !maze.isWall(cx, cz - 1)) return false;
+    if(cz == rm.z + rm.h - 1 && !maze.isWall(cx, cz + 1)) return false;
+    if(walls == 0 && wallOnly) return false;
+    if(walls > 0){
+      if(wl) fx = 1.0f; else if(wr) fx = -1.0f;
+      if(fx == 0.0f){ if(wu) fz = 1.0f; else if(wd) fz = -1.0f; }
+    } else {
+      // standing free in the middle of the hall, so face the middle of the room
+      float cxm = ((float)rm.x + rm.w * 0.5f) * CELL, czm = ((float)rm.z + rm.h * 0.5f) * CELL;
+      float dx = cxm - x, dz = czm - z;
+      if(std::fabs(dx) >= std::fabs(dz)) fx = (dx >= 0.0f) ? 1.0f : -1.0f;
+      else fz = (dz >= 0.0f) ? 1.0f : -1.0f;
+    }
+    return true;
+  };
+  int placed = 0;
+  for(int pass = 0; pass < 2 && placed < want; pass++){
+    int stall = 0;
+    for(int tries = 0; tries < 3000 && placed < want && stall < 500; tries++){
+      int cx = rm.x + (int)(frand() * (float)rm.w);
+      int cz = rm.z + (int)(frand() * (float)rm.h);
+      float fx = 0.0f, fz = 0.0f;
+      if(!eligible(cx, cz, pass == 0, fx, fz)){ stall++; continue; }
+      RoomItem it;
+      it.x = ((float)cx + 0.5f) * CELL; it.z = ((float)cz + 0.5f) * CELL;
+      it.fx = fx; it.fz = fz;
+      it.taken = false; it.open = false; it.openT = 0.0f;
+      int ty = (int)(frand() * 5.0f);
+      it.type = ty < 0 ? 0 : (ty > 4 ? 4 : ty);
+      it.kind = -1;                        // empty until the two items are handed out below
+      roomItems.push_back(it);
+      placed++;
+      stall = 0;
+    }
+  }
+  // exactly two items in the room, one each on two of the pieces that are not beds
+  {
+    int holders[16]; int nh = 0;
+    for(int i = firstNew; i < (int)roomItems.size() && nh < 16; i++)
+      if(roomItems[i].type != 4) holders[nh++] = i;
+    for(int k = 0; k < 2 && nh > 0; k++){
+      int j = (int)(frand() * (float)nh);
+      if(j < 0) j = 0; if(j >= nh) j = nh - 1;
+      int idx = holders[j];
+      holders[j] = holders[--nh];
+      int kd = (int)(frand() * (float)IT_COUNT);
+      if(kd < 0 || kd >= IT_COUNT) kd = IT_BATTERY;
+      roomItems[idx].kind = kd;
+    }
   }
   roomLeft[r] = placed;
   roomRegenT[r] = 0.0f;
@@ -2643,10 +2726,11 @@ void Game::updateRoomItems(float dt){
         roomRegenT[r] -= dt;
         if(roomRegenT[r] <= 0.0f){
           roomRegenT[r] = 0.0f;
+          // clear the room out completely, taken or not, so the refill does not stack a second ten on top
           roomItems.erase(std::remove_if(roomItems.begin(), roomItems.end(), [&](const RoomItem& it){
             const Maze::Room& rm = maze.rooms[r];
             int cx = (int)(it.x / CELL), cz = (int)(it.z / CELL);
-            return it.taken && cx >= rm.x && cx < rm.x + rm.w && cz >= rm.z && cz < rm.z + rm.h;
+            return cx >= rm.x && cx < rm.x + rm.w && cz >= rm.z && cz < rm.z + rm.h;
           }), roomItems.end());
           spawnOneRoom(r);
         }
@@ -2656,7 +2740,7 @@ void Game::updateRoomItems(float dt){
       const Maze::Room& rm = maze.rooms[r];
       int left = 0;
       for(auto& it : roomItems){
-        if(it.taken) continue;
+        if(it.taken || it.kind < 0) continue;         // empty pieces are not what a room is worth
         int cx = (int)(it.x / CELL), cz = (int)(it.z / CELL);
         if(cx >= rm.x && cx < rm.x + rm.w && cz >= rm.z && cz < rm.z + rm.h) left++;
       }
@@ -3518,24 +3602,8 @@ void Game::startRun(bool keepMaze){
   }
   // vents are gone: nothing is placed, so there is nowhere to hide and no vent encounter
   vents.clear();
-  // battery pickups, spread out on open floor away from the spawn
+  // no loose batteries: they come out of the furniture now, so nothing is scattered on the floor
   batteries.clear();
-  {
-    int want = d.batteries;
-    for(int tries = 0; tries < 4000 && (int)batteries.size() < want; tries++){
-      int x = 1 + rand() % (maze.W - 2), z = 1 + rand() % (maze.H - 2);
-      if(maze.isWall(x, z)) continue;
-      int sdx = x - maze.spawnX, sdz = z - maze.spawnZ;
-      if(sdx * sdx + sdz * sdz < 16) continue;
-      bool near = false;
-      for(auto& b : batteries){
-        float ddx = b.x - (x + 0.5f) * CELL, ddz = b.z - (z + 0.5f) * CELL;
-        if(ddx * ddx + ddz * ddz < 6.0f * 6.0f){ near = true; break; }
-      }
-      if(near) continue;
-      batteries.push_back(Battery{ (x + 0.5f) * CELL, (z + 0.5f) * CELL, false });
-    }
-  }
   // notes on the floor; one of them tells you the door takes keys
   notes.clear();
   noteOpen = mapOpen = false; noteIdx = -1;
@@ -4025,6 +4093,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
   bool controlsShot = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
+  bool verifyFurniture = false, underBedShot = false, verifyBed = false;
   bool verifyStage5 = false, noteShot = false, mapShot = false, invShot = false, aaShot = false;
   bool verifyKeys = false, verifyBob = false, verifyPeek = false, verifyPeekEye = false, verifyPeekNear = false, peekShotOn = false;
   bool verifyApply = false;
@@ -4104,6 +4173,9 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
     else if(!strcmp(argv[i], "--verify-stage3")) verifyStage3 = true;
     else if(!strcmp(argv[i], "--verify-stage4")) verifyStage4 = true;
+    else if(!strcmp(argv[i], "--verify-furniture")) verifyFurniture = true;
+    else if(!strcmp(argv[i], "--under-bed")) underBedShot = true;
+    else if(!strcmp(argv[i], "--verify-bed")) verifyBed = true;
     else if(!strcmp(argv[i], "--verify-stage5")) verifyStage5 = true;
     else if(!strcmp(argv[i], "--note")) noteShot = true;
     else if(!strcmp(argv[i], "--at-note")) atNoteShot = true;
@@ -4414,6 +4486,17 @@ int gameRun(Platform* p, int argc, char** argv){
         g.hidden = true;
       }
     }
+    if(underBedShot){
+      for(auto& it : g.roomItems){
+        if(it.type != 4) continue;
+        g.hideX = it.x; g.hideZ = it.z;
+        g.pos = Vec3(it.x, 0.30f, it.z);
+        g.eyeY = 0.30f; g.hidden = true; g.crouching = true;
+        g.yaw = std::atan2(-it.fx, -it.fz);       // look out from under it, the way it faces
+        g.pitch = 0.03f;
+        break;
+      }
+    }
     if(encounterShot){
       g.startEncounter();
       for(int k = 0; k < 512; k++) p->in.down[k] = false;
@@ -4546,10 +4629,13 @@ int gameRun(Platform* p, int argc, char** argv){
     // encounter: hold your breath while it listens
     g.diffSel = 2;
     g.startRun(false);
-    if(!g.vents.empty()){                 // there are no vents any more, so there is nothing to hide in
-      g.hidden = true; g.hideX = g.vents[0].x; g.hideZ = g.vents[0].z;
-      g.pos.x = g.hideX; g.pos.z = g.hideZ;
-      g.startEncounter();
+    {                                     // the vents are gone: the bed is the hiding place now
+      for(auto& it : g.roomItems) if(it.type == 4){
+        g.hidden = true; g.hideX = it.x; g.hideZ = it.z;
+        g.pos.x = g.hideX; g.pos.z = g.hideZ;
+        g.startEncounter();
+        break;
+      }
     }
     int steps = (int)((g.enc.total + 2.0f) / 0.05f);
     float survT = 0;
@@ -4562,10 +4648,13 @@ int gameRun(Platform* p, int argc, char** argv){
     int afterGood = g.state;
     // encounter: never hold your breath
     g.diffSel = 2; g.startRun(false);
-    if(!g.vents.empty()){                 // there are no vents any more, so there is nothing to hide in
-      g.hidden = true; g.hideX = g.vents[0].x; g.hideZ = g.vents[0].z;
-      g.pos.x = g.hideX; g.pos.z = g.hideZ;
-      g.startEncounter();
+    {
+      for(auto& it : g.roomItems) if(it.type == 4){
+        g.hidden = true; g.hideX = it.x; g.hideZ = it.z;
+        g.pos.x = g.hideX; g.pos.z = g.hideZ;
+        g.startEncounter();
+        break;
+      }
     }
     int caughtAt = -1;
     for(int i2 = 0; i2 < steps && g.enc.active; i2++){
@@ -4574,7 +4663,7 @@ int gameRun(Platform* p, int argc, char** argv){
       if(g.state == 5){ caughtAt = (int)g.enc.t; break; }
     }
     for(int k = 0; k < 512; k++) p->in.down[k] = false;
-    fprintf(stderr, "verify-stage4: vents/batteries per difficulty:");
+    fprintf(stderr, "verify-stage4: vents/loose batteries per difficulty:");
     for(int di = 0; di < 6; di++)
       fprintf(stderr, " %s=%d/%d", DIFFS[di].label, rows[di] / 1000, rows[di] % 1000);
     fprintf(stderr, " (vents removed, every difficulty must read 0) | encounter %s | heldBreath survived=%.0fs state=%d (1=still playing) | neverHeld caughtAfter=%ds state=%d\n",
@@ -4582,6 +4671,134 @@ int gameRun(Platform* p, int argc, char** argv){
     return 0;
   }
   for(int k = 0; k < 512; k++) p->in.mousePressed[k % 3] = false;
+  if(verifyBed){
+    g.startRun(true);
+    g.diffSel = (diffOverride >= 0) ? diffOverride : 2;
+    int bed = -1;
+    for(int i = 0; i < (int)g.roomItems.size(); i++) if(g.roomItems[i].type == 4){ bed = i; break; }
+    if(bed < 0){ fprintf(stderr, "verify-bed: no bed in this maze\n"); return 0; }
+    const float bx = g.roomItems[bed].x, bz = g.roomItems[bed].z;
+    const float fx = g.roomItems[bed].fx, fz = g.roomItems[bed].fz;
+    auto standInFront = [&](){
+      g.pos = Vec3(bx + fx * 2.0f, 1.62f, bz + fz * 2.0f);
+      g.eyeY = 1.62f; g.hidden = false; g.crouching = false;
+      g.yaw = std::atan2(-(bx - g.pos.x), -(bz - g.pos.z));
+      g.pitch = -0.30f;
+      for(int k = 0; k < 512; k++){ p->in.down[k] = false; p->in.pressed[k] = false; }
+      p->in.mousePressed[0] = p->in.mousePressed[1] = false;
+    };
+    standInFront();
+    for(int i2 = 0; i2 < 10; i2++) g.updatePlayer(0.02f);
+    p->in.mousePressed[0] = true;
+    g.updatePlayer(0.02f);
+    p->in.mousePressed[0] = false;
+    int standingHid = g.hidden;
+    standInFront();
+    p->in.down[g.st.keys[A_CROUCH]] = true;
+    for(int i2 = 0; i2 < 20; i2++) g.updatePlayer(0.02f);
+    float crouchEye = g.eyeY;
+    p->in.mousePressed[0] = true;
+    g.updatePlayer(0.02f);
+    p->in.mousePressed[0] = false;
+    int crouchHid = g.hidden;
+    for(int i2 = 0; i2 < 40; i2++){ p->in.down[g.st.keys[A_CROUCH]] = true; g.updatePlayer(0.02f); }
+    float underEye = g.eyeY;
+    float offX = g.pos.x - bx, offZ = g.pos.z - bz;
+    int chaseKept = 0; float gaveUpAfter = -1.0f;
+    if(!g.monsters.empty()){
+      Monster& mn = g.monsters[0];
+      mn.x = bx + fx * 6.0f; mn.z = bz + fz * 6.0f;
+      mn.state = 1; mn.unseenT = 0.0f; mn.lastSeenX = g.pos.x; mn.lastSeenZ = g.pos.z;
+      float t = 0.0f;
+      for(int i2 = 0; i2 < 400 && mn.state == 1; i2++){
+        g.updateGame(0.05f); t += 0.05f;
+        if(mn.state == 1) chaseKept++;
+        if(g.state != 1) break;
+      }
+      if(mn.state != 1) gaveUpAfter = (int)(t * 10.0f) / 10;
+      if(g.state != 1) gaveUpAfter = -2.0f;
+    }
+    g.enc.active = false;
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    p->in.mousePressed[0] = true;
+    g.updatePlayer(0.02f);
+    p->in.mousePressed[0] = false;
+    int outAgain = g.hidden ? 0 : 1;
+    fprintf(stderr, "verify-bed: bed at (%.1f,%.1f) facing (%.0f,%.0f) | standing+use hides him=%d | crouch eye=%.2f then use hides him=%d | under eye=%.2f offset from the bed %.2f m | chasing hunter kept the chase %d ticks then state=%d (gave up after %.1fs) | out again on a second use=%d\n",
+            bx, bz, fx, fz, standingHid, crouchEye, crouchHid, underEye,
+            std::sqrt(offX * offX + offZ * offZ), chaseKept, g.monsters.empty() ? -1 : g.monsters[0].state, gaveUpAfter, outAgain);
+    return 0;
+  }
+  if(verifyFurniture){
+    g.startRun(true);                     // keep the maze, fill the rooms
+    int big = 0, pieces = 0, items = 0, beds = 0, under10 = 0, wrongItems = 0;
+    int minPieces = 999, maxPieces = 0;
+    int inWall = 0, onDoorway = 0, notAgainstWall = 0;
+    for(int r = 0; r < (int)g.maze.rooms.size() && r < 64; r++){
+      const Maze::Room& rm = g.maze.rooms[r];
+      if(rm.w < 4 || rm.h < 4 || rm.w * rm.h < 20) continue;
+      int pc = 0, ic = 0, bc = 0, wallc = 0, doorc = 0, nowallc = 0;
+      for(auto& it : g.roomItems){
+        int cx = (int)(it.x / CELL), cz = (int)(it.z / CELL);
+        if(cx < rm.x || cx >= rm.x + rm.w || cz < rm.z || cz >= rm.z + rm.h) continue;
+        pc++;
+        if(it.kind >= 0) ic++;
+        if(it.type == 4) bc++;
+        if(g.maze.isWall(cx, cz)) wallc++;
+        bool dw = false;
+        if(cx == rm.x && !g.maze.isWall(cx - 1, cz)) dw = true;
+        if(cx == rm.x + rm.w - 1 && !g.maze.isWall(cx + 1, cz)) dw = true;
+        if(cz == rm.z && !g.maze.isWall(cx, cz - 1)) dw = true;
+        if(cz == rm.z + rm.h - 1 && !g.maze.isWall(cx, cz + 1)) dw = true;
+        if(dw) doorc++;
+        int wl = g.maze.isWall(cx - 1, cz) ? 1 : 0, wr = g.maze.isWall(cx + 1, cz) ? 1 : 0;
+        int wu = g.maze.isWall(cx, cz - 1) ? 1 : 0, wd = g.maze.isWall(cx, cz + 1) ? 1 : 0;
+        if(wl + wr + wu + wd == 0) nowallc++;
+      }
+      big++; pieces += pc; items += ic; beds += bc;
+      inWall += wallc; onDoorway += doorc; notAgainstWall += nowallc;
+      minPieces = std::min(minPieces, pc); maxPieces = std::max(maxPieces, pc);
+      if(pc < 10) under10++;
+      if(ic != 2) wrongItems++;
+      if(getenv("MAZE_ROOM_DUMP") && r == atoi(getenv("MAZE_ROOM_DUMP"))){
+        for(int cz = rm.z - 1; cz <= rm.z + rm.h; cz++){
+          char line[256]; int n = 0;
+          for(int cx = rm.x - 1; cx <= rm.x + rm.w && n < 250; cx++){
+            char ch = g.maze.isWall(cx, cz) ? '#' : '.';
+            for(auto& it : g.roomItems){
+              if((int)(it.x / CELL) == cx && (int)(it.z / CELL) == cz) ch = (it.type == 4) ? 'B' : 'F';
+            }
+            line[n++] = ch;
+          }
+          line[n] = 0;
+          fprintf(stderr, "verify-furniture: |%s|\n", line);
+        }
+      }
+      int elig = 0, doorways = 0;
+      for(int cx = rm.x; cx < rm.x + rm.w; cx++)
+        for(int cz = rm.z; cz < rm.z + rm.h; cz++){
+          if(g.maze.isWall(cx, cz)) continue;
+          int wl = g.maze.isWall(cx - 1, cz) ? 1 : 0, wr = g.maze.isWall(cx + 1, cz) ? 1 : 0;
+          int wu = g.maze.isWall(cx, cz - 1) ? 1 : 0, wd = g.maze.isWall(cx, cz + 1) ? 1 : 0;
+          bool dw = false;
+          if(cx == rm.x && !g.maze.isWall(cx - 1, cz)) dw = true;
+          if(cx == rm.x + rm.w - 1 && !g.maze.isWall(cx + 1, cz)) dw = true;
+          if(cz == rm.z && !g.maze.isWall(cx, cz - 1)) dw = true;
+          if(cz == rm.z + rm.h - 1 && !g.maze.isWall(cx, cz + 1)) dw = true;
+          if(dw){ doorways++; continue; }
+          if(wl + wr + wu + wd == 0) continue;
+          if(wl + wr + wu + wd >= 3) continue;
+          elig++;
+        }
+      if(pc < 10 || ic != 2)
+        fprintf(stderr, "verify-furniture: room %d is %dx%d cells, %d eligible cells (%d doorways), %d pieces, %d items, %d beds\n",
+                r, rm.w, rm.h, elig, doorways, pc, ic, bc);
+    }
+    fprintf(stderr, "verify-furniture: rooms=%d big rooms=%d | pieces=%d (min %d max %d, rooms under 10: %d) items=%d beds=%d (rooms not exactly 2 items: %d) | in a wall=%d on a doorway=%d with no wall beside it=%d | loose batteries on the floor=%d\n",
+            (int)g.maze.rooms.size(), big, pieces, minPieces, maxPieces, under10, items, beds, wrongItems,
+            inWall, onDoorway, notAgainstWall, (int)g.batteries.size());
+    return 0;
+  }
   if(verifyHunter){
     g.diffSel = (diffOverride >= 0) ? diffOverride : 2;
     g.startRun(false);
