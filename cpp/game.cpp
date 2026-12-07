@@ -19,6 +19,11 @@
 #include <cstdlib>
 
 static const float CELL = 3.0f;
+#ifdef NO_EYE_CLEAR
+static const float EYE_CLEAR = 0.0f;     // the pre-fix cap, kept only to shoot the before picture
+#else
+static const float EYE_CLEAR = 0.18f;    // metres the leaned eye must stay clear of any wall face
+#endif
 static const float WALL_H = 3.4f;
 static const int MW = 81, MH = 81;
 static const float PLAYER_R = 0.42f;
@@ -551,16 +556,12 @@ struct Game {
   UiBatch ui;
   GLuint worldProg = 0, skyProg = 0, skyVao = 0, propProg = 0, cubeVao = 0, fxProg = 0;
   GLuint devProg = 0, devFbo = 0, devCol = 0, devVao = 0, devVbo = 0;
-  GLuint batFbo = 0, batCol = 0; int batW = 0, batH = 0;   // the battery meter that hangs off the camera
   int devW = 0, devH = 0;
   Mat4 lastVP; Vec3 lastEye, lastRight, lastUp, lastFwd;
   void ensureDevTarget(int w, int h);
-  void ensureBatTarget(int w, int h);
-  void drawBattery3D();
   bool setupMode = false; int setupStep = 0;
   void setupNext();
   void setupFinish(bool commit);
-  void drawBatteryCanvas(float W, float H);
   void drawDevice3D();
   float uiScaleNow(){
     if(!st.uiAuto) return st.uiScale;
@@ -608,7 +609,9 @@ struct Game {
   float aimYaw = 0.0f, aimPitch = 0.0f;   // where the camera is easing to
   bool msOk = true;                 // false once the driver refuses a 4x multisample target
   int peekForce = 0; float peekLeanForce = 0.0f;
+  bool standPinned = false; float standX = 0, standZ = 0, standYaw = 0;
   float peekRoom();
+  float wallGap(float x, float z);
   int drawnChunks = 0, totalChunks = 0;
 
   // gameplay
@@ -925,6 +928,26 @@ void Game::emitNoise(float x, float z, float radius){
 // looking out from inside a solid cell is exactly what reads as "the culling is wrong": the
 // wall you are standing in is never drawn, so the world drops out for that lean. Cap the slide
 // so the eye always stays in an open cell.
+// How far a point is from the nearest wall surface, in metres, measured to the face of the
+// nearest solid cell. The cell test alone says only which cell you are in; this says how close
+// the geometry actually is, which is what decides whether the near plane eats a wall.
+float Game::wallGap(float x, float z){
+  int cx = (int)std::floor(x / CELL), cz = (int)std::floor(z / CELL);
+  float best = 1e9f;
+  for(int dz = -1; dz <= 1; dz++)
+    for(int dx = -1; dx <= 1; dx++){
+      int gx = cx + dx, gz = cz + dz;
+      if(gx < 0 || gz < 0 || gx >= maze.W || gz >= maze.H) continue;
+      if(!maze.isWall(gx, gz)) continue;
+      float x0 = (float)gx * CELL, x1 = x0 + CELL, z0 = (float)gz * CELL, z1 = z0 + CELL;
+      float qx = std::max(std::max(x0 - x, x - x1), 0.0f);
+      float qz = std::max(std::max(z0 - z, z - z1), 0.0f);
+      float d = std::sqrt(qx * qx + qz * qz);
+      if(d < best) best = d;
+    }
+  return best;
+}
+
 float Game::peekRoom(){
 #ifdef NO_PEEK_CAP
   return 1.0f;                 // the old behaviour, kept only to shoot the before picture
@@ -933,10 +956,15 @@ float Game::peekRoom(){
   float rx = std::cos(yaw), rz = -std::sin(yaw);
   float full = std::fabs(lean) * (hidden ? 0.34f : 0.62f);
   float sign = lean > 0 ? 1.0f : -1.0f;
-  for(int i = 0; i < 6; i++){
-    float t = full * (1.0f - (float)i * 0.16f);
+  // Walk the slide back from the full lean until the eye is out of the wall AND a real standoff
+  // clear of every wall face. Being out of the solid cell is not enough: a cell is three metres
+  // wide, so the eye could sit two centimetres off a wall while technically in open space, and
+  // the near plane clips anything closer than six, which opens a window straight through it.
+  for(int i = 0; i <= 16; i++){
+    float t = full * (1.0f - (float)i / 16.0f);
     float ex = pos.x + rx * sign * t, ez = pos.z + rz * sign * t;
-    if(!maze.isWall((int)(ex / CELL), (int)(ez / CELL))) return t / (full + 1e-6f);
+    if(maze.isWall((int)(ex / CELL), (int)(ez / CELL))) continue;
+    if(wallGap(ex, ez) >= EYE_CLEAR) return t / (full + 1e-6f);
   }
   return 0.0f;
 }
@@ -1937,16 +1965,31 @@ void Game::drawDevice3D(){
   // the size setting: the panel grows about its own centre, so a bigger handheld shows more
   // map instead of sliding further off the corner
   float s = clampf(st.devScale, 0.70f, 1.60f);
-  Vec3 c = lastEye + lastFwd * dist + lastRight * (0.205f + bx) - lastUp * (0.128f - by);
+  float w = 0.375f * s, h = 0.4292f * s;    // metres: 512 x 586 canvas, times the size setting
+  // the panel grows upward: its bottom edge stays at the same height and the extra height
+  // goes on top, so the map never slides off the bottom of the view
+  float bottom = -0.128f - 0.387f * s * 0.5f;
+  float cy = bottom + h * 0.5f;
   float a = -0.20f;                         // swing the screen towards the middle
   float tilt = 0.13f;                       // and tip the top back a touch
   Vec3 r2 = lastRight * std::cos(a) + lastFwd * std::sin(a);
   Vec3 u2 = lastUp * std::cos(tilt) + lastFwd * std::sin(tilt);
-  float w = 0.375f * s, h = 0.387f * s;     // metres: 512 x 528 canvas, times the size setting
+  // The panel is swung and tipped, so its top corner sits nearer the eye than its centre and
+  // projects further out than the centre plane would. At the biggest device size it is taller
+  // than the frame, so it is pulled back along the view until the whole thing fits, and it is
+  // centred when that happens; at normal sizes it keeps its bottom anchor and its distance.
+  float uHalf = h * 0.5f * std::cos(tilt), uTow = h * 0.5f * std::sin(tilt);
+  float wTow = w * 0.5f * std::sin(std::fabs(a));
+  float f = 1.0f / std::tan(0.5f * st.fov * 3.14159265f / 180.0f);
+  float needD = uTow + wTow + uHalf * f / 0.88f;
+  float dEff = std::max(dist, needD);
+  if(dEff > dist + 0.001f) cy = 0.0f;
+  Vec3 c = lastEye + lastFwd * dEff + lastRight * (0.205f + bx) - lastUp * (cy - by);
   Vec3 tl = c - r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 tr = c + r2 * (w * 0.5f) + u2 * (h * 0.5f);
   Vec3 br = c + r2 * (w * 0.5f) - u2 * (h * 0.5f);
   Vec3 bl = c - r2 * (w * 0.5f) - u2 * (h * 0.5f);
+
   // the render target's origin is bottom-left, so the top corners take v=1
   float v[30] = {
     tl.x, tl.y, tl.z, 0.0f, 1.0f,  tr.x, tr.y, tr.z, 1.0f, 1.0f,  br.x, br.y, br.z, 1.0f, 0.0f,
@@ -1955,90 +1998,6 @@ void Game::drawDevice3D(){
   glUniformMatrix4fv(glGetUniformLocation(devProg, "uVP"), 1, GL_FALSE, lastVP.m);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, devCol);
-  glUniform1i(glGetUniformLocation(devProg, "uTex"), 0);
-  glDisable(GL_DEPTH_TEST);
-  glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  glBindVertexArray(devVao);
-  glBindBuffer(GL_ARRAY_BUFFER, devVbo);
-  glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof v, v);
-  glDrawArrays(GL_TRIANGLES, 0, 6);
-  glBindVertexArray(0);
-  glDisable(GL_BLEND);
-  glEnable(GL_DEPTH_TEST);
-}
-
-void Game::ensureBatTarget(int w, int h){
-  if(w == batW && h == batH && batFbo) return;
-  batW = w; batH = h;
-  if(!batFbo){ glGenFramebuffers(1, &batFbo); glGenTextures(1, &batCol); }
-  glBindTexture(GL_TEXTURE_2D, batCol);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glBindFramebuffer(GL_FRAMEBUFFER, batFbo);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, batCol, 0);
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
-}
-
-void Game::drawBatteryCanvas(float W, float H){
-  // the charge readout as a moulded part of the camera body: a housing that runs off the
-  // bottom left corner, a sunk cell well with the amber bar in it, and the number stamped
-  // beside it. No card, no border, nothing that reads as a HUD element.
-  char b[32];
-  float bt = clampf(battShown, 0.0f, 1.0f);
-  bool dead = bt <= 0.001f;
-  bool low = bt < 0.34f;
-  float cr = low ? 0.900f : 1.000f, cg = low ? 0.230f : 0.580f, cb = low ? 0.170f : 0.120f;
-  // body: a dark slab with a catch light along its top and left bevels
-  ui.quad(0, 70, 330, 110, 0.062f, 0.074f, 0.080f, 0.96f);
-  ui.quad(0, 70, 330, 2.0f, 0.40f, 0.42f, 0.43f, 0.90f);
-  ui.quad(0, 70, 2.0f, 110, 0.32f, 0.34f, 0.35f, 0.80f);
-  ui.quad(0, 176, 330, 4.0f, 0.006f, 0.008f, 0.010f, 0.95f);
-  // stamped label, warm grey, sits on the body
-  ui.textTracked(20, 76, "POWER", PXS(24.0f), 3.0f, 0.880f, 0.845f, 0.780f);
-  // the well, sunk below the surface
-  ui.quad(20, 108, 196, 56, 0.008f, 0.012f, 0.014f, 0.96f);
-  ui.quad(20, 108, 196, 2.0f, 0.0f, 0.0f, 0.0f, 0.60f);
-  ui.frame(20, 108, 196, 56, 1.0f, 1.0f, 1.0f, 1.0f, 0.055f);
-  // the charge itself
-  ui.quad(26, 114, 184.0f * bt, 44, cr, cg, cb, 1.0f);
-  ui.quad(26, 114, 184.0f * bt, 3.0f, 1.0f, 0.90f, 0.62f, 0.45f);
-  // segment marks cut into the bar, like a camera's meter scale
-  for(int i = 1; i < 9; i++) ui.quad(26 + (float)i * 23.0f, 114, 2.0f, 44, 0.015f, 0.018f, 0.020f, 0.40f);
-  // number and a live LED
-  snprintf(b, sizeof b, "%d%%", (int)(bt * 100.0f + 0.5f));
-  ui.text(226, 92, b, PXS(36.0f), 0.972f, 0.949f, 0.914f);
-  ui.disc(234, 152, 6.0f, cr, cg, cb, dead ? 0.25f : 0.85f);
-  if(low) ui.textTracked(248, 140, dead ? "DEAD" : "LOW", PXS(22.0f), 1.8f, cr, cg, cb);
-  (void)W; (void)H;
-}
-
-void Game::drawBattery3D(){
-  // hang it off the bottom of the camera, centred: fixed to the view, rolled a few degrees and
-  // sitting just past the bottom edge of the frame so it reads as the body of the camera he is
-  // holding. Drawn
-  // into the scene, before the effect pass, so grain, grading, vignette and curvature all
-  // land on it the same way they land on the walls.
-  float dist = 0.42f;
-  float roll = -0.050f;
-  Vec3 r2 = lastRight * std::cos(roll) + lastUp * std::sin(roll);
-  Vec3 u2 = lastUp * std::cos(roll) - lastRight * std::sin(roll);
-  // the size setting grows it from the bottom centre, so its bottom edge stays put
-  float bs = clampf(st.battScale, 0.60f, 2.00f);
-  float w = 0.460f * bs, h = 0.251f * bs;
-  Vec3 c = lastEye + lastFwd * dist + u2 * (-0.3035f + h * 0.5f);
-  Vec3 tl = c - r2 * (w * 0.5f) + u2 * (h * 0.5f);
-  Vec3 tr = c + r2 * (w * 0.5f) + u2 * (h * 0.5f);
-  Vec3 br = c + r2 * (w * 0.5f) - u2 * (h * 0.5f);
-  Vec3 bl = c - r2 * (w * 0.5f) - u2 * (h * 0.5f);
-  float v[30] = {
-    tl.x, tl.y, tl.z, 0.0f, 1.0f,  tr.x, tr.y, tr.z, 1.0f, 1.0f,  br.x, br.y, br.z, 1.0f, 0.0f,
-    tl.x, tl.y, tl.z, 0.0f, 1.0f,  br.x, br.y, br.z, 1.0f, 0.0f,  bl.x, bl.y, bl.z, 0.0f, 0.0f };
-  glUseProgram(devProg);
-  glUniformMatrix4fv(glGetUniformLocation(devProg, "uVP"), 1, GL_FALSE, lastVP.m);
-  glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, batCol);
   glUniform1i(glGetUniformLocation(devProg, "uTex"), 0);
   glDisable(GL_DEPTH_TEST);
   glEnable(GL_BLEND);
@@ -2084,6 +2043,7 @@ void Game::render(){
         if(!maze.isWall(x, z) && maze.isWall(x + 1, z) && !maze.isWall(x, z - 1) && !maze.isWall(x, z - 2)){ bx = x; bz = z; break; }
     if(bx >= 0) pos = Vec3(((float)bx + 1.0f) * CELL - 0.40f, 1.62f, ((float)bz + 0.5f) * CELL);
     yaw = 0.0f; pitch = -0.02f; lean = peekLeanForce;
+    if(standPinned){ pos = Vec3(standX, 1.62f, standZ); yaw = standYaw; }   // --stand: an exact pose
     bobX = bobY = bobRoll = 0.0f; hidden = false;
     updateVisibility();
   }
@@ -2185,36 +2145,18 @@ void Game::render(){
   if(mapOpen){
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-    ensureDevTarget(512, 528);
+    ensureDevTarget(512, 586);
     glBindFramebuffer(GL_FRAMEBUFFER, devFbo);
-    glViewport(0, 0, 512, 528);
+    glViewport(0, 0, 512, 586);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ui.setScale(1.0f);                       // the device has its own canvas: never the HUD scale
-    drawDevice(512.0f, 528.0f);
-    ui.flush(512, 528);
+    drawDevice(512.0f, 586.0f);
+    ui.flush(512, 586);
     ui.setScale(uiScaleNow());
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
     glViewport(0, 0, rw, rh);
     drawDevice3D();
-  }
-
-  // the camera's own battery meter, into the scene so the effects land on it
-  {
-    GLint prevFbo = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-    ensureBatTarget(330, 180);
-    glBindFramebuffer(GL_FRAMEBUFFER, batFbo);
-    glViewport(0, 0, 330, 180);
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    ui.setScale(1.0f);
-    drawBatteryCanvas(330.0f, 180.0f);
-    ui.flush(330, 180);
-    ui.setScale(uiScaleNow());
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
-    glViewport(0, 0, rw, rh);
-    drawBattery3D();
   }
 
   // resolve the multisample target first when antialiasing is on
@@ -2378,7 +2320,7 @@ void Game::drawDevice(float W, float H){
   // Layout taken from the reference shot: a dark translucent tablet with a cyan rim light,
   // a header of three badges (red ring, big white counter, red segmented bars) and
   // a purple wireframe maze under it with a red dot for the player.
-  const float dw = 452.0f, dh = 496.0f;
+  const float dw = 452.0f, dh = 554.0f;
   float dx = (W - dw) * 0.5f, dy = (H - dh) * 0.5f;
   const float rad = 26.0f;
   auto rrect = [&](float x, float y, float w, float h, float r, float cr, float cg, float cb, float ca){
@@ -2423,10 +2365,10 @@ void Game::drawDevice(float W, float H){
     }
   }
 
-  // ---- header: plain red ring, big white counter, red segmented bars
+  // ---- header: noise meter, big white counter, danger flag, left to right
   const float hy = dy + 20.0f, hh = 92.0f;
   {
-    float bcx = dx + 66.0f, bcy = hy + hh * 0.5f, br = 34.0f;
+    float bcx = dx + dw - 66.0f, bcy = hy + hh * 0.5f, br = 34.0f;
     // the badge is a danger flag: a dim ring when nothing is hunting you, a bright pulsing one
     // when a hunter is after you or close. It reads the same danger value as the red vignette.
     float dg = clampf((danger - 0.15f) * 2.0f, 0.0f, 1.0f);
@@ -2448,7 +2390,7 @@ void Game::drawDevice(float W, float H){
     ui.textTrackedCentered(dx + dw * 0.5f, hy + 68.0f, sb, PXS(19.0f), 1.1f, 0.870f, 0.930f, 0.980f);
   }
   {
-    float rcx = dx + dw - 66.0f, rcy = hy + hh * 0.5f;
+    float rcx = dx + 66.0f, rcy = hy + hh * 0.5f;
     ui.quad(rcx - 33.0f, rcy - 30.0f, 66.0f, 60.0f, 0.070f, 0.055f, 0.070f, 0.95f);
     ui.frame(rcx - 33.0f, rcy - 30.0f, 66.0f, 60.0f, 3.0f, 0.900f, 0.190f, 0.230f, 1.0f);
     // the segmented block is the noise meter now: six bars, how loud you are at this moment
@@ -2460,9 +2402,39 @@ void Game::drawDevice(float W, float H){
     }
   }
 
+  // ---- the charge: the bar that used to hang off the camera now sits on the panel, one row
+  // under the header, with the map under it. Same amber well, same segments, same LED logic.
+  const float prowh = 46.0f;
+  float prowY = hy + hh + 6.0f, prowC = prowY + prowh * 0.5f;
+  {
+    float bt = clampf(battShown, 0.0f, 1.0f);
+    bool dead = bt <= 0.001f;
+    bool low = bt < 0.34f;
+    float cr = low ? 0.900f : 1.000f, cg = low ? 0.230f : 0.580f, cb = low ? 0.170f : 0.120f;
+    ui.textTracked(dx + 18.0f, prowC - 9.0f, "POWER", PXS(20.0f), 2.4f, 0.760f, 0.830f, 0.880f);
+    // POWER BAR SIZE still does its job here: it sets how thick the bar is inside the row
+    float bh = clampf(16.0f * clampf(st.battScale, 0.60f, 2.00f), 9.0f, 34.0f);
+    float wx = dx + 104.0f, ww = dw - 104.0f - 92.0f;
+    float wy = prowC - bh * 0.5f - 4.0f, wh = bh + 8.0f;
+    ui.quad(wx, wy, ww, wh, 0.008f, 0.012f, 0.014f, 0.96f);            // the well, sunk
+    ui.quad(wx, wy, ww, 2.0f, 0.0f, 0.0f, 0.0f, 0.60f);
+    ui.frame(wx, wy, ww, wh, 1.0f, 1.0f, 1.0f, 1.0f, 0.055f);
+    float iw = (ww - 8.0f) * bt;
+    ui.quad(wx + 4.0f, wy + 4.0f, iw, bh, cr, cg, cb, 1.0f);           // the charge
+    ui.quad(wx + 4.0f, wy + 4.0f, iw, 2.5f, 1.0f, 0.90f, 0.62f, 0.45f);
+    for(int i = 1; i < 9; i++)                                          // segment scale marks
+      ui.quad(wx + 4.0f + (float)i * ((ww - 8.0f) / 9.0f), wy + 4.0f, 2.0f, bh, 0.015f, 0.018f, 0.020f, 0.40f);
+    char pb[16];
+    snprintf(pb, sizeof pb, "%d%%", (int)(bt * 100.0f + 0.5f));
+    ui.text(dx + dw - 28.0f - ui.textWidth(pb, PXS(26.0f)), prowC - 13.0f, pb, PXS(26.0f), 0.972f, 0.949f, 0.914f);
+    // the LED rides beside the number, on the same line, not down into the map
+    ui.disc(dx + dw - 18.0f, prowC, 4.0f, cr, cg, cb, dead ? 0.25f : 0.85f);
+    if(low) ui.textTracked(dx + 18.0f, prowC + 10.0f, dead ? "DEAD" : "LOW", PXS(15.0f), 1.4f, cr, cg, cb);
+  }
+
   // ---- the maze, drawn as a wireframe: purple walls, a cyan corner tick here and there
   const int R = 11;
-  float mx0 = dx + 16.0f, my0 = hy + hh + 6.0f;
+  float mx0 = dx + 16.0f, my0 = prowY + prowh + 10.0f;
   float mw = dw - 32.0f, mh = dy + dh - 26.0f - my0;
   float cs = std::min(mw / (float)(2 * R + 1), mh / (float)(2 * R + 1));
   float ox = mx0 + (mw - cs * (float)(2 * R + 1)) * 0.5f;
@@ -2766,7 +2738,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.8", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.9", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -3653,7 +3625,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool controlsShot = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
   bool verifyStage5 = false, noteShot = false, mapShot = false, invShot = false, aaShot = false;
-  bool verifyKeys = false, verifyBob = false, verifyPeek = false, verifyPeekEye = false, peekShotOn = false;
+  bool verifyKeys = false, verifyBob = false, verifyPeek = false, verifyPeekEye = false, verifyPeekNear = false, peekShotOn = false;
   bool verifyApply = false;
   bool verifyDoor = false, behindKeyShot = false;
   bool verifyHunters = false, verifySearch = false, verifyAudio = false, verifyLight = false, torchOffShot = false;
@@ -3663,6 +3635,7 @@ int gameRun(Platform* p, int argc, char** argv){
   float insertShot = -1.0f;
   uint32_t seedOverride = 0;
   float peekShotLean = 0.0f; bool haveSeed = false;
+  bool standSet = false; float standX = 0, standZ = 0, standYaw = 0;
   const char* dumpSteps = nullptr;
   const char* dumpCues = nullptr;
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
@@ -3735,8 +3708,10 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-bob")) verifyBob = true;
     else if(!strcmp(argv[i], "--verify-peek")) verifyPeek = true;
     else if(!strcmp(argv[i], "--verify-peek-eye")) verifyPeekEye = true;
+    else if(!strcmp(argv[i], "--verify-peek-near")) verifyPeekNear = true;
     else if(!strcmp(argv[i], "--verify-apply")) verifyApply = true;
     else if(!strcmp(argv[i], "--peek-shot") && i + 1 < argc){ peekShotOn = true; peekShotLean = (float)atof(argv[++i]); }
+    else if(!strcmp(argv[i], "--stand") && i + 3 < argc){ standSet = true; standX = (float)atof(argv[++i]); standZ = (float)atof(argv[++i]); standYaw = (float)atof(argv[++i]); }
     else if(!strcmp(argv[i], "--verify-door")) verifyDoor = true;
     else if(!strcmp(argv[i], "--verify-hunters")) verifyHunters = true;
     else if(!strcmp(argv[i], "--verify-search")) verifySearch = true;
@@ -3801,6 +3776,7 @@ int gameRun(Platform* p, int argc, char** argv){
   if(pauseSelOverride >= 0) g.pauseSel = pauseSelOverride;
   if(endSelOverride >= 0) g.endSel = endSelOverride;
   if(peekShotOn){ g.peekForce = 1; g.peekLeanForce = peekShotLean; }
+  if(standSet){ g.peekForce = 1; g.standPinned = true; g.standX = standX; g.standZ = standZ; g.standYaw = standYaw; }
   if(autorun){ if(haveSeed) g.startRun(true); else g.startRun(); }
   if(autorun){
     if(!shot.empty()){ g.loadT = 0.0f; g.torchOn = true; }   // captures show the game lit, never the loading splash
@@ -4722,6 +4698,54 @@ int gameRun(Platform* p, int argc, char** argv){
       }
     fprintf(stderr, "verify-peek eye: %d wall-hug spots, eye inside the wall uncapped %d, with the cap %d\n",
             spots, insideRaw, insideCapped);
+    g.lean = 0.0f;
+    return 0;
+  }
+  if(verifyPeekNear){
+    // The cap above keeps the EYE out of a solid cell, but a cell is three metres wide: the eye
+    // can still end up a couple of centimetres from a wall face while technically standing in
+    // open space, and anything closer than the near plane is clipped away. A clipped wall is a
+    // window straight through it. So measure the real distance from the leaned eye to the
+    // nearest wall surface, not just which cell it is in.
+    g.diffSel = 2; g.startRun(false); g.loadT = 0.0f;
+    auto wallDist = [&](float x, float z){ return g.wallGap(x, z); };
+    const float NEAR = 0.06f;
+    int spots = 0, underNear = 0, underTen = 0;
+    float worst = 1e9f, wx2 = 0, wz2 = 0, wyaw = 0, wlean = 0;
+    for(int z = 1; z + 1 < g.maze.H; z++)
+      for(int x = 1; x + 1 < g.maze.W; x++){
+        if(g.maze.isWall(x, z)) continue;
+        bool hug = g.maze.isWall(x + 1, z) || g.maze.isWall(x - 1, z) ||
+                   g.maze.isWall(x, z + 1) || g.maze.isWall(x, z - 1);
+        if(!hug) continue;
+        // as close to the walls as the body is allowed to get, and the middle of the cell
+        float px[3] = { ((float)x + 0.5f) * CELL,
+                        g.maze.isWall(x + 1, z) ? ((float)x + 1.0f) * CELL - PLAYER_R : ((float)x + 0.5f) * CELL,
+                        g.maze.isWall(x - 1, z) ? (float)x * CELL + PLAYER_R : ((float)x + 0.5f) * CELL };
+        float pz[3] = { ((float)z + 0.5f) * CELL,
+                        g.maze.isWall(x, z + 1) ? ((float)z + 1.0f) * CELL - PLAYER_R : ((float)z + 0.5f) * CELL,
+                        g.maze.isWall(x, z - 1) ? (float)z * CELL + PLAYER_R : ((float)z + 0.5f) * CELL };
+        for(int a = 0; a < 3; a++)
+          for(int b = 0; b < 3; b++){
+            g.pos = Vec3(px[a], 1.62f, pz[b]);
+            if(g.maze.isWall((int)(g.pos.x / CELL), (int)(g.pos.z / CELL))) continue;
+            for(int yi = 0; yi < 8; yi++)
+              for(int li = 0; li < 2; li++){
+                g.yaw = (float)yi * 0.7853982f;
+                g.lean = li ? 1.0f : -1.0f;
+                float t = 0.62f * g.peekRoom();
+                float ex = g.pos.x + std::cos(g.yaw) * g.lean * t;
+                float ez = g.pos.z - std::sin(g.yaw) * g.lean * t;
+                float d = wallDist(ex, ez);
+                spots++;
+                if(d < NEAR) underNear++;
+                if(d < 0.10f) underTen++;
+                if(d < worst){ worst = d; wx2 = g.pos.x; wz2 = g.pos.z; wyaw = g.yaw; wlean = g.lean; }
+              }
+          }
+      }
+    fprintf(stderr, "verify-peek near: %d leaned eye poses, eye closer than the near plane (%.2f m) %d, closer than 0.10 m %d, closest %.3f m at (%.2f,%.2f) yaw %.2f lean %.0f\n",
+            spots, NEAR, underNear, underTen, worst, wx2, wz2, wyaw, wlean);
     g.lean = 0.0f;
     return 0;
   }
