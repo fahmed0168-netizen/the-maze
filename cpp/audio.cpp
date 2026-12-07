@@ -18,7 +18,8 @@
 
 enum Cue { CUE_FOOT = 0, CUE_KEY, CUE_DOOR, CUE_WIN, CUE_LOSE, CUE_HEART, CUE_GROWL, CUE_AMBIENCE,
             CUE_CREAK, CUE_DRIP, CUE_BREATH, CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH, CUE_COUNT };
-enum { SMP_FOOT = 0, SMP_KEY, SMP_GROWL, SMP_WIN, SMP_LOSE, SMP_COUNT };
+enum { SMP_FOOT = 0, SMP_KEY, SMP_GROWL, SMP_WIN, SMP_LOSE, SMP_MONSTER, SMP_HEART, SMP_BREATH,
+            SMP_DOOR, SMP_CREAK, SMP_DRIP, SMP_AMBIENCE, SMP_COUNT };
 
 struct Sample {
   std::vector<float> pcm;
@@ -27,6 +28,7 @@ struct Sample {
 };
 
 static Sample g_smp[SMP_COUNT];
+static std::vector<Sample> g_steps;   // the recorded step pack: six stone steps, used for walk, run and crouch
 
 // ---------------------------------------------------------------- wav loading
 static bool loadWav(const std::string& path, Sample& s){
@@ -83,6 +85,7 @@ struct Voice {
   const Sample* smp = nullptr;
   float pos = 0, rate = 1.0f;
   bool loop = false;
+  float lpc = 1.0f, lpS = 0.0f;   // one-pole lowpass on a sample (a crouched step is muffled)
 };
 
 static const int MAXV = 24;
@@ -232,6 +235,7 @@ static void dataCallback(ma_device* dev, void* out, const void* in, ma_uint32 fr
       } else {
         val = synth(vo, dt);
       }
+      if(vo.lpc < 1.0f){ vo.lpS += (val - vo.lpS) * vo.lpc; val = vo.lpS; }
       s += val * g;
       vo.t += dt;
       if(vo.loop){ if(vo.t > 1000.0f) vo.t = 0.0f; }
@@ -251,12 +255,29 @@ void Audio::init(const char* assetDir){
   loadWav(g_dir + "sfx-enemyhit.wav", g_smp[SMP_GROWL]);
   loadWav(g_dir + "sfx-1up.wav", g_smp[SMP_WIN]);
   loadWav(g_dir + "sfx-death_jingle.wav", g_smp[SMP_LOSE]);
+  loadWav(g_dir + "sfx-monster.wav", g_smp[SMP_MONSTER]);
+  loadWav(g_dir + "sfx-heartbeat.wav", g_smp[SMP_HEART]);
+  loadWav(g_dir + "sfx-breath.wav", g_smp[SMP_BREATH]);
+  loadWav(g_dir + "sfx-door.wav", g_smp[SMP_DOOR]);
+  loadWav(g_dir + "sfx-creak.wav", g_smp[SMP_CREAK]);
+  loadWav(g_dir + "sfx-drip.wav", g_smp[SMP_DRIP]);
+  loadWav(g_dir + "sfx-ambience.wav", g_smp[SMP_AMBIENCE]);
+  {
+    const char* stepNames[6] = { "steps/step_L1.wav", "steps/step_L2.wav", "steps/step_L3.wav",
+                                 "steps/step_R1.wav", "steps/step_R2.wav", "steps/step_R3.wav" };
+    for(int i = 0; i < 6; i++){
+      Sample st;
+      if(loadWav(g_dir + stepNames[i], st)) g_steps.push_back(st);
+    }
+  }
 
   if(getenv("MAZE_AUDIO_DEBUG")){
-    const char* nm[SMP_COUNT] = { "footstep", "key", "growl", "win", "lose" };
+    const char* nm[SMP_COUNT] = { "footstep", "key", "growl", "win", "lose", "monster", "heartbeat",
+                                   "breath", "door", "creak", "drip", "ambience" };
     for(int i = 0; i < SMP_COUNT; i++)
       fprintf(stderr, "[audio] %s: %s (%d frames @ %.0f Hz)\n", nm[i], g_smp[i].ok ? "loaded" : "synthesised",
               (int)g_smp[i].pcm.size(), g_smp[i].rate);
+    fprintf(stderr, "[audio] step pack: %d recorded steps loaded\n", (int)g_steps.size());
   }
   ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
   cfg.playback.format = ma_format_f32;
@@ -271,11 +292,13 @@ void Audio::init(const char* assetDir){
   Voice* amb = allocVoice(CUE_AMBIENCE);
   amb->dur = 1000.0f; amb->vol = 0.55f;
   amb->loop = true;
+  if(g_smp[SMP_AMBIENCE].ok){ amb->smp = &g_smp[SMP_AMBIENCE]; amb->vol = 0.42f; }
 
   Voice* gr = allocVoice(CUE_GROWL);
   gr->dur = 1000.0f; gr->vol = 0.55f;
   gr->loop = true;
-  if(g_smp[SMP_GROWL].ok){ gr->smp = &g_smp[SMP_GROWL]; gr->rate = 0.62f; }
+  if(g_smp[SMP_MONSTER].ok){ gr->smp = &g_smp[SMP_MONSTER]; gr->rate = 0.55f; }
+  else if(g_smp[SMP_GROWL].ok){ gr->smp = &g_smp[SMP_GROWL]; gr->rate = 0.62f; }
 }
 
 void Audio::shutdown(){
@@ -293,6 +316,16 @@ void Audio::footstep(int mode){
   if(muted) return;
   // every step gets a little variation so it never sounds like a loop
   float jitter = ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.10f;
+  if(!g_steps.empty() && g_devOk){
+    // the recorded stone step pack: a different take every step, so it never repeats
+    const Sample* st = &g_steps[rand() % (int)g_steps.size()];
+    Voice* v = allocVoice(mode == 2 ? CUE_STEP_CROUCH : (mode == 1 ? CUE_STEP_RUN : CUE_FOOT));
+    v->smp = st; v->dur = 1.0f;
+    if(mode == 2){ v->vol = 0.34f; v->rate = 0.90f + jitter; v->lpc = 0.12f; }   // muffled and quiet
+    else if(mode == 1){ v->vol = 0.95f; v->rate = 1.12f + jitter; }               // the same foot, running
+    else { v->vol = 0.72f; v->rate = 1.0f + jitter; }
+    return;
+  }
   if(mode == 2){
     oneShot(CUE_STEP_CROUCH, -1, 0.32f, 0.45f, 0.94f + jitter);
   } else if(mode == 1){
@@ -305,22 +338,40 @@ void Audio::footstep(int mode){
 }
 
 bool Audio::dumpFootsteps(const char* path){
-  // offline render of the three steps, so the difference can be listened to
+  // offline render of three walk, three run and three crouch steps, so the difference can be
+  // listened to and measured. Uses the recorded pack when it is loaded, the synth otherwise.
   const int SR = 22050;
   const float seg = 0.55f, gap = 0.28f;
   std::vector<float> out;
   int cues[3] = { CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH };
-  float gains[3] = { 0.92f, 0.90f, 0.45f };
+  float gains[3] = { 0.72f, 0.95f, 0.34f };
+  float rates[3] = { 1.00f, 1.12f, 0.90f };
   for(int c = 0; c < 3; c++){
-    Voice v; v.cue = cues[c]; v.seed = 22222u + c * 131u;
-    int n = (int)(seg * SR);
-    for(int i = 0; i < n; i++){
-      v.t = (float)i / SR;
-      float smp = synth(v, 1.0f / SR);
-      smp *= (c == 2 ? 1.0f : 1.0f);
-      out.push_back(smp * gains[c] * 0.9f);
+    for(int rep = 0; rep < 3; rep++){
+      int n = (int)(seg * SR);
+      if(!g_steps.empty()){
+        const Sample& st = g_steps[(c * 2 + rep) % (int)g_steps.size()];
+        float pos = 0.0f, lpS = 0.0f;
+        for(int i = 0; i < n; i++){
+          float val = 0.0f;
+          size_t i0 = (size_t)pos;
+          if(i0 + 1 < st.pcm.size()){
+            float frac = pos - (float)i0;
+            val = st.pcm[i0] * (1.0f - frac) + st.pcm[i0 + 1] * frac;
+          }
+          pos += rates[c] * (st.rate / (float)SR);
+          if(c == 2){ lpS += (val - lpS) * 0.12f; val = lpS; }
+          out.push_back(val * gains[c]);
+        }
+      } else {
+        Voice v; v.cue = cues[c]; v.seed = 22222u + c * 131u + rep;
+        for(int i = 0; i < n; i++){
+          v.t = (float)i / SR;
+          out.push_back(synth(v, 1.0f / SR) * gains[c] * 0.9f);
+        }
+      }
+      for(int i = 0; i < (int)(gap * SR); i++) out.push_back(0.0f);
     }
-    for(int i = 0; i < (int)(gap * SR); i++) out.push_back(0.0f);
   }
   FILE* f = fopen(path, "wb");
   if(!f) return false;
@@ -344,8 +395,46 @@ bool Audio::dumpFootsteps(const char* path){
   fclose(f);
   return true;
 }
+bool Audio::dumpCues(const char* path){
+  // one hit of every non-step cue, straight from the loaded clips, with the source printed
+  const int SR = 22050;
+  const int ids[7] = { SMP_MONSTER, SMP_HEART, SMP_BREATH, SMP_DOOR, SMP_CREAK, SMP_DRIP, SMP_AMBIENCE };
+  const char* nm[7] = { "monster", "heartbeat", "breath", "door", "creak", "drip", "ambience" };
+  std::vector<float> out;
+  for(int k = 0; k < 7; k++){
+    const Sample& s = g_smp[ids[k]];
+    fprintf(stderr, "[audio] cue %s: %s (%d frames @ %.0f Hz)\n", nm[k], s.ok ? "recorded file" : "SYNTHESISED",
+            (int)s.pcm.size(), s.rate);
+    if(!s.ok) continue;
+    size_t limit = s.pcm.size();
+    if(ids[k] == SMP_AMBIENCE) limit = (size_t)(2.0f * s.rate);
+    for(size_t i = 0; i < limit; i++) out.push_back(s.pcm[i]);
+    for(int i = 0; i < (int)(0.25f * SR); i++) out.push_back(0.0f);
+  }
+  FILE* f = fopen(path, "wb");
+  if(!f) return false;
+  unsigned dataBytes = (unsigned)(out.size() * 2);
+  unsigned char h[44] = {0};
+  memcpy(h, "RIFF", 4);
+  unsigned riff = 36 + dataBytes; memcpy(h + 4, &riff, 4);
+  memcpy(h + 8, "WAVEfmt ", 8);
+  unsigned fmtsz = 16; memcpy(h + 16, &fmtsz, 4);
+  unsigned short pcm = 1, ch = 1; memcpy(h + 20, &pcm, 2); memcpy(h + 22, &ch, 2);
+  unsigned rate = SR; memcpy(h + 24, &rate, 4);
+  unsigned byterate = SR * 2; memcpy(h + 28, &byterate, 4);
+  unsigned short align = 2, bits = 16; memcpy(h + 32, &align, 2); memcpy(h + 34, &bits, 2);
+  memcpy(h + 36, "data", 4); memcpy(h + 40, &dataBytes, 4);
+  fwrite(h, 1, 44, f);
+  for(size_t i = 0; i < out.size(); i++){
+    float v = out[i]; if(v > 1.0f) v = 1.0f; if(v < -1.0f) v = -1.0f;
+    short s16 = (short)(v * 32000.0f);
+    fwrite(&s16, 2, 1, f);
+  }
+  fclose(f);
+  return true;
+}
 void Audio::key(){ if(!muted) oneShot(CUE_KEY, SMP_KEY, 1.2f, 0.9f); }
-void Audio::door(){ if(!muted) oneShot(CUE_DOOR, -1, 2.2f, 1.0f); }
+void Audio::door(){ if(!muted) oneShot(CUE_DOOR, SMP_DOOR, 2.2f, 1.0f); }
 void Audio::win(){ if(!muted) oneShot(CUE_WIN, SMP_WIN, 2.5f, 0.9f); }
 void Audio::lose(){ if(!muted) oneShot(CUE_LOSE, SMP_LOSE, 3.0f, 0.9f); }
 
@@ -360,12 +449,13 @@ void Audio::test(){
   oneShot(CUE_KEY, SMP_KEY, 1.2f, 0.9f);
   Voice* g = allocVoice(CUE_GROWL);
   g->dur = 3.0f; g->vol = 0.7f;
-  if(g_smp[SMP_GROWL].ok){ g->smp = &g_smp[SMP_GROWL]; g->rate = 0.62f; }
+  if(g_smp[SMP_MONSTER].ok){ g->smp = &g_smp[SMP_MONSTER]; g->rate = 0.55f; }
+  else if(g_smp[SMP_GROWL].ok){ g->smp = &g_smp[SMP_GROWL]; g->rate = 0.62f; }
 }
 
-void Audio::creak(){ if(!muted) oneShot(CUE_CREAK, -1, 2.6f, 0.55f); }
-void Audio::drip(){ if(!muted) oneShot(CUE_DRIP, -1, 1.2f, 0.45f); }
-void Audio::breath(float rate){ if(!muted) oneShot(CUE_BREATH, -1, 1.7f, 0.7f, rate); }
+void Audio::creak(){ if(!muted) oneShot(CUE_CREAK, SMP_CREAK, 2.6f, 0.55f); }
+void Audio::drip(){ if(!muted) oneShot(CUE_DRIP, SMP_DRIP, 1.2f, 0.45f); }
+void Audio::breath(float rate){ if(!muted) oneShot(CUE_BREATH, SMP_BREATH, 1.7f, 0.7f, rate); }
 
 void Audio::setTension(float t){
   tension = t;
@@ -378,7 +468,7 @@ void Audio::update(float dt){
     heartT -= dt;
     if(heartT <= 0.0f){
       heartT = 1.15f - 0.55f * tension;
-      oneShot(CUE_HEART, -1, 0.5f, 0.5f + 0.5f * tension);
+      oneShot(CUE_HEART, SMP_HEART, 1.0f, 0.5f + 0.5f * tension);
     }
   } else heartT = 0.0f;
 }

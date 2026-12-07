@@ -1377,7 +1377,7 @@ void Game::drawHud(){
         ui.text(bx + 172, y, tb, 1.2f, st.bestSet[i] ? 0.92f : 0.36f, st.bestSet[i] ? 0.72f : 0.36f, st.bestSet[i] ? 0.36f : 0.40f);
       }
     }
-    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.4.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
+    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.5.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 44, "SELECT MODE", 2.2f, 6.0f, 0.88f, 0.85f, 0.81f);
@@ -1972,6 +1972,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool verifyStage5 = false, noteShot = false, mapShot = false, keypadShot = false, aaShot = false;
   uint32_t seedOverride = 0; bool haveSeed = false;
   const char* dumpSteps = nullptr;
+  const char* dumpCues = nullptr;
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
   bool verifyInteract = false, verifyMap = false, verifyHunter = false;
   bool click2At = false; float click2PX = 0, click2PY = 0;
@@ -1992,6 +1993,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--scale") && i + 1 < argc) scaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--aa")) aaShot = true;
     else if(!strcmp(argv[i], "--dump-steps") && i + 1 < argc) dumpSteps = argv[++i];
+    else if(!strcmp(argv[i], "--dump-cues") && i + 1 < argc) dumpCues = argv[++i];
     else if(!strcmp(argv[i], "--mouse") && i + 2 < argc){ mouseAt = true; mousePX = (float)atof(argv[++i]); mousePY = (float)atof(argv[++i]); }
     else if(!strcmp(argv[i], "--click")) clickAt = true;
     else if(!strcmp(argv[i], "--click2") && i + 2 < argc){ click2At = true; click2PX = (float)atof(argv[++i]); click2PY = (float)atof(argv[++i]); }
@@ -2023,6 +2025,11 @@ int gameRun(Platform* p, int argc, char** argv){
   if(dumpSteps){
     bool ok = g.audio.dumpFootsteps(dumpSteps);
     fprintf(stderr, "dump-steps: %s -> %s\n", ok ? "wrote" : "FAILED", dumpSteps);
+    return 0;
+  }
+  if(dumpCues){
+    bool ok = g.audio.dumpCues(dumpCues);
+    fprintf(stderr, "dump-cues: %s -> %s\n", ok ? "wrote" : "FAILED", dumpCues);
     return 0;
   }
   if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = 0; g.settingsReturn = 0; }

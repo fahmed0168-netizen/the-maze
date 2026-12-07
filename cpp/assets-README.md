@@ -1,4 +1,4 @@
-# THE MAZE - Windows build v3.4.0
+# THE MAZE - Windows build v3.5.0
 
 Native C++ rebuild of the browser game. Single executable, no installer, no internet.
 
@@ -71,17 +71,33 @@ they are not skinned to the pack's animation clips.
 
 ### Sound
 
+Every cue is a recorded clip. Nothing in the game is synthesised any more; a cue only falls
+back to the old code synthesiser if its file is missing, so the game still runs with no
+`assets/` folder at all.
+
+Footsteps are the six stone steps of the Fantozzi pack, picked at random per step so a walk
+never repeats itself. Walk plays them as recorded, run plays them at 1.12x and louder, and
+crouch plays them at 0.90x, low-passed and about 5x quieter.
+
 | File | Source | Author | Licence |
 | --- | --- | --- | --- |
+| `assets/audio/steps/step_L1..L3.wav`, `step_R1..R3.wav` | Fantozzi's Footsteps (Grass/Sand & Stone), https://opengameart.org/content/fantozzis-footsteps-grasssand-stone | Fantozzi, uploaded by qubodup | CC0 1.0 |
+| `assets/audio/sfx-monster.wav` (the hunter growl) | 80 CC0 creature SFX, https://opengameart.org/content/80-cc0-creature-sfx | rubberduck | CC0 1.0 |
+| `assets/audio/sfx-breath.wav` | 80 CC0 creature SFX, same pack | rubberduck | CC0 1.0 |
+| `assets/audio/sfx-heartbeat.wav` | Heartbeat sounds, https://opengameart.org/content/heartbeat-sounds | bart | CC0 1.0 |
+| `assets/audio/sfx-door.wav` | 100 CC0 SFX, https://opengameart.org/content/100-cc0-sfx | rubberduck | CC0 1.0 |
+| `assets/audio/sfx-creak.wav` | 100 CC0 SFX, same pack | rubberduck | CC0 1.0 |
+| `assets/audio/sfx-drip.wav` | 100 CC0 SFX, same pack | rubberduck | CC0 1.0 |
+| `assets/audio/sfx-ambience.wav` (the low room tone, loops) | 30 CC0 SFX loops, https://opengameart.org/content/30-cc0-sfx-loops | rubberduck | CC0 1.0 |
 | `assets/audio/sfx-footstep.wav` | Jay The Doggo - Sound Effects, https://opengameart.org/content/jay-the-doggo-sound-effects | Spring Spring | CC0 1.0 |
 | `assets/audio/sfx-collect_wpn.wav` | same pack | Spring Spring | CC0 1.0 |
-| `assets/audio/sfx-enemyhit.wav` | same pack (played slowed as the hunter growl) | Spring Spring | CC0 1.0 |
+| `assets/audio/sfx-enemyhit.wav` | same pack | Spring Spring | CC0 1.0 |
 | `assets/audio/sfx-1up.wav` | same pack | Spring Spring | CC0 1.0 |
 | `assets/audio/sfx-death_jingle.wav` | same pack | Spring Spring | CC0 1.0 |
 
-Heartbeat, door rumble and the low ambience bed are synthesised in `src/audio.cpp`. Every cue
-falls back to a synthesised version if its file is missing, and the game still runs with no
-`assets/` folder at all.
+All clips were converted to mono 22050 Hz 16-bit PCM and trimmed, to keep the download small.
+`--dump-steps <file>` renders three walk, three run and three crouch steps to a wav, and
+`--dump-cues <file>` renders one hit of every other cue and prints where each one came from.
 
 ### Font
 
