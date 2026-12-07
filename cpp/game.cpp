@@ -1921,8 +1921,8 @@ void Game::drawDevice3D(){
   // carries the head bob, so it moves with him instead of sitting on the glass
   float bx = bobX * 0.55f, by = (bobY + landDip) * 0.45f;
   float dist = 0.42f;
-  Vec3 c = lastEye + lastFwd * dist - lastRight * (0.205f - bx) - lastUp * (0.128f - by);
-  float a = -0.20f;                         // swing the screen towards the middle
+  Vec3 c = lastEye + lastFwd * dist + lastRight * (0.205f + bx) - lastUp * (0.128f - by);
+  float a = 0.20f;                          // swing the screen towards the middle
   float tilt = 0.13f;                       // and tip the top back a touch
   Vec3 r2 = lastRight * std::cos(a) + lastFwd * std::sin(a);
   Vec3 u2 = lastUp * std::cos(tilt) + lastFwd * std::sin(tilt);
