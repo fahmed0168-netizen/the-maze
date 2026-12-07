@@ -8,19 +8,22 @@
 
 enum Action {
   A_FWD = 0, A_BACK, A_LEFT, A_RIGHT, A_RUN, A_CROUCH, A_JUMP, A_INTERACT,
-  A_FLASH, A_THROW, A_PEEK_L, A_PEEK_R, A_PAUSE, A_COUNT
+  A_FLASH, A_THROW, A_PEEK_L, A_PEEK_R, A_PAUSE,
+  A_ZOOM, A_DEVICE, A_SLOT1, A_SLOT2, A_SLOT3, A_SLOT4, A_COUNT
 };
 
 static const char* ACTION_LABELS[A_COUNT] = {
   "MOVE FORWARD", "MOVE BACK", "STRAFE LEFT", "STRAFE RIGHT", "RUN", "CROUCH",
-  "JUMP / HOLD BREATH", "INTERACT / HIDE", "FLASHLIGHT", "THROW CAN",
-  "PEEK LEFT", "PEEK RIGHT", "PAUSE"
+  "JUMP / HOLD BREATH", "INTERACT / HIDE", "FLASHLIGHT", "USE ITEM / THROW",
+  "PEEK LEFT", "PEEK RIGHT", "PAUSE", "ZOOM", "HANDHELD DEVICE",
+  "SLOT 1", "SLOT 2", "SLOT 3", "SLOT 4"
 };
 
 // GLFW key codes. Negative values are mouse buttons: -1 left, -2 right.
 static const int ACTION_DEFAULT_KEYS[A_COUNT] = {
   87 /*W*/, 83 /*S*/, 65 /*A*/, 68 /*D*/, 340 /*LSHIFT*/, 341 /*LCTRL*/, 32 /*SPACE*/,
-  -1 /*left click*/, 70 /*F*/, 71 /*G*/, 81 /*Q*/, 69 /*E*/, 256 /*ESC*/
+  -1 /*left click*/, 70 /*F*/, -2 /*right click*/, 81 /*Q*/, 69 /*E*/, 256 /*ESC*/,
+  67 /*C*/, 258 /*TAB*/, 49 /*1*/, 50 /*2*/, 51 /*3*/, 52 /*4*/
 };
 
 // fullscreen resolutions, the list he sent
@@ -35,8 +38,8 @@ static const ResMode RES_MODES[RES_COUNT] = {
   { "240p SD",   426, 240 },
 };
 
-static const int PRESET_COUNT = 4;
-static const char* PRESET_NAMES[PRESET_COUNT] = { "LOW", "MEDIUM", "HIGH", "ULTRA" };
+static const int PRESET_COUNT = 5;
+static const char* PRESET_NAMES[PRESET_COUNT] = { "LOW", "MEDIUM", "HIGH", "ULTRA", "DEFAULT" };
 
 struct Settings {
   int preset = 1;
@@ -86,9 +89,17 @@ struct Settings {
   void applyPreset(int p){
     preset = p < 0 ? 0 : (p >= PRESET_COUNT ? PRESET_COUNT - 1 : p);
     // render scale is the biggest speed lever, then view distance
-    static const float ps[PRESET_COUNT] = { 0.55f, 0.75f, 1.00f, 1.00f };
-    static const float pf[PRESET_COUNT] = { 18.0f, 32.0f, 44.0f, 60.0f };
+    static const float ps[PRESET_COUNT] = { 0.55f, 0.75f, 1.00f, 1.00f, 0.40f };
+    static const float pf[PRESET_COUNT] = { 18.0f, 32.0f, 44.0f, 60.0f, 60.0f };
     // the field of view is his, not the preset's: a preset must not move it
+    if(preset == PRESET_COUNT - 1){
+      // DEFAULT is the one that puts everything back to how it ships, then sets the three
+      // numbers he asked for: render scale 40%, view distance 60 m, brightness 50%
+      defaults();
+      preset = PRESET_COUNT - 1;
+      scale = 0.40f; fogFar = 60.0f; brightness = 0.50f;
+      return;
+    }
     scale = ps[preset]; fogFar = pf[preset];
   }
 

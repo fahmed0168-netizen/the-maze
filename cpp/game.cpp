@@ -623,7 +623,7 @@ struct Game {
   int lookItem = -1;
   int lookBed = -1;                       // the bed the crosshair is on, for getting under it
   int searchIdx = -1; float searchT = 0.0f, searchX = 0.0f, searchZ = 0.0f;
-  struct Toast { std::string text; float t = 0.0f; };
+  struct Toast { std::string text; float t = 0.0f; int count = 1; };
   std::vector<Toast> toasts;
   struct Mote { float x = 0, y = 0, z = 0, vy = 0, ph = 0; };
   std::vector<Mote> motes;
@@ -886,8 +886,19 @@ static bool losClear(const Maze& m, int x0, int z0, int x1, int z1){
 }
 
 void Game::toast(const char* text){
-  toasts.push_back(Toast{ text, 0.0f });
-  if(toasts.size() > 4) toasts.erase(toasts.begin());
+  // one line at a time, top right. The same message again bumps a counter on the line that is
+  // already there (X2, X3 ...) instead of printing a second one, and a different message waits
+  // its turn behind it, so a burst cannot fill the screen.
+  for(auto& t : toasts){
+    if(t.text == text){
+      if(t.count < 99) t.count++;
+      if(&t == &toasts.front()) t.t = 0.0f;      // restart the line that is on screen
+      return;
+    }
+  }
+  Toast nt; nt.text = text; nt.t = 0.0f; nt.count = 1;
+  toasts.push_back(nt);
+  while(toasts.size() > 6) toasts.erase(toasts.begin() + 1);   // never drop the one on screen
 }
 
 void Game::updateAtmosphere(float dt){
@@ -909,7 +920,7 @@ void Game::updateAtmosphere(float dt){
   }
   if(enc.active) dmax = std::max(dmax, 0.85f);
   danger += (dmax - danger) * clampf(dt * 3.0f, 0.0f, 1.0f);
-  for(auto& t : toasts) t.t += dt;
+  if(!toasts.empty()) toasts.front().t += dt;   // only the line on screen runs down
   // ambient events: something creaks or drips somewhere in the maze
   ambT -= dt;
   if(ambT <= 0.0f){
@@ -1164,10 +1175,12 @@ void Game::updatePlayer(float dt){
   // big flicks still land quickly because the easing is exponential.
   // C held: the view narrows to about 2.2x and the mouse slows with it, so zoomed aim stays steady
   {
-    bool wantZoom = p->in.down[KEY_C] && !noteOpen && !hidden;
+    bool wantZoom = st.down(p->in.down, p->in.mouse, A_ZOOM) && !noteOpen && !hidden;
     if(zoomHold >= 0.0f) zoomT = zoomHold;
     float zPrev = zoomT;
-    if(zoomHold < 0.0f) zoomT = clampf(zoomT + (wantZoom ? 7.0f : -9.0f) * dt, 0.0f, 1.0f);
+    // a lens, not a snap: 1.10 s out to 2.2x and 0.90 s back, which is about the length of
+    // the recorded motor run that plays with it
+    if(zoomHold < 0.0f) zoomT = clampf(zoomT + (wantZoom ? (1.0f / 1.10f) : -(1.0f / 0.90f)) * dt, 0.0f, 1.0f);
     if(zPrev <= 0.0f && zoomT > 0.0f) audio.zoom();          // the lens starts running out
     if(zPrev >= 1.0f && zoomT < 1.0f) audio.zoom();          // and back in again
     effFov = st.fov / (1.0f + 1.35f * zoomT);
@@ -1274,10 +1287,10 @@ void Game::updatePlayer(float dt){
     }
   }
   // pick a slot: 1 to 4, or the wheel
-  if(p->in.pressed[KEY_1]) invSel = 0;
-  if(p->in.pressed[KEY_2]) invSel = 1;
-  if(p->in.pressed[KEY_3]) invSel = 2;
-  if(p->in.pressed[KEY_4]) invSel = 3;
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_SLOT1)) invSel = 0;
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_SLOT2)) invSel = 1;
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_SLOT3)) invSel = 2;
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_SLOT4)) invSel = 3;
   if(p->in.wheel != 0){ invSel = (invSel + (p->in.wheel > 0 ? 1 : 3)) & 3; }
   // what the crosshair is on: a dropped item you can pick up
   lookItem = -1;
@@ -1315,19 +1328,22 @@ void Game::updatePlayer(float dt){
     toast("YOU SLIP OUT FROM UNDER IT");
   } else if(interactNow && !enc.active && !hidden && lookBed >= 0){
     if(!crouching){
-      toast("CROUCH TO GET UNDER IT");
+      toast("CROUCH, THEN CLICK TO GET UNDER IT");
     } else {
       hidden = true;
       hideX = roomItems[lookBed].x; hideZ = roomItems[lookBed].z;
       pos.x = hideX; pos.z = hideZ;
       emitNoise(pos.x, pos.z, 5.0f);          // the frame knocks against the wall
-      toast("UNDER THE BED - PRESS E TO COME OUT");
+      toast("UNDER THE BED - CLICK TO COME OUT");
     }
   } else if(interactNow && !enc.active && !hidden && nearNote >= 0 && aimedAt(notes[nearNote].x, notes[nearNote].z, 0.966f)){
     noteIdx = nearNote; noteOpen = true;
   } else if(interactNow && !enc.active && !hidden && nearDoor && keysTaken >= keysNeeded && !doorOpen && aimedAt(doorX, doorZ, 0.966f)){
     doorOpen = true; doorAnim = 0.0f; audio.door();
     toast("THE DOOR IS OPEN");
+  } else if(interactNow && !enc.active && !hidden && nearDoor && invKeys > 0 && keysTaken < keysNeeded && !doorOpen && !inserting && aimedAt(doorX, doorZ, 0.966f)){
+    // one key at a time: the flight has to finish before the next one leaves your hand
+    invKeys--; inserting = true; insT = 0.0f; audio.key();
   } else if(interactNow && !enc.active && !hidden && lookKey >= 0){
     keys[lookKey].taken = true; invKeys++;
     audio.key();
@@ -1372,23 +1388,6 @@ void Game::updatePlayer(float dt){
     eyeY += (0.30f - eyeY) * clampf(dt * 10.0f, 0.0f, 1.0f);
     pos.y = eyeY;
     crouching = true;
-  }
-  // right click uses what you carry: a battery to feed the lamp, a key to the door lock
-  if(p->in.mousePressed[1] && !hidden && !enc.active && !noteOpen){
-    bool atDoor = nearDoor && aimedAt(doorX, doorZ, 0.966f);
-    if(atDoor && invKeys > 0 && keysTaken < keysNeeded && !doorOpen && !inserting){
-      invKeys--; inserting = true; insT = 0.0f; audio.key();
-    } else if(inserting && atDoor){
-      // one key at a time: the flight has to finish before the next one leaves your hand
-    } else if(invBatteries > 0 && battery < 0.98f){
-      invBatteries--; battery = clampf(battery + 0.45f, 0.0f, 1.0f);
-      audio.key();
-      toast("BATTERY IN");
-    } else if(invBatteries > 0){
-      toast("THE LAMP IS FULL");
-    } else if(invKeys > 0 && !atDoor){
-      toast("NOTHING TO USE IT ON HERE");
-    }
   }
   battery = clampf(battery + (torchOn ? -0.006f : 0.002f) * dt, 0.0f, 1.0f);
   if(g_shotBattery >= 0.0f) battery = clampf(g_shotBattery, 0.0f, 1.0f);   // capture hook: hold the charge
@@ -2967,8 +2966,9 @@ void Game::drawDevice(float W, float H){
     // out of range the exit shows nothing: no arrows on the device
   }
   // ---- footer
-  char fb[64];
-  snprintf(fb, sizeof fb, "KEYS %d/%d   -   TAB - PUT IT AWAY", keysTaken, keysNeeded);
+  char fb[96], kbd[32];
+  snprintf(fb, sizeof fb, "KEYS %d/%d   -   %s - PUT IT AWAY", keysTaken, keysNeeded,
+           Settings::keyName(st.keys[A_DEVICE], kbd, sizeof kbd));
   ui.textTrackedCentered(dx + dw * 0.5f, dy + dh - 34.0f, fb, PXS(12.0f), 1.5f, 0.520f, 0.760f, 0.840f);
 }
 
@@ -3183,7 +3183,7 @@ void Game::drawHud(){
       ui.quad(bx, by, bw * pr, 6.0f, 1.00f, 0.78f, 0.34f, 1.0f);
       ui.textTrackedCentered(W * 0.5f, by + 14.0f, "SEARCHING", PXS(9.0f), 1.4f, 0.92f, 0.92f, 0.92f);
     } else if(lookItem >= 0){
-      ui.textTrackedCentered(W * 0.5f, H * 0.5f + 34.0f, "E   SEARCH", PXS(10.0f), 1.5f, 0.96f, 0.93f, 0.82f);
+      ui.textTrackedCentered(W * 0.5f, H * 0.5f + 34.0f, "LEFT CLICK   SEARCH", PXS(10.0f), 1.5f, 0.96f, 0.93f, 0.82f);
     }
   }
   if(state == 1 && flashT > 0.0f){
@@ -3424,7 +3424,7 @@ void Game::drawScreenState(float W, float H){
       if(nearNote >= 0 && !noteOpen && !hidden) pr = "CLICK - READ THE NOTE";
       else if(nearDoor && inserting) pr = "TURNING THE KEY";
       else if(nearDoor && keysTaken >= keysNeeded && !doorOpen) pr = "CLICK - OPEN THE DOOR";
-      else if(nearDoor && invKeys > 0 && !doorOpen) pr = "RIGHT CLICK - TURN THE KEY";
+      else if(nearDoor && invKeys > 0 && !doorOpen) pr = "CLICK - TURN THE KEY";
       if(pr){
         float pw2 = ui.trackedWidth(pr, PXS(12.5f), 2.0f) + 36.0f;
         float pxx = W * 0.5f - pw2 * 0.5f, pyy = H * 0.81f - 34.0f;
@@ -3434,18 +3434,20 @@ void Game::drawScreenState(float W, float H){
         ui.textTrackedCentered(W * 0.5f, pyy + 9.0f, pr, PXS(12.5f), 2.0f, 0.941f, 0.906f, 0.863f);
       }
     }
-    // ---- #toast, amber top border
+    // ---- #toast, amber top border, top right, one line at a time
     {
-      float ty = H * 0.20f;
-      for(auto& t : toasts){
+      if(!toasts.empty()){
+        const Toast& t = toasts.front();
         float fade = t.t > 2.4f ? clampf(1.0f - (t.t - 2.4f) / 0.8f, 0.0f, 1.0f) : 1.0f;
-        float tw2 = ui.trackedWidth(t.text.c_str(), PXS(12.5f), 1.2f) + 44.0f;
-        float txx = W * 0.5f - tw2 * 0.5f;
+        char line[160];
+        if(t.count > 1) snprintf(line, sizeof line, "%s   X%d", t.text.c_str(), t.count);
+        else snprintf(line, sizeof line, "%s", t.text.c_str());
+        float tw2 = ui.trackedWidth(line, PXS(12.5f), 1.2f) + 44.0f;
+        float txx = W - 22.0f - tw2, ty = 20.0f;
         ui.quad(txx, ty, tw2, 40.0f, 0.039f, 0.035f, 0.043f, 0.88f * fade);
         ui.frame(txx, ty, tw2, 40.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.10f * fade);
         ui.quad(txx, ty, tw2, 2.0f, AMB_R, AMB_G, AMB_B, fade);
-        ui.textTrackedCentered(W * 0.5f, ty + 12.0f, t.text.c_str(), PXS(12.5f), 1.2f, 0.949f * fade, 0.914f * fade, 0.871f * fade);
-        ty += 48.0f;
+        ui.text(txx + 22.0f, ty + 12.0f, line, PXS(12.5f), 0.949f * fade, 0.914f * fade, 0.871f * fade);
       }
     }
     // ---- paper overlays: #noteOverlay, #mapOverlay, #keypadOverlay
@@ -4091,9 +4093,12 @@ int gameRun(Platform* p, int argc, char** argv){
   int frames = 0;
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false, dangerShot = false;
   bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
+  int presetShot = -1;
   bool controlsShot = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
-  bool verifyFurniture = false, underBedShot = false, verifyBed = false;
+  bool verifyFurniture = false, underBedShot = false, verifyBed = false, toastShot = false;
+  bool verifyZoom = false, verifyUse = false;
+  int faceItemShot = -1;
   bool verifyStage5 = false, noteShot = false, mapShot = false, invShot = false, aaShot = false;
   bool verifyKeys = false, verifyBob = false, verifyPeek = false, verifyPeekEye = false, verifyPeekNear = false, peekShotOn = false;
   bool verifyApply = false;
@@ -4142,6 +4147,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--setup-step") && i + 1 < argc) setupStepShot = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--batt-size") && i + 1 < argc) battSizeOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--settings")) settingsShot = true;
+    else if(!strcmp(argv[i], "--preset") && i + 1 < argc) presetShot = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--settings-tab") && i + 1 < argc) settingsTab = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--settings-row") && i + 1 < argc) settingsRow = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--scale") && i + 1 < argc) scaleOverride = (float)atof(argv[++i]);
@@ -4175,6 +4181,10 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-stage4")) verifyStage4 = true;
     else if(!strcmp(argv[i], "--verify-furniture")) verifyFurniture = true;
     else if(!strcmp(argv[i], "--under-bed")) underBedShot = true;
+    else if(!strcmp(argv[i], "--toast-test")) toastShot = true;
+    else if(!strcmp(argv[i], "--verify-zoom")) verifyZoom = true;
+    else if(!strcmp(argv[i], "--verify-use")) verifyUse = true;
+    else if(!strcmp(argv[i], "--face-item") && i + 1 < argc) faceItemShot = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--verify-bed")) verifyBed = true;
     else if(!strcmp(argv[i], "--verify-stage5")) verifyStage5 = true;
     else if(!strcmp(argv[i], "--note")) noteShot = true;
@@ -4235,6 +4245,13 @@ int gameRun(Platform* p, int argc, char** argv){
     g.transFrom = transA; g.transTo = transB;
     g.transUp = (transB == 9 || transB == 3 || transB == 6 || transB == 8);
     g.transT = transP; g.transFreeze = true;
+  }
+  if(presetShot >= 0){
+    g.st.applyPreset(presetShot); g.pend.applyPreset(presetShot);
+    fprintf(stderr, "preset: %s render scale %d%% view distance %d m brightness %d%% fov %d deg fx0=%d fx1=%d keys zoom=%d device=%d throw=%d\n",
+            PRESET_NAMES[g.st.preset], (int)(g.st.scale * 100.0f + 0.5f), (int)(g.st.fogFar + 0.5f),
+            (int)(g.st.brightness * 100.0f + 0.5f), (int)(g.st.fov + 0.5f),
+            g.st.fxOn[0], g.st.fxOn[1], g.st.keys[A_ZOOM], g.st.keys[A_DEVICE], g.st.keys[A_THROW]);
   }
   if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = settingsRow; g.settingsReturn = 0; }
   if(setupStepShot >= 0){
@@ -4486,6 +4503,24 @@ int gameRun(Platform* p, int argc, char** argv){
         g.hidden = true;
       }
     }
+    if(faceItemShot >= 0 && faceItemShot < (int)g.roomItems.size()){
+      // stand in front of a piece of furniture with the crosshair on it, so the prompt is up
+      const auto& it = g.roomItems[faceItemShot];
+      g.pos = Vec3(it.x + it.fx * 1.7f, 1.62f, it.z + it.fz * 1.7f);
+      g.eyeY = 1.62f; g.crouching = false; g.hidden = false;
+      g.yaw = std::atan2(-(it.x - g.pos.x), -(it.z - g.pos.z));
+      g.pitch = -0.16f;
+      for(int k = 0; k < 512; k++){ p->in.down[k] = false; p->in.pressed[k] = false; }
+      g.updatePlayer(0.016f);
+      fprintf(stderr, "face-item %d: type=%d lookItem=%d lookBed=%d dist=%.2f\n", faceItemShot, it.type, g.lookItem, g.lookBed,
+              std::sqrt((it.x - g.pos.x) * (it.x - g.pos.x) + (it.z - g.pos.z) * (it.z - g.pos.z)));
+    }
+    if(toastShot){
+      // three of the same and three different: one line with X3, the rest wait their turn
+      g.toast("CHARGE TOPPED UP"); g.toast("CHARGE TOPPED UP"); g.toast("CHARGE TOPPED UP");
+      g.toast("BOTTLE THROWN"); g.toast("KEY TAKEN"); g.toast("THE LAMP IS FULL");
+      for(int k = 0; k < 512; k++){ p->in.down[k] = false; p->in.pressed[k] = false; }
+    }
     if(underBedShot){
       for(auto& it : g.roomItems){
         if(it.type != 4) continue;
@@ -4667,10 +4702,46 @@ int gameRun(Platform* p, int argc, char** argv){
     for(int di = 0; di < 6; di++)
       fprintf(stderr, " %s=%d/%d", DIFFS[di].label, rows[di] / 1000, rows[di] % 1000);
     fprintf(stderr, " (vents removed, every difficulty must read 0) | encounter %s | heldBreath survived=%.0fs state=%d (1=still playing) | neverHeld caughtAfter=%ds state=%d\n",
-            g.vents.empty() ? "off" : "on", survT, afterGood, caughtAt, g.state);
+            "from under a bed", survT, afterGood, caughtAt, g.state);
     return 0;
   }
   for(int k = 0; k < 512; k++) p->in.mousePressed[k % 3] = false;
+  if(verifyZoom){
+    g.startRun(true);
+    const float step = 1.0f / 60.0f;
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    float t = 0.0f;
+    p->in.down[g.st.keys[A_ZOOM]] = true;
+    while(g.zoomT < 1.0f && t < 8.0f){ g.updatePlayer(step); t += step; }
+    float tin = t, fovIn = g.effFov;
+    p->in.down[g.st.keys[A_ZOOM]] = false;
+    t = 0.0f;
+    while(g.zoomT > 0.0f && t < 8.0f){ g.updatePlayer(step); t += step; }
+    char kbz[32];
+    fprintf(stderr, "verify-zoom: in %.2f s to %.2fx (fov %.1f from %.1f), out %.2f s | key %s\n",
+            tin, 1.0f + 1.35f * 1.0f, fovIn, g.st.fov, t, Settings::keyName(g.st.keys[A_ZOOM], kbz, sizeof kbz));
+    return 0;
+  }
+  if(verifyUse){
+    g.startRun(true);
+    g.diffSel = (diffOverride >= 0) ? diffOverride : 2;
+    g.inv[0] = IT_BATTERY; g.inv[1] = IT_ENERGY; g.invSel = 0;
+    g.battery = 0.40f;
+    for(int k = 0; k < 512; k++){ p->in.down[k] = false; p->in.pressed[k] = false; }
+    for(int k = 0; k < 3; k++) p->in.mousePressed[k] = false;
+    p->in.mousePressed[1] = true;              // right click
+    g.updatePlayer(0.02f);
+    p->in.mousePressed[1] = false;
+    float afterBatt = g.battery;
+    int slot0 = g.inv[0];
+    g.invSel = 1; g.boostT = 0.0f; g.canCooldown = 0.0f;
+    p->in.mousePressed[1] = true;
+    g.updatePlayer(0.02f);
+    p->in.mousePressed[1] = false;
+    fprintf(stderr, "verify-use: right click on a battery slot: charge 40%% -> %d%%, slot now %d | right click on the energy can: boost %.0f s, slot now %d\n",
+            (int)(afterBatt * 100.0f + 0.5f), slot0, g.boostT, g.inv[1]);
+    return 0;
+  }
   if(verifyBed){
     g.startRun(true);
     g.diffSel = (diffOverride >= 0) ? diffOverride : 2;
@@ -4905,21 +4976,27 @@ int gameRun(Platform* p, int argc, char** argv){
       g.yaw = std::atan2(-(g.doorX - g.pos.x), -(g.doorZ - g.pos.z));
       g.updatePlayer(0.01f);
     };
-    auto rightClick = [&](){
-      p->in.mousePressed[1] = true; g.updatePlayer(0.016f); g.updateGame(0.016f); p->in.mousePressed[1] = false;
+    // the key goes in on the interact button now, which is the left mouse button by default
+    auto interactClick = [&](){
+      int ib2 = g.st.keys[A_INTERACT] < 0 ? (-g.st.keys[A_INTERACT] - 1) : -1;
+      if(ib2 >= 0 && ib2 < 3) p->in.mousePressed[ib2] = true;
+      else if(ib2 < 0) p->in.pressed[g.st.keys[A_INTERACT]] = true;
+      g.updatePlayer(0.016f); g.updateGame(0.016f);
+      p->in.mousePressed[0] = p->in.mousePressed[1] = p->in.mousePressed[2] = false;
+      for(int k = 0; k < 512; k++) p->in.pressed[k] = false;
     };
     // a) one key short, nothing carried: the door stays shut
     faceDoor();
     g.doorOpen = false; g.doorAnim = 0.0f;
     g.keysTaken = g.keysNeeded - 1; g.invKeys = 0;
     int nearDoorA = g.nearDoor ? 1 : 0, aimedA = g.aimedAt(g.doorX, g.doorZ, 0.966f) ? 1 : 0;
-    rightClick();
+    interactClick();
     int shutBelowCount = g.doorOpen ? 0 : 1;
     // b) one key short, carrying the last key: it flies in, then the door opens
     faceDoor();
     g.doorOpen = false; g.doorAnim = 0.0f;
     g.keysTaken = g.keysNeeded - 1; g.invKeys = 1;
-    rightClick();
+    interactClick();
     int flying = g.inserting ? 1 : 0;
     float t0 = g.insT;
     g.updateGame(0.20f);
@@ -5553,7 +5630,7 @@ int gameRun(Platform* p, int argc, char** argv){
       if(p->in.pressed[KEY_ESC]) g.goScreen(9, false);
     } else if(g.state == 1){
       // the paper map is an overlay, not a pause: TAB folds it out and you keep playing
-      if(p->in.pressed[KEY_TAB] && !g.noteOpen) g.mapOpen = !g.mapOpen;
+      if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_DEVICE) && !g.noteOpen) g.mapOpen = !g.mapOpen;
       // ESC pauses whether or not the device is up; it also puts the device away on the way
       if(p->in.pressed[KEY_ESC]) g.mapOpen = false;
       if(g.noteOpen){
