@@ -7,11 +7,15 @@ struct Audio {
   bool muted = false;
   void init(const char* assetDir);
   void shutdown();
-  void footstep();
+  void footstep(int mode = 0);   // 0 walk, 1 run, 2 crouch
+  bool dumpFootsteps(const char* path);   // writes a wav with one walk, one run, one crouch step
   void key();
   void door();
   void win();
   void lose();
+  void creak();                 // distant wooden creak, an ambient event
+  void drip();                  // distant water drip, an ambient event
+  void breath(float rate);      // a single breath; rate < 1 for the hunter
   void setTension(float t);     // 0..1 - growl + heartbeat intensity
   void update(float dt);
   void toggleMute() { muted = !muted; if(muted) setTension(0); }

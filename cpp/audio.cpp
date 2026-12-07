@@ -16,7 +16,8 @@
 #include <string>
 #include <vector>
 
-enum Cue { CUE_FOOT = 0, CUE_KEY, CUE_DOOR, CUE_WIN, CUE_LOSE, CUE_HEART, CUE_GROWL, CUE_AMBIENCE, CUE_COUNT };
+enum Cue { CUE_FOOT = 0, CUE_KEY, CUE_DOOR, CUE_WIN, CUE_LOSE, CUE_HEART, CUE_GROWL, CUE_AMBIENCE,
+            CUE_CREAK, CUE_DRIP, CUE_BREATH, CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH, CUE_COUNT };
 enum { SMP_FOOT = 0, SMP_KEY, SMP_GROWL, SMP_WIN, SMP_LOSE, SMP_COUNT };
 
 struct Sample {
@@ -113,6 +114,30 @@ static float synth(Voice& v, float dt){
       v.lp += (n - v.lp) * 0.22f;
       return v.lp * std::exp(-t * 42.0f) * 0.55f;
     }
+    case CUE_STEP_WALK: {
+      // a soft heel-to-toe on concrete: a short scuff, then a low body
+      float n = frand(v.seed);
+      v.lp += (n - v.lp) * 0.16f;
+      float scuff = v.lp * std::exp(-t * 46.0f);
+      float body = std::sin(6.2831853f * 96.0f * t) * std::exp(-t * 30.0f) * 0.30f;
+      return (scuff * 0.75f + body) * 0.55f;
+    }
+    case CUE_STEP_RUN: {
+      // heavier: more noise, a deeper thud, a longer tail
+      float n = frand(v.seed);
+      v.lp += (n - v.lp) * 0.26f;
+      v.lp2 += (v.lp - v.lp2) * 0.10f;
+      float scuff = v.lp * std::exp(-t * 30.0f);
+      float thud = std::sin(6.2831853f * 68.0f * t) * std::exp(-t * 19.0f) * 0.55f;
+      float tail = v.lp2 * std::exp(-t * 9.0f) * 0.35f;
+      return (scuff * 0.85f + thud + tail) * 0.72f;
+    }
+    case CUE_STEP_CROUCH: {
+      // almost silent: heavily muffled, no thud at all
+      float n = frand(v.seed);
+      v.lp += (n - v.lp) * 0.045f;
+      return v.lp * std::exp(-t * 60.0f) * 0.30f;
+    }
     case CUE_KEY: {
       float a = std::sin(6.2831853f * 880.0f * t) + 0.6f * std::sin(6.2831853f * 1320.0f * t);
       return a * std::exp(-t * 5.5f) * 0.30f;
@@ -143,6 +168,30 @@ static float synth(Voice& v, float dt){
       v.lp2 += (v.lp - v.lp2) * 0.06f;
       float body = std::sin(6.2831853f * 78.0f * t + 2.0f * std::sin(6.2831853f * 3.1f * t));
       return (v.lp2 * 1.6f + body * 0.35f) * 0.5f;
+    }
+    case CUE_CREAK: {
+      // a low wooden groan: filtered noise with a slow wobble, long decay
+      float n = frand(v.seed);
+      v.lp += (n - v.lp) * 0.010f;
+      float wob = 0.6f + 0.4f * std::sin(6.2831853f * 2.3f * t + 1.1f);
+      float body = std::sin(6.2831853f * 44.0f * t + 0.7f * std::sin(6.2831853f * 1.7f * t));
+      return (v.lp * 1.2f + body * 0.25f) * wob * std::exp(-t * 1.1f) * 0.30f;
+    }
+    case CUE_DRIP: {
+      // a small high plink with a short tail
+      float a = std::sin(6.2831853f * 1420.0f * t) * std::exp(-t * 34.0f);
+      float b = std::sin(6.2831853f * 940.0f * t) * std::exp(-t * 18.0f) * 0.4f;
+      return (a + b) * 0.26f;
+    }
+    case CUE_BREATH: {
+      // one breath: a soft rush of air in, then out
+      float n = frand(v.seed);
+      v.lp += (n - v.lp) * 0.035f;
+      float air = n - v.lp;                       // keep the hiss, drop the rumble
+      float env;
+      if(t < 0.55f) env = std::sin(3.14159265f * (t / 0.55f) * 0.5f);
+      else env = std::exp(-(t - 0.55f) * 3.4f);
+      return air * env * 0.20f;
     }
     case CUE_AMBIENCE: {
       float n = frand(v.seed);
@@ -240,7 +289,61 @@ static void oneShot(int cue, int smpId, float dur, float vol, float rate = 1.0f)
   if(smpId >= 0 && g_smp[smpId].ok){ v->smp = &g_smp[smpId]; v->rate = rate; }
 }
 
-void Audio::footstep(){ if(!muted) oneShot(CUE_FOOT, SMP_FOOT, 0.5f, 0.85f, 0.96f + 0.08f * (float)((int)(tension * 7) % 3)); }
+void Audio::footstep(int mode){
+  if(muted) return;
+  // every step gets a little variation so it never sounds like a loop
+  float jitter = ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.10f;
+  if(mode == 2){
+    oneShot(CUE_STEP_CROUCH, -1, 0.32f, 0.45f, 0.94f + jitter);
+  } else if(mode == 1){
+    oneShot(CUE_STEP_RUN, -1, 0.46f, 0.90f, 0.90f + jitter);
+  } else if(g_smp[SMP_FOOT].ok){
+    oneShot(CUE_FOOT, SMP_FOOT, 0.40f, 0.65f, 1.0f + jitter);   // a supplied clip, if the assets have one
+  } else {
+    oneShot(CUE_STEP_WALK, -1, 0.36f, 0.92f, 0.97f + jitter);
+  }
+}
+
+bool Audio::dumpFootsteps(const char* path){
+  // offline render of the three steps, so the difference can be listened to
+  const int SR = 22050;
+  const float seg = 0.55f, gap = 0.28f;
+  std::vector<float> out;
+  int cues[3] = { CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH };
+  float gains[3] = { 0.92f, 0.90f, 0.45f };
+  for(int c = 0; c < 3; c++){
+    Voice v; v.cue = cues[c]; v.seed = 22222u + c * 131u;
+    int n = (int)(seg * SR);
+    for(int i = 0; i < n; i++){
+      v.t = (float)i / SR;
+      float smp = synth(v, 1.0f / SR);
+      smp *= (c == 2 ? 1.0f : 1.0f);
+      out.push_back(smp * gains[c] * 0.9f);
+    }
+    for(int i = 0; i < (int)(gap * SR); i++) out.push_back(0.0f);
+  }
+  FILE* f = fopen(path, "wb");
+  if(!f) return false;
+  unsigned dataBytes = (unsigned)(out.size() * 2);
+  unsigned char h[44] = {0};
+  memcpy(h, "RIFF", 4);
+  unsigned riff = 36 + dataBytes; memcpy(h + 4, &riff, 4);
+  memcpy(h + 8, "WAVEfmt ", 8);
+  unsigned fmtsz = 16; memcpy(h + 16, &fmtsz, 4);
+  unsigned short pcm = 1, ch = 1; memcpy(h + 20, &pcm, 2); memcpy(h + 22, &ch, 2);
+  unsigned rate = SR; memcpy(h + 24, &rate, 4);
+  unsigned byterate = SR * 2; memcpy(h + 28, &byterate, 4);
+  unsigned short align = 2, bits = 16; memcpy(h + 32, &align, 2); memcpy(h + 34, &bits, 2);
+  memcpy(h + 36, "data", 4); memcpy(h + 40, &dataBytes, 4);
+  fwrite(h, 1, 44, f);
+  for(size_t i = 0; i < out.size(); i++){
+    float v2 = out[i]; if(v2 > 1.0f) v2 = 1.0f; if(v2 < -1.0f) v2 = -1.0f;
+    short s16 = (short)(v2 * 32000.0f);
+    fwrite(&s16, 2, 1, f);
+  }
+  fclose(f);
+  return true;
+}
 void Audio::key(){ if(!muted) oneShot(CUE_KEY, SMP_KEY, 1.2f, 0.9f); }
 void Audio::door(){ if(!muted) oneShot(CUE_DOOR, -1, 2.2f, 1.0f); }
 void Audio::win(){ if(!muted) oneShot(CUE_WIN, SMP_WIN, 2.5f, 0.9f); }
@@ -259,6 +362,10 @@ void Audio::test(){
   g->dur = 3.0f; g->vol = 0.7f;
   if(g_smp[SMP_GROWL].ok){ g->smp = &g_smp[SMP_GROWL]; g->rate = 0.62f; }
 }
+
+void Audio::creak(){ if(!muted) oneShot(CUE_CREAK, -1, 2.6f, 0.55f); }
+void Audio::drip(){ if(!muted) oneShot(CUE_DRIP, -1, 1.2f, 0.45f); }
+void Audio::breath(float rate){ if(!muted) oneShot(CUE_BREATH, -1, 1.7f, 0.7f, rate); }
 
 void Audio::setTension(float t){
   tension = t;

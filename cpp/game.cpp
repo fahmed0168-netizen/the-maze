@@ -320,6 +320,8 @@ struct Game {
   GLuint worldProg = 0, skyProg = 0, skyVao = 0, propProg = 0, cubeVao = 0;
   GLuint floorTex = 0, wallTex = 0, metalTex = 0;
   GLuint floorVao = 0, floorVbo = 0;
+  GLuint msFbo = 0, msCol = 0, msDepth = 0;
+  int msW = 0, msH = 0;
   std::vector<Chunk> chunks;
   Maze maze;
   Frustum frustum;
@@ -341,6 +343,7 @@ struct Game {
   struct Mote { float x = 0, y = 0, z = 0, vy = 0, ph = 0; };
   std::vector<Mote> motes;
   float noiseLevel = 0.0f, danger = 0.0f;
+  float ambT = 7.0f, breathT = 0.0f, monBreathT = 0.0f;
   Encounter enc;
   float hideX = 0, hideZ = 0;
   bool torchOn = true;
@@ -397,6 +400,7 @@ struct Game {
   void updateAtmosphere(float dt);
   void updateEncounter(float dt);
   void ensureSceneTarget(int w, int h);
+  void ensureMsTarget(int w, int h);
   void settingsInput();
   void saveCfg();
   void drawSettings();
@@ -528,6 +532,25 @@ void Game::updateAtmosphere(float dt){
   if(enc.active) dmax = std::max(dmax, 0.85f);
   danger += (dmax - danger) * clampf(dt * 3.0f, 0.0f, 1.0f);
   for(auto& t : toasts) t.t += dt;
+  // ambient events: something creaks or drips somewhere in the maze
+  ambT -= dt;
+  if(ambT <= 0.0f){
+    ambT = 6.0f + ((float)(rand() % 1000) / 1000.0f) * 11.0f;
+    if(rand() % 100 < 55) audio.creak(); else audio.drip();
+  }
+  // your own breathing, harder when you are winded or hiding
+  breathT -= dt;
+  if(breathT <= 0.0f){
+    float winded = 1.0f - stamina;
+    bool want = winded > 0.45f || enc.active || (danger > 0.5f);
+    if(want){ audio.breath(1.0f); breathT = 1.9f + (1.0f - winded) * 1.2f; }
+    else breathT = 1.2f;
+  }
+  // the hunter breathing on the other side of the vent
+  if(enc.active){
+    monBreathT -= dt;
+    if(monBreathT <= 0.0f){ audio.breath(0.62f); monBreathT = 2.4f; }
+  } else monBreathT = 0.0f;
   // dust motes: they drift down and are recycled around you
   for(auto& m : motes){
     m.ph += dt * 0.6f;
@@ -664,7 +687,7 @@ void Game::updatePlayer(float dt){
     stepT -= dt;
     if(stepT <= 0.0f){
       stepT = wantSprint ? 0.31f : (crouching ? 0.62f : 0.46f);
-      audio.footstep();
+      audio.footstep(crouching ? 2 : (wantSprint ? 1 : 0));
       emitNoise(pos.x, pos.z, crouching ? NOISE_CROUCH : (wantSprint ? NOISE_RUN : NOISE_WALK));
     }
   } else stepT = 0.0f;
@@ -1129,6 +1152,20 @@ void Game::ensureSceneTarget(int w, int h){
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
+void Game::ensureMsTarget(int w, int h){
+  if(w == msW && h == msH && msFbo) return;
+  msW = w; msH = h;
+  if(!msFbo){ glGenFramebuffers(1, &msFbo); glGenRenderbuffers(1, &msCol); glGenRenderbuffers(1, &msDepth); }
+  glBindRenderbuffer(GL_RENDERBUFFER, msCol);
+  glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA8, w, h);
+  glBindRenderbuffer(GL_RENDERBUFFER, msDepth);
+  glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_DEPTH_COMPONENT24, w, h);
+  glBindFramebuffer(GL_FRAMEBUFFER, msFbo);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msCol);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, msDepth);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
 void Game::render(){
   Vec3 fwd(-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch));
   Vec3 right(std::cos(yaw), 0, -std::sin(yaw));
@@ -1145,7 +1182,8 @@ void Game::render(){
   Mat4 vp = proj * view;
   frustum.fromMatrix(vp);
 
-  glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
+  if(st.aa){ ensureMsTarget(rw, rh); glBindFramebuffer(GL_FRAMEBUFFER, msFbo); }
+  else glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
   glViewport(0, 0, rw, rh);
   glClearColor(0.02f, 0.03f, 0.045f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -1206,6 +1244,12 @@ void Game::render(){
   glBindVertexArray(0);
   drawProps(vp, fwd);
 
+  // resolve the multisample target first when antialiasing is on
+  if(st.aa){
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, msFbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sceneFbo);
+    glBlitFramebuffer(0, 0, rw, rh, 0, 0, rw, rh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  }
   // upscale the scaled render target to the window, then draw the HUD at full resolution
   glBindFramebuffer(GL_READ_FRAMEBUFFER, sceneFbo);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, p->targetFbo());
@@ -1246,7 +1290,7 @@ void Game::drawHud(){
         ui.text(bx + 170, y, tb, 1.3f, st.bestSet[i] ? 0.92f : 0.40f, st.bestSet[i] ? 0.78f : 0.42f, st.bestSet[i] ? 0.42f : 0.46f);
       }
     }
-    ui.text(W - 250, H - 24, "THE MAZE - v3.1.8-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
+    ui.text(W - 250, H - 24, "THE MAZE - v3.2.0-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
   } else if(state == 9){
     ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
     ui.textCentered(W * 0.5f, 54, "SELECT MODE", 2.4f, 0.86f, 0.89f, 0.93f);
@@ -1667,7 +1711,7 @@ void Game::saveCfg(){
 
 static int tabRows(int tab){
   switch(tab){
-    case 0: return 6;   // preset, scale, distance, fov, brightness, reset
+    case 0: return 7;   // preset, scale, distance, fov, brightness, antialiasing, reset
     case 1: return 4;   // master, effects, monster, test
     case 2: return A_COUNT + 2;   // bindings, sensitivity, invert
     default: return 4;  // bob, crosshair, fps, reset
@@ -1697,7 +1741,8 @@ void Game::settingsInput(){
     else if(setRow == 2 && dir){ st.fogFar = clampf(st.fogFar + dir * 2.0f, 16.0f, 60.0f); saveCfg(); }
     else if(setRow == 3 && dir){ st.fov = clampf(st.fov + dir * 1.0f, 60.0f, 100.0f); saveCfg(); }
     else if(setRow == 4 && dir){ st.brightness = clampf(st.brightness + dir * 0.05f, 0.50f, 1.80f); saveCfg(); }
-    else if(setRow == 5 && enter){ st.defaults(); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
+    else if(setRow == 5 && (enter || dir)){ st.aa = st.aa ? 0 : 1; saveCfg(); }
+    else if(setRow == 6 && enter){ st.defaults(); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
   } else if(setTab == 1){
     if(setRow == 0 && dir){ st.volume = (int)clampf((float)st.volume + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
     else if(setRow == 1 && dir){ st.sfxVol = (int)clampf((float)st.sfxVol + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
@@ -1744,13 +1789,14 @@ void Game::drawSettings(){
     char val[96] = "";
     float slider = -1.0f;   // 0..1 when the row is a slider
     if(setTab == 0){
-      const char* lb[6] = { "QUALITY PRESET", "RENDER SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "RESET DEFAULTS" };
+      const char* lb[7] = { "QUALITY PRESET", "RENDER SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "RESET DEFAULTS" };
       label = lb[r];
       if(r == 0) snprintf(val, sizeof val, "%s", PRESET_NAMES[st.preset]);
       else if(r == 1){ snprintf(val, sizeof val, "%d%%", (int)(st.scale * 100 + 0.5f)); slider = (st.scale - 0.40f) / 0.60f; }
       else if(r == 2){ snprintf(val, sizeof val, "%d m", (int)(st.fogFar + 0.5f)); slider = (st.fogFar - 16.0f) / 44.0f; }
       else if(r == 3){ snprintf(val, sizeof val, "%d deg", (int)(st.fov + 0.5f)); slider = (st.fov - 60.0f) / 40.0f; }
       else if(r == 4){ snprintf(val, sizeof val, "%d%%", (int)(st.brightness * 100 + 0.5f)); slider = (st.brightness - 0.50f) / 1.30f; }
+      else if(r == 5) snprintf(val, sizeof val, "%s", st.aa ? "ON (4x MSAA)" : "OFF");
       else snprintf(val, sizeof val, "ENTER TO RESET");
     } else if(setTab == 1){
       const char* lb[4] = { "MASTER VOLUME", "EFFECTS VOLUME", "MONSTER VOLUME", "PLAY A TEST SOUND" };
@@ -1802,7 +1848,9 @@ int gameRun(Platform* p, int argc, char** argv){
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false;
   bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
-  bool verifyStage5 = false, noteShot = false, mapShot = false, keypadShot = false;
+  bool verifyStage5 = false, noteShot = false, mapShot = false, keypadShot = false, aaShot = false;
+  uint32_t seedOverride = 0; bool haveSeed = false;
+  const char* dumpSteps = nullptr;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -1818,6 +1866,9 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--settings")) settingsShot = true;
     else if(!strcmp(argv[i], "--settings-tab") && i + 1 < argc) settingsTab = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--scale") && i + 1 < argc) scaleOverride = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--aa")) aaShot = true;
+    else if(!strcmp(argv[i], "--dump-steps") && i + 1 < argc) dumpSteps = argv[++i];
+    else if(!strcmp(argv[i], "--seed") && i + 1 < argc) seedOverride = (uint32_t)strtoul(argv[++i], nullptr, 10);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
     else if(!strcmp(argv[i], "--verify-stage3")) verifyStage3 = true;
@@ -1837,6 +1888,13 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--end-sel") && i + 1 < argc) endSelOverride = atoi(argv[++i]);
   }
   if(scaleOverride > 0.0f) g.st.scale = scaleOverride;
+  if(aaShot) g.st.aa = 1;
+  if(seedOverride){ haveSeed = true; g.runSeed = seedOverride; g.buildWorld(seedOverride); }
+  if(dumpSteps){
+    bool ok = g.audio.dumpFootsteps(dumpSteps);
+    fprintf(stderr, "dump-steps: %s -> %s\n", ok ? "wrote" : "FAILED", dumpSteps);
+    return 0;
+  }
   if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = 0; g.settingsReturn = 0; }
   if(diffScreen) g.state = 3;
   if(modesShot) g.state = 9;
@@ -1844,7 +1902,7 @@ int gameRun(Platform* p, int argc, char** argv){
   if(loseShot){ g.state = 5; g.timeSec = 94.0f; }
   if(pauseSelOverride >= 0) g.pauseSel = pauseSelOverride;
   if(endSelOverride >= 0) g.endSel = endSelOverride;
-  if(autorun) g.startRun();
+  if(autorun){ if(haveSeed) g.startRun(true); else g.startRun(); }
   if(autorun){
     int cx = (int)(g.pos.x / CELL), cz = (int)(g.pos.z / CELL);
     int best = -1; float bestYaw = 0;
@@ -2170,6 +2228,11 @@ int gameRun(Platform* p, int argc, char** argv){
         else g.state = 0;
       }
       if(p->in.pressed[KEY_ESC]) g.state = 0;
+    }
+    {
+      bool playing = (g.state == 1 || g.state == 2);
+      bool paper = (g.noteOpen || g.mapOpen || g.keypadOpen);
+      p->setCursorVisible(!playing || paper || g.state == 2);
     }
     g.fps = (g.fps > 0.0f) ? (g.fps * 0.90f + (float)(1.0 / std::max(p->dt, 1e-4)) * 0.10f) : (float)(1.0 / std::max(p->dt, 1e-4));
     g.render();

@@ -57,6 +57,13 @@ struct GlfwPlatform : Platform {
     return true;
   }
   void* glProc(const char* name) override { return (void*)glfwGetProcAddress(name); }
+  void setCursorVisible(bool v) override {
+    if(!g_win || v == cursorShown) return;
+    cursorShown = v;
+    glfwSetInputMode(g_win, GLFW_CURSOR, v ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
+    if(v){ double x = 0, y = 0; glfwGetCursorPos(g_win, &x, &y); in.mx = x; in.my = y; in.dx = in.dy = 0; }
+  }
+  bool cursorShown = false;
   void beginFrame() override {
     in.newFrame();
     glfwPollEvents();

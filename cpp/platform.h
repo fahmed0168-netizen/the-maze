@@ -19,6 +19,7 @@ struct Platform {
   virtual void endFrame() = 0;     // presents the frame
   virtual bool alive() = 0;
   virtual void screenshot(const char* path) = 0;
+  virtual void setCursorVisible(bool v) { (void)v; }
   virtual void* glProc(const char* name) = 0;
   virtual unsigned targetFbo() { return 0; }
   virtual bool headless() { return false; }

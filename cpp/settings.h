@@ -28,6 +28,7 @@ static const char* PRESET_NAMES[PRESET_COUNT] = { "LOW", "MEDIUM", "HIGH", "ULTR
 
 struct Settings {
   int preset = 1;
+  int aa = 0;               // antialiasing on the scene target (off by default: GT 210)
   float scale = 0.75f;      // render scale 0.40 - 1.00
   float fov = 74.0f;        // degrees
   float brightness = 1.0f;  // 0.50 - 1.80
@@ -42,7 +43,7 @@ struct Settings {
   Settings(){ defaults(); }
 
   void defaults(){
-    preset = 1; scale = 0.75f; fov = 74.0f; brightness = 1.0f; fogFar = 32.0f;
+    preset = 1; aa = 0; scale = 0.75f; fov = 74.0f; brightness = 1.0f; fogFar = 32.0f;
     volume = 70; sfxVol = 85; monVol = 100; sens = 100.0f;
     invertY = false; bob = true; crosshair = true; showFps = false;
     for(int i = 0; i < A_COUNT; i++) keys[i] = ACTION_DEFAULT_KEYS[i];
@@ -100,7 +101,7 @@ struct Settings {
     FILE* f = fopen(path.c_str(), "wb");
     if(!f) return false;
     fprintf(f, "# THE MAZE settings\n");
-    fprintf(f, "preset %d\nscale %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\n", preset, scale, fov, brightness, fogFar);
+    fprintf(f, "preset %d\naa %d\nscale %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\n", preset, aa, scale, fov, brightness, fogFar);
     fprintf(f, "volume %d\nsfxvol %d\nmonvol %d\nsens %.2f\n", volume, sfxVol, monVol, sens);
     fprintf(f, "inverty %d\nbob %d\ncrosshair %d\nshowfps %d\n", (int)invertY, (int)bob, (int)crosshair, (int)showFps);
     for(int i = 0; i < A_COUNT; i++) fprintf(f, "key%d %d\n", i, keys[i]);
@@ -117,6 +118,7 @@ struct Settings {
       char k[32] = {0}; double v = 0;
       if(sscanf(line, "%31s %lf", k, &v) != 2) continue;
       if(!strcmp(k, "preset")) preset = (int)v;
+      else if(!strcmp(k, "aa")) aa = (int)v;
       else if(!strcmp(k, "scale")) scale = (float)v;
       else if(!strcmp(k, "fov")) fov = (float)v;
       else if(!strcmp(k, "brightness")) brightness = (float)v;
@@ -138,6 +140,7 @@ struct Settings {
   }
 
   void clampAll(){
+    aa = aa ? 1 : 0;
     if(preset < 0) preset = 0;
     if(preset >= PRESET_COUNT) preset = PRESET_COUNT - 1;
     scale = scale < 0.40f ? 0.40f : (scale > 1.0f ? 1.0f : scale);
