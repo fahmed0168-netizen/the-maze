@@ -275,15 +275,16 @@ struct Diff {
   const char* label; int keys; int monsters;
   float patrol, chase, vision, hear;
   float loseSight, searchTime, pauseMin, pauseMax;
+  int vents, batteries; float breathTime;
 };
 // speeds, sight, hearing and hunter patience match the web build's DIFF table
 static const Diff DIFFS[6] = {
-  { "PRACTICE",  8, 0, 1.7f, 2.9f,  0.0f, 0.55f, 2.5f,  8.0f, 2.0f, 5.0f },
-  { "EASY",      8, 1, 1.7f, 2.9f,  9.0f, 0.70f, 2.5f,  9.0f, 2.0f, 5.0f },
-  { "NORMAL",   12, 1, 2.1f, 3.7f, 12.0f, 1.00f, 3.5f, 14.0f, 3.0f, 6.0f },
-  { "HARD",     18, 1, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f },
-  { "NIGHTMARE",18, 2, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f },
-  { "HELL",     24, 2, 3.0f, 6.4f, 18.0f, 1.75f, 7.0f, 30.0f, 4.0f, 8.0f },
+  { "PRACTICE",  8, 0, 1.7f, 2.9f,  0.0f, 0.55f, 2.5f,  8.0f, 2.0f, 5.0f, 14, 22, 18.0f },
+  { "EASY",      8, 1, 1.7f, 2.9f,  9.0f, 0.70f, 2.5f,  9.0f, 2.0f, 5.0f, 14, 18, 18.0f },
+  { "NORMAL",   12, 1, 2.1f, 3.7f, 12.0f, 1.00f, 3.5f, 14.0f, 3.0f, 6.0f, 12, 16, 26.0f },
+  { "HARD",     18, 1, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f, 10, 14, 34.0f },
+  { "NIGHTMARE",18, 2, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f,  9, 12, 34.0f },
+  { "HELL",     24, 2, 3.0f, 6.4f, 18.0f, 1.75f, 7.0f, 30.0f, 4.0f, 8.0f,  8, 10, 44.0f },
 };
 
 // noise radii, straight from the web build's NOISE table
@@ -305,6 +306,12 @@ struct Monster {
 };
 
 struct Can { float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, spin = 0; bool landed = false; float t = 0; };
+struct Battery { float x = 0, z = 0; bool taken = false; };
+struct Encounter {
+  bool active = false, done = false, listening = false, holding = false;
+  float t = 0, total = 0, breath = 100, susp = 0, phaseT = 2.0f;
+  float closetX = 0, closetZ = 0;
+};
 
 struct Game {
   Platform* p = nullptr;
@@ -322,6 +329,9 @@ struct Game {
   float vy = 0.0f, eyeY = 1.62f, canCooldown = 0.0f;
   bool grounded = true, crouching = false;
   std::vector<Can> cans;
+  std::vector<Battery> batteries;
+  Encounter enc;
+  float hideX = 0, hideZ = 0;
   bool torchOn = true;
   float timeSec = 0;
   int state = 0;              // 0 menu, 1 playing, 2 paused
@@ -371,6 +381,8 @@ struct Game {
   void startRun(bool keepMaze = false);
   void buildPreview();
   void emitNoise(float x, float z, float radius);
+  void startEncounter();
+  void updateEncounter(float dt);
   void ensureSceneTarget(int w, int h);
   void settingsInput();
   void saveCfg();
@@ -614,9 +626,26 @@ void Game::updatePlayer(float dt){
     break;
   }
   if(hidden && !nearVent) hidden = false;
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && nearVent){
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && nearVent && !enc.active){
     hidden = !hidden;
     emitNoise(pos.x, pos.z, 5.0f);          // the vent grille rattles
+    if(hidden){
+      // sit inside the vent: the camera moves onto the vent itself
+      float bestD = 1e9f;
+      for(auto& v : vents){
+        float vdx = v.x - pos.x, vdz = v.z - pos.z;
+        float dd = vdx * vdx + vdz * vdz;
+        if(dd < bestD){ bestD = dd; hideX = v.x; hideZ = v.z; }
+      }
+      pos.x = hideX; pos.z = hideZ;
+    }
+  }
+  if(hidden){
+    // pressed into the vent: low, narrow view that leans through the grille
+    pos.x = hideX; pos.z = hideZ;
+    eyeY += (1.18f - eyeY) * clampf(dt * 10.0f, 0.0f, 1.0f);
+    pos.y = eyeY;
+    crouching = true;
   }
   battery = clampf(battery + (torchOn ? -0.006f : 0.002f) * dt, 0.0f, 1.0f);
   if(battery <= 0.0f) torchOn = false;
@@ -641,6 +670,64 @@ Mat4 Game::modelFor(float x, float y, float z, float sx, float sy, float sz){
   return m;
 }
 
+void Game::startEncounter(){
+  const Diff& d = DIFFS[diffSel];
+  enc = Encounter();
+  enc.active = true;
+  enc.total = d.breathTime;
+  enc.phaseT = 2.0f;              // the first moment is safe
+  enc.breath = 100.0f;
+  enc.susp = 0.0f;
+  enc.closetX = hideX; enc.closetZ = hideZ;
+  emitNoise(hideX, hideZ, 0.0f);
+}
+
+void Game::updateEncounter(float dt){
+  enc.t += dt;
+  enc.holding = st.down(p->in.down, p->in.mouse, A_JUMP);   // hold breath on the jump key, as the web build does
+  enc.phaseT -= dt;
+  if(enc.phaseT <= 0.0f){
+    if(!enc.listening){
+      enc.listening = true;
+      enc.phaseT = 2.0f + ((float)(rand() % 1000) / 1000.0f) * 1.4f + enc.t / enc.total * 1.5f;
+    } else {
+      enc.listening = false;
+      float base = 2.0f + ((float)(rand() % 1000) / 1000.0f) * 1.4f - enc.t / enc.total * 1.6f;
+      enc.phaseT = std::max(1.1f, base);
+    }
+  }
+  if(enc.holding){
+    enc.breath -= dt * 17.0f;
+    if(enc.breath <= 0.0f){
+      enc.breath = 60.0f;             // forced gasp
+      enc.susp += 34.0f;
+      emitNoise(hideX, hideZ, 2.0f);
+    }
+  } else {
+    enc.breath = std::min(100.0f, enc.breath + dt * 30.0f);
+    if(enc.listening) enc.susp += dt * 26.0f;
+  }
+  if(!enc.listening) enc.susp = std::max(0.0f, enc.susp - dt * 16.0f);
+
+  if(enc.susp >= 100.0f){
+    enc.active = false; enc.done = true;
+    hidden = false;
+    state = 5; endSel = 0; audio.lose();
+    return;
+  }
+  if(enc.t >= enc.total){
+    enc.active = false; enc.done = true;
+    // it loses interest and shuffles off to the far side of the maze
+    for(auto& mn : monsters){
+      mn.state = 0; mn.pauseT = 4.0f;
+      int tx = 1 + rand() % (maze.W - 2), tz = 1 + rand() % (maze.H - 2);
+      for(int tries = 0; tries < 200 && maze.isWall(tx, tz); tries++){ tx = 1 + rand() % (maze.W - 2); tz = 1 + rand() % (maze.H - 2); }
+      bfsPath(maze, (int)(mn.x / CELL), (int)(mn.z / CELL), tx, tz, mn.path);
+      mn.pathI = 0;
+    }
+  }
+}
+
 void Game::updateGame(float dt){
   const Diff& d = DIFFS[diffSel];
   // key pickup
@@ -650,6 +737,24 @@ void Game::updateGame(float dt){
     if(dx * dx + dz * dz < 1.5f * 1.5f){ k.taken = true; keysTaken++; audio.key(); }
   }
   if(keysTaken >= keysNeeded && !doorOpen){ doorOpen = true; audio.door(); }
+  // battery pickups
+  for(auto& b : batteries){
+    if(b.taken) continue;
+    float bdx = b.x - pos.x, bdz = b.z - pos.z;
+    if(bdx * bdx + bdz * bdz < 1.2f * 1.2f){
+      b.taken = true;
+      battery = clampf(battery + 0.45f, 0.0f, 1.0f);
+      audio.key();
+    }
+  }
+  // a hunter that reaches the vent you are hiding in starts the breathing encounter
+  if(hidden && !enc.active){
+    for(auto& mn : monsters){
+      float hdx = mn.x - hideX, hdz = mn.z - hideZ;
+      if(hdx * hdx + hdz * hdz < 2.2f * 2.2f){ startEncounter(); break; }
+    }
+  }
+  if(enc.active) updateEncounter(dt);
 
   // monsters: chase when they can see the player, otherwise patrol toward a wandering target
   int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
@@ -759,6 +864,20 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 2.6f);
     glUniform3f(uTintCol, 1.0f, 0.78f, 0.30f);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+  }
+  // battery pickups
+  for(auto& b : batteries){
+    if(b.taken) continue;
+    int bx = (int)(b.x / CELL), bz = (int)(b.z / CELL);
+    if(bx < 0 || bz < 0 || bx >= maze.W || bz >= maze.H) continue;
+    if(!visible[maze.idx(bx, bz)]) continue;
+    Mat4 m = modelFor(b.x, 0.30f, b.z, 0.16f, 0.30f, 0.16f);
+    glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.5f);
+    glUniform3f(uTintCol, 0.55f, 0.85f, 0.45f);
     glDrawArrays(GL_TRIANGLES, 0, 36);
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
@@ -877,9 +996,9 @@ void Game::render(){
   Vec3 fwd(-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch));
   Vec3 right(std::cos(yaw), 0, -std::sin(yaw));
   Vec3 up0 = cross(right, fwd);
-  Vec3 eye = pos + right * (lean * 0.62f);
-  eye.y += bobOff;
-  float roll = -lean * 0.10f;
+  Vec3 eye = pos + right * (lean * (hidden ? 0.34f : 0.62f));
+  eye.y += hidden ? 0.0f : bobOff;
+  float roll = -lean * (hidden ? 0.09f : 0.10f);
   Vec3 up = up0 * std::cos(roll) + right * std::sin(roll);
   Mat4 view = Mat4::lookAt(eye, eye + fwd, up);
   int rw = (int)((float)p->width * st.scale); if(rw < 320) rw = 320;
@@ -990,7 +1109,7 @@ void Game::drawHud(){
         ui.text(bx + 170, y, tb, 1.3f, st.bestSet[i] ? 0.92f : 0.40f, st.bestSet[i] ? 0.78f : 0.42f, st.bestSet[i] ? 0.42f : 0.46f);
       }
     }
-    ui.text(W - 250, H - 24, "THE MAZE - v3.1.4-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
+    ui.text(W - 250, H - 24, "THE MAZE - v3.1.5-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
   } else if(state == 9){
     ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
     ui.textCentered(W * 0.5f, 54, "SELECT MODE", 2.4f, 0.86f, 0.89f, 0.93f);
@@ -1084,9 +1203,22 @@ void Game::drawHud(){
     ui.text(W - 216, 34, "FLASHLIGHT", 1.5f, 0.62f, 0.68f, 0.74f);
     ui.quad(W - 216, 50, 186, 8, 0.12f, 0.14f, 0.16f, 1.0f);
     ui.quad(W - 216, 50, 186 * battery, 8, 0.55f, 0.80f, 0.35f, 1.0f);
+    if(enc.active){
+      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.01f, 0.01f, 0.55f);
+      ui.textCentered(W * 0.5f, H * 0.20f, "IT KNOWS YOU ARE IN THERE", 2.2f, 0.92f, 0.30f, 0.26f);
+      ui.textCentered(W * 0.5f, H * 0.28f, enc.listening ? "IT IS LISTENING - HOLD YOUR BREATH" : "BREATHE...",
+                      1.6f, enc.listening ? 0.95f : 0.50f, enc.listening ? 0.30f : 0.72f, enc.listening ? 0.28f : 0.42f);
+      ui.text(W * 0.5f - 220, H * 0.40f, "BREATH", 1.3f, 0.62f, 0.68f, 0.74f);
+      ui.quad(W * 0.5f - 120, H * 0.40f, 340, 14, 0.10f, 0.11f, 0.13f, 1.0f);
+      ui.quad(W * 0.5f - 120, H * 0.40f, 340 * (enc.breath / 100.0f), 14, 0.35f, 0.72f, 0.45f, 1.0f);
+      ui.text(W * 0.5f - 220, H * 0.46f, "SUSPICION", 1.3f, 0.62f, 0.68f, 0.74f);
+      ui.quad(W * 0.5f - 120, H * 0.46f, 340, 14, 0.10f, 0.11f, 0.13f, 1.0f);
+      ui.quad(W * 0.5f - 120, H * 0.46f, 340 * (enc.susp / 100.0f), 14, 0.85f, 0.28f, 0.22f, 1.0f);
+      ui.textCentered(W * 0.5f, H * 0.55f, "HOLD THE JUMP KEY TO HOLD YOUR BREATH", 1.3f, 0.55f, 0.58f, 0.62f);
+    }
     if(nearVent){
       ui.quad(W * 0.5f - 200, H * 0.5f + 34, 400, 30, 0.05f, 0.06f, 0.07f, 0.78f);
-      ui.textCentered(W * 0.5f, H * 0.5f + 43, hidden ? "SPACE - LEAVE THE VENT" : "SPACE - HIDE IN THE VENT", 1.4f, 0.90f, 0.85f, 0.60f);
+      if(!enc.active) ui.textCentered(W * 0.5f, H * 0.5f + 43, hidden ? "SPACE - LEAVE THE VENT" : "SPACE - HIDE IN THE VENT", 1.4f, 0.90f, 0.85f, 0.60f);
     }
     if(hidden){
       ui.quad(W * 0.5f - 90, 16, 180, 34, 0.06f, 0.10f, 0.08f, 0.85f);
@@ -1162,8 +1294,8 @@ void Game::startRun(bool keepMaze){
     monsters.push_back(mn);
   }
   vents.clear();
-  for(int z = 1; z < maze.H - 1 && (int)vents.size() < 10; z++)
-    for(int x = 1; x < maze.W - 1 && (int)vents.size() < 10; x++){
+  for(int z = 1; z < maze.H - 1 && (int)vents.size() < d.vents; z++)
+    for(int x = 1; x < maze.W - 1 && (int)vents.size() < d.vents; x++){
       if(maze.isWall(x, z)) continue;
       int open = (!maze.isWall(x - 1, z)) + (!maze.isWall(x + 1, z)) + (!maze.isWall(x, z - 1)) + (!maze.isWall(x, z + 1));
       if(open != 1) continue;
@@ -1177,9 +1309,28 @@ void Game::startRun(bool keepMaze){
         int sdx = x - maze.spawnX, sdz = z - maze.spawnZ;
         if(sdx * sdx + sdz * sdz < 9) continue;   // never on or beside the spawn
       }
-      if((int)vents.size() >= 8) break;
       vents.push_back(Vent{ (x + 0.5f) * CELL, (z + 0.5f) * CELL });
     }
+  // battery pickups, spread out on open floor away from the spawn
+  batteries.clear();
+  {
+    int want = d.batteries;
+    for(int tries = 0; tries < 4000 && (int)batteries.size() < want; tries++){
+      int x = 1 + rand() % (maze.W - 2), z = 1 + rand() % (maze.H - 2);
+      if(maze.isWall(x, z)) continue;
+      int sdx = x - maze.spawnX, sdz = z - maze.spawnZ;
+      if(sdx * sdx + sdz * sdz < 16) continue;
+      bool near = false;
+      for(auto& b : batteries){
+        float ddx = b.x - (x + 0.5f) * CELL, ddz = b.z - (z + 0.5f) * CELL;
+        if(ddx * ddx + ddz * ddz < 6.0f * 6.0f){ near = true; break; }
+      }
+      if(near) continue;
+      batteries.push_back(Battery{ (x + 0.5f) * CELL, (z + 0.5f) * CELL, false });
+    }
+  }
+  enc = Encounter();
+  hideX = hideZ = 0;
   lean = 0;
   hidden = false;
   cans.clear();
@@ -1378,7 +1529,7 @@ int gameRun(Platform* p, int argc, char** argv){
   int frames = 0;
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false;
   bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
-  bool crouchHold = false, canShot = false;
+  bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -1397,7 +1548,11 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
     else if(!strcmp(argv[i], "--verify-stage3")) verifyStage3 = true;
+    else if(!strcmp(argv[i], "--verify-stage4")) verifyStage4 = true;
     else if(!strcmp(argv[i], "--crouch")) crouchHold = true;
+    else if(!strcmp(argv[i], "--in-vent")) inVent = true;
+    else if(!strcmp(argv[i], "--encounter")) encounterShot = true;
+    else if(!strcmp(argv[i], "--battery")) batteryShot = true;
     else if(!strcmp(argv[i], "--can")) canShot = true;
     else if(!strcmp(argv[i], "--win")) winShot = true;
     else if(!strcmp(argv[i], "--lose")) loseShot = true;
@@ -1477,6 +1632,38 @@ int gameRun(Platform* p, int argc, char** argv){
       g.pitch = -0.05f;
     }
     if(lookDown) g.pitch = -0.55f;
+    if(inVent || encounterShot){
+      if(!g.vents.empty()){
+        const Vent& v = g.vents[0];
+        int vx = (int)(v.x / CELL), vz = (int)(v.z / CELL);
+        for(int dd = 0; dd < 4; dd++){
+          int dx = (dd == 0) - (dd == 1), dz = (dd == 2) - (dd == 3);
+          if(!g.maze.isWall(vx + dx, vz + dz)){ g.yaw = std::atan2(-(float)dx, -(float)dz); break; }
+        }
+        g.hideX = v.x; g.hideZ = v.z;
+        g.pos = Vec3(v.x, 1.18f, v.z);
+        g.eyeY = 1.18f;
+        g.hidden = true;
+      }
+    }
+    if(encounterShot){
+      g.startEncounter();
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      for(int i2 = 0; i2 < 62; i2++){ g.updateEncounter(0.05f); }
+    }
+    if(batteryShot && !g.batteries.empty()){
+      const Battery& b = g.batteries[0];
+      int bx = (int)(b.x / CELL), bz = (int)(b.z / CELL);
+      for(int dd = 0; dd < 4; dd++){
+        int dx = (dd == 0) - (dd == 1), dz = (dd == 2) - (dd == 3);
+        if(!g.maze.isWall(bx + dx, bz + dz)){
+          g.pos = Vec3(b.x + dx * 1.9f, 1.62f, b.z + dz * 1.9f);
+          g.yaw = std::atan2(-(b.x - g.pos.x), -(b.z - g.pos.z));
+          g.pitch = -0.45f;
+          break;
+        }
+      }
+    }
     if(canShot){
       // drop a can on the floor a couple of metres ahead so the shot shows one
       float cp = std::cos(g.pitch);
@@ -1560,6 +1747,48 @@ int gameRun(Platform* p, int argc, char** argv){
             walkD * 10.0f, crouchD * 10.0f, runD * 10.0f, crouchEye, standEye, jumpPeak, landed ? 1 : 0, before, heard, hellPatrol, (int)g.cans.size());
     return 0;
   }
+  if(verifyStage4){
+    int rows[6] = {0};
+    for(int di = 0; di < 6; di++){
+      g.diffSel = di;
+      g.startRun(false);
+      rows[di] = (int)g.vents.size() * 1000 + (int)g.batteries.size();
+    }
+    // encounter: hold your breath while it listens
+    g.diffSel = 2;
+    g.startRun(false);
+    g.hidden = true; g.hideX = g.vents[0].x; g.hideZ = g.vents[0].z;
+    g.pos.x = g.hideX; g.pos.z = g.hideZ;
+    g.startEncounter();
+    int steps = (int)((g.enc.total + 2.0f) / 0.05f);
+    float survT = 0;
+    for(int i2 = 0; i2 < steps && g.enc.active; i2++){
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      p->in.down[g.st.keys[A_JUMP]] = g.enc.listening;
+      g.updateEncounter(0.05f);
+      survT = g.enc.t;
+    }
+    int afterGood = g.state;
+    // encounter: never hold your breath
+    g.diffSel = 2; g.startRun(false);
+    g.hidden = true; g.hideX = g.vents[0].x; g.hideZ = g.vents[0].z;
+    g.pos.x = g.hideX; g.pos.z = g.hideZ;
+    g.startEncounter();
+    int caughtAt = -1;
+    for(int i2 = 0; i2 < steps && g.enc.active; i2++){
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      g.updateEncounter(0.05f);
+      if(g.state == 5){ caughtAt = (int)g.enc.t; break; }
+    }
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    fprintf(stderr, "verify-stage4: vents/batteries per difficulty:");
+    for(int di = 0; di < 6; di++)
+      fprintf(stderr, " %s=%d/%d(want %d/%d)", DIFFS[di].label, rows[di] / 1000, rows[di] % 1000, DIFFS[di].vents, DIFFS[di].batteries);
+    fprintf(stderr, " | heldBreath survived=%.0fs state=%d (1=still playing) | neverHeld caughtAfter=%ds state=%d\n",
+            survT, afterGood, caughtAt, g.state);
+    return 0;
+  }
+  for(int k = 0; k < 512; k++) p->in.mousePressed[k % 3] = false;
   if(p->headless() && frames <= 0) frames = 4;
   int frame = 0;
   while(p->alive()){
@@ -1590,6 +1819,10 @@ int gameRun(Platform* p, int argc, char** argv){
       if(p->in.pressed[KEY_ESC]) g.state = 9;
     } else if(g.state == 1){
       if(crouchHold) p->in.down[g.st.keys[A_CROUCH]] = true;
+      if((inVent || encounterShot) && !g.vents.empty()){
+        g.hidden = true; g.hideX = g.vents[0].x; g.hideZ = g.vents[0].z;
+        g.pos.x = g.hideX; g.pos.z = g.hideZ; g.eyeY = 1.18f; g.pos.y = 1.18f;
+      }
       g.updatePlayer((float)p->dt);
       g.updateGame((float)p->dt);
       if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE)) g.state = 2;
