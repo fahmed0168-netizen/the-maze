@@ -44,42 +44,100 @@ struct Maze {
   bool isWall(int x, int z) const { return x < 0 || z < 0 || x >= W || z >= H || grid[idx(x, z)] == 1; }
 };
 
+
+// shape of a generated maze: dead ends, junctions, how much of it loops, and how long the straights are
+struct MazeStats { int deadEnds = 0, junctions = 0, cycles = 0, cells = 0, plazas = 0, maxRun = 0; float avgRun = 0; };
+static MazeStats mazeStats(const Maze& m){
+  MazeStats st;
+  int edges = 0;
+  std::vector<int> runEnd;
+  for(int z = 1; z < m.H - 1; z++)
+    for(int x = 1; x < m.W - 1; x++){
+      if(m.grid[m.idx(x, z)] != 0) continue;
+      st.cells++;
+      int open = 0;
+      if(!m.isWall(x + 1, z)){ open++; edges++; }
+      if(!m.isWall(x - 1, z)){ open++; edges++; }
+      if(!m.isWall(x, z + 1)){ open++; edges++; }
+      if(!m.isWall(x, z - 1)){ open++; edges++; }
+      if(open == 1) st.deadEnds++;
+      if(open >= 3) st.junctions++;
+      if(open == 4) st.plazas++;
+    }
+  st.cycles = edges / 2 - st.cells + 1;
+  // longest straight corridor: a run of floor cells in one line with walls on both sides
+  int total = 0, runs = 0;
+  for(int pass = 0; pass < 2; pass++){
+    int outer = pass == 0 ? m.H : m.W, inner = pass == 0 ? m.W : m.H;
+    for(int a = 1; a < outer - 1; a++){
+      int run = 0;
+      for(int b = 1; b < inner - 1; b++){
+        int x = pass == 0 ? b : a, z = pass == 0 ? a : b;
+        bool floor = m.grid[m.idx(x, z)] == 0;
+        bool walled = pass == 0 ? (m.isWall(x, z - 1) && m.isWall(x, z + 1))
+                                : (m.isWall(x - 1, z) && m.isWall(x + 1, z));
+        if(floor && walled){ run++; }
+        else {
+          if(run > 0){ total += run; runs++; if(run > st.maxRun) st.maxRun = run; }
+          run = 0;
+        }
+      }
+      if(run > 0){ total += run; runs++; if(run > st.maxRun) st.maxRun = run; }
+    }
+  }
+  st.avgRun = runs ? (float)total / (float)runs : 0.0f;
+  return st;
+}
+
+static float BRAID_P = 0.12f, STUB_P = 0.45f, SIDE_P = 0.0f;
 static void generateMaze(Maze& m, uint32_t seed){
   Rng rng(seed);
   m.W = MW; m.H = MH;
   m.grid.assign((size_t)m.W * m.H, 1);
-  // recursive backtracker on odd cells
-  std::vector<int> stack;
-  int sx = 1, sz = 1;
-  m.grid[m.idx(sx, sz)] = 0;
-  stack.push_back(m.idx(sx, sz));
+  // randomized Prim on odd cells: grows many short branches instead of one long snake
+  m.grid[m.idx(1, 1)] = 0;
+  std::vector<int> frontier;          // packed (cellIndex * 4 + dir)
+  std::vector<int> visited((size_t)m.W * m.H, 0);
+  visited[m.idx(1, 1)] = 1;
   const int dx[4] = { 2, -2, 0, 0 }, dz[4] = { 0, 0, 2, -2 };
-  while(!stack.empty()){
-    int cur = stack.back();
+  for(int d = 0; d < 4; d++) frontier.push_back(m.idx(1, 1) * 4 + d);
+  while(!frontier.empty()){
+    int pick = rng.range(0, (int)frontier.size() - 1);
+    int item = frontier[pick];
+    frontier[pick] = frontier.back(); frontier.pop_back();
+    int cur = item / 4, d = item % 4;
     int cx = cur % m.W, cz = cur / m.W;
-    int opts[4], n = 0;
-    for(int d = 0; d < 4; d++){
-      int nx = cx + dx[d], nz = cz + dz[d];
-      if(nx > 0 && nz > 0 && nx < m.W - 1 && nz < m.H - 1 && m.grid[m.idx(nx, nz)] == 1) opts[n++] = d;
-    }
-    if(!n){ stack.pop_back(); continue; }
-    int d = opts[rng.range(0, n - 1)];
     int nx = cx + dx[d], nz = cz + dz[d];
+    if(nx < 1 || nz < 1 || nx > m.W - 2 || nz > m.H - 2) continue;
+    if(visited[m.idx(nx, nz)]) continue;
     m.grid[m.idx((cx + nx) / 2, (cz + nz) / 2)] = 0;
     m.grid[m.idx(nx, nz)] = 0;
-    stack.push_back(m.idx(nx, nz));
+    visited[m.idx(nx, nz)] = 1;
+    for(int e = 0; e < 4; e++) frontier.push_back(m.idx(nx, nz) * 4 + e);
   }
-  // braid: knock out extra walls so the maze has loops and rooms
+  // 1) light braid: only open walls that sit between two parallel corridors, so the maze gets
+  //    loops without turning into open plazas. Plazas are what flatten the branching.
   for(int z = 1; z < m.H - 1; z++)
     for(int x = 1; x < m.W - 1; x++){
       if(m.grid[m.idx(x, z)] != 1) continue;
-      int floors = 0;
-      if(!m.isWall(x - 1, z)) floors++;
-      if(!m.isWall(x + 1, z)) floors++;
-      if(!m.isWall(x, z - 1)) floors++;
-      if(!m.isWall(x, z + 1)) floors++;
-      if(floors >= 3 && rng.next() < 0.55f) m.grid[m.idx(x, z)] = 0;
+      bool vertical = !m.isWall(x - 1, z) && !m.isWall(x + 1, z) && m.isWall(x, z - 1) && m.isWall(x, z + 1);
+      bool horizontal = !m.isWall(x, z - 1) && !m.isWall(x, z + 1) && m.isWall(x - 1, z) && m.isWall(x + 1, z);
+      if((vertical || horizontal) && rng.next() < BRAID_P) m.grid[m.idx(x, z)] = 0;
     }
+  // 2) extra branches: open a wall that dead-ends into a corridor, so every corridor gets more
+  //    side passages. Only removes walls, so the maze stays connected.
+  if(STUB_P > 0){
+    for(int z = 1; z < m.H - 1; z++)
+      for(int x = 1; x < m.W - 1; x++){
+        if(m.grid[m.idx(x, z)] != 1) continue;
+        int floors = 0;
+        if(!m.isWall(x - 1, z)) floors++;
+        if(!m.isWall(x + 1, z)) floors++;
+        if(!m.isWall(x, z - 1)) floors++;
+        if(!m.isWall(x, z + 1)) floors++;
+        if(floors == 1 && rng.next() < STUB_P) m.grid[m.idx(x, z)] = 0;
+      }
+  }
   // spawn in the first open cell, exit far away by BFS distance
   m.spawnX = 1; m.spawnZ = 1;
   std::vector<int> dist((size_t)m.W * m.H, -1);
@@ -1546,7 +1604,7 @@ void Game::drawHud(){
         ui.text(bx + 172, y, tb, 1.2f, st.bestSet[i] ? 0.92f : 0.36f, st.bestSet[i] ? 0.72f : 0.36f, st.bestSet[i] ? 0.36f : 0.40f);
       }
     }
-    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.9.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
+    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.10.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 44, "SELECT MODE", 2.2f, 6.0f, 0.88f, 0.85f, 0.81f);
@@ -2177,7 +2235,7 @@ int gameRun(Platform* p, int argc, char** argv){
   const char* dumpCues = nullptr;
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
   bool atNoteShot = false, atDoorShot = false, doorOpenShot = false;
-  bool verifyInteract = false, verifyMap = false, verifyHunter = false, calmShot = false;
+  bool verifyInteract = false, verifyMap = false, verifyHunter = false, calmShot = false, mazeStatsShot = false;
   bool click2At = false; float click2PX = 0, click2PY = 0;
   float uiScaleOverride = -1.0f;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
@@ -2206,6 +2264,10 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-map")) verifyMap = true;
     else if(!strcmp(argv[i], "--verify-hunter")) verifyHunter = true;
     else if(!strcmp(argv[i], "--hunter-calm")){ calmShot = true; g_calmShot = true; }
+    else if(!strcmp(argv[i], "--maze-stats")) mazeStatsShot = true;
+    else if(!strcmp(argv[i], "--tune") && i + 3 < argc){
+      BRAID_P = (float)atof(argv[++i]); STUB_P = (float)atof(argv[++i]); SIDE_P = (float)atof(argv[++i]);
+    }
     else if(!strcmp(argv[i], "--seed") && i + 1 < argc) seedOverride = (uint32_t)strtoul(argv[++i], nullptr, 10);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
@@ -2414,6 +2476,17 @@ int gameRun(Platform* p, int argc, char** argv){
       g.pitch = -0.50f;
     }
     if(wantPause) g.state = 2;
+  }
+  if(mazeStatsShot){
+    int n = 40; double de = 0, ju = 0, cy = 0, mx = 0, av = 0, ce = 0, pl = 0;
+    for(int i = 0; i < n; i++){
+      Maze mm; generateMaze(mm, 1000u + (uint32_t)i * 7919u);
+      MazeStats st = mazeStats(mm);
+      de += st.deadEnds; ju += st.junctions; cy += st.cycles; mx += st.maxRun; av += st.avgRun; ce += st.cells; pl += st.plazas;
+    }
+    fprintf(stderr, "maze-stats: seeds=%d cells=%.0f deadEnds=%.1f junctions=%.1f plazas=%.1f cycles=%.1f maxStraight=%.1f avgStraight=%.2f\n",
+            n, ce / n, de / n, ju / n, pl / n, cy / n, mx / n, av / n);
+    return 0;
   }
   if(verifyPreview){
     g.buildPreview();

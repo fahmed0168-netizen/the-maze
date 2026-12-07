@@ -1,4 +1,4 @@
-# THE MAZE - Windows build v3.5.0
+# THE MAZE - Windows build v3.10.0
 
 Native C++ rebuild of the browser game. Single executable, no installer, no internet.
 
@@ -44,6 +44,35 @@ and hiding in a vent breaks their line of sight. Six difficulties:
 The maze is 81x81 cells, regenerated for every run. Walls are drawn in 8x8 chunks with frustum
 culling plus a grid line-of-sight test, so the GPU only sees what the corridor can actually show.
 
+### How the maze is generated
+
+Three passes, all on the same 81x81 grid:
+
+1. A randomised Prim growth on the odd cells. This is what makes the maze branch: it grows many
+   short passages instead of a few long snakes.
+2. A light braid (12% of the walls that sit between two parallel corridors) so the maze keeps some
+   loops - you can double back around a hunter instead of being trapped in a tree.
+3. Branch stubs: 45% of the walls that dead-end into a corridor are opened, so corridors sprout
+   side passages instead of running straight.
+
+Spawn is (1,1), the exit is the cell farthest from it by path distance, keys are spread over floor
+cells more than 6 steps in, and the hunters start past 20 steps.
+
+Measured over 40 seeds, same metrics before and after the change (`--maze-stats`):
+
+| Metric (per maze) | v3.9.0 | v3.10.0 |
+| --- | --- | --- |
+| Dead ends (branch passages) | 149.8 | 455.4 |
+| Junction cells (3+ open sides) | 1008.0 | 755.6 |
+| Cycles (loops) | 483.9 | 214.9 |
+| Longest straight corridor | 14.3 cells | 8.6 cells |
+| Mean straight corridor run | 2.22 cells | 1.46 cells |
+
+Dead ends are three times as common and the straights are about 40% shorter, so the maze turns far
+more often. Junctions and loops are lower because the old braid was knocking out walls at random
+until corridors merged into wide open rooms; those rooms counted as junctions but they were not
+branches you could take. Run `THE-MAZE.exe --maze-stats` to print these numbers yourself.
+
 ## Assets and licences
 
 Every third-party file in this build is CC0. Nothing is downloaded at run time and nothing is
@@ -77,9 +106,6 @@ hot-linked; the files ship in `assets/` and are loaded from disk next to the exe
 | `assets/models/slime.skel` | Slime, https://poly.pizza/m/LyjSUKHKnh - same pack, converted offline (12 joints, Slime_Idle and Slime_Walk) | Quaternius (quaternius.com) | CC0 1.0 |
 
 The pack's own licence text ships alongside them as `assets/models/LICENSE-Quaternius.txt`.
-Only the static OBJ meshes are used: the hunters bob and turn as they walk (procedural motion),
-they are not skinned to the pack's animation clips.
-
 The pack's own licence text ships as `assets/models/LICENSE-KayKit.txt`.
 
 All three monsters are real skinned meshes, skinned on the CPU and drawn through the same shader as
