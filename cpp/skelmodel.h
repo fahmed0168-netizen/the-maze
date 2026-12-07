@@ -54,6 +54,9 @@ static bool skelLoad(const std::string& path, SkelModel& m){
   m.vertCount = (int)hdr[2];
   m.indexCount = (int)hdr[3];
   m.animCount = (int)hdr[4];
+  // every slot starts empty. The file only fills animCount of them, and reading a slot it did
+  // not fill was how uninitialised bytes reached the load line in the console.
+  for(int i = 0; i < 4; i++){ m.anims[i].name[0] = 0; m.anims[i].frames = 0; m.anims[i].offset = 0; }
   m.fps = (int)hdr[5];
   size_t off = 28;
   for(int i = 0; i < m.animCount; i++){

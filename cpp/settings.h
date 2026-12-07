@@ -42,7 +42,7 @@ static const int PRESET_COUNT = 5;
 static const char* PRESET_NAMES[PRESET_COUNT] = { "LOW", "MEDIUM", "HIGH", "ULTRA", "DEFAULT" };
 
 struct Settings {
-  int preset = 1;
+  int preset = PRESET_COUNT - 1;   // DEFAULT, out of the box
   int aa = 1;               // antialiasing on the scene target (on by default now)
   bool uiAuto = true;       // GUI scale follows the window height
   int resIdx = 1;           // fullscreen resolution index into RES_MODES
@@ -69,7 +69,9 @@ struct Settings {
   Settings(){ defaults(); }
 
   void defaults(){
-    preset = 1; aa = 1; uiAuto = true; resIdx = 1; scale = 0.75f; uiScale = 1.00f; fov = 70.0f; brightness = 1.0f; fogFar = 32.0f; devScale = 1.00f; battScale = 1.00f;
+    // DEFAULT is what the game ships with now: render scale 40%, view distance 60 m,
+    // brightness 50%, and everything else as it ships.
+    aa = 1; uiAuto = true; resIdx = 1; uiScale = 1.00f; fov = 70.0f; devScale = 1.00f; battScale = 1.00f;
     volume = 70; sfxVol = 85; monVol = 100; sens = 100.0f;
     invertY = false; bob = true; crosshair = true; showFps = false; full = true;
     for(int i = 0; i < A_COUNT; i++) keys[i] = ACTION_DEFAULT_KEYS[i];

@@ -17,7 +17,8 @@
 #include <vector>
 
 enum Cue { CUE_FOOT = 0, CUE_KEY, CUE_DOOR, CUE_WIN, CUE_LOSE, CUE_HEART, CUE_GROWL, CUE_AMBIENCE,
-            CUE_CREAK, CUE_DRIP, CUE_BREATH, CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH, CUE_ZOOM, CUE_COUNT };
+            CUE_CREAK, CUE_DRIP, CUE_BREATH, CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH, CUE_ZOOM,
+            CUE_RING, CUE_COUNT };
 enum { SMP_FOOT = 0, SMP_KEY, SMP_GROWL, SMP_WIN, SMP_LOSE, SMP_MONSTER, SMP_HEART, SMP_BREATH,
             SMP_DOOR, SMP_CREAK, SMP_DRIP, SMP_AMBIENCE, SMP_ZOOM, SMP_COUNT };
 
@@ -159,6 +160,15 @@ static float synth(Voice& v, float dt){
       float chatter = std::sin(6.2831853f * 46.0f * t) * 0.16f;
       float env = (t < 0.04f) ? t / 0.04f : std::exp(-(t - 0.04f) * 2.6f);
       return (hum + chatter) * env * 0.26f;
+    }
+    case CUE_RING: {
+      // an egg timer ringing: a mechanical bell trilled at about 22 Hz, two partials, and it
+      // stops dead at 1.6 s. Synthesised, like the rest of the cues in this file.
+      float trill = 0.5f + 0.5f * std::sin(6.2831853f * 22.0f * t);
+      float bell = std::sin(6.2831853f * 2480.0f * t) * 0.55f + std::sin(6.2831853f * 3720.0f * t) * 0.30f;
+      float body = std::sin(6.2831853f * 1240.0f * t) * 0.22f;
+      float env = (t < 0.02f) ? t / 0.02f : ((t > 1.55f) ? std::max(0.0f, 1.0f - (t - 1.55f) / 0.05f) : 1.0f);
+      return (bell + body) * (0.35f + 0.65f * trill) * env * 0.55f;
     }
     case CUE_KEY: {
       float a = std::sin(6.2831853f * 880.0f * t) + 0.6f * std::sin(6.2831853f * 1320.0f * t);
@@ -426,6 +436,38 @@ bool Audio::dumpFootsteps(const char* path){
   fclose(f);
   return true;
 }
+bool Audio::dumpRing(const char* path){
+  const int SR = 22050;
+  Voice v; v.cue = CUE_RING; v.t = 0.0f; v.dur = 1.6f; v.seed = 999u;
+  std::vector<float> out;
+  float dt = 1.0f / (float)SR;
+  for(int i = 0; i < SR * 2; i++){ out.push_back(synth(v, dt)); v.t += dt; }
+  float peak = 0.0f; double sumsq = 0.0;
+  for(size_t i = 0; i < out.size(); i++){ peak = std::max(peak, std::fabs(out[i])); sumsq += (double)out[i] * out[i]; }
+  fprintf(stderr, "[audio] ring cue: SYNTHESISED %d frames @ %d Hz, peak %.3f, rms %.3f\n",
+          (int)out.size(), SR, peak, (float)std::sqrt(sumsq / (double)out.size()));
+  FILE* f = fopen(path, "wb");
+  if(!f) return false;
+  unsigned dataBytes = (unsigned)(out.size() * 2);
+  unsigned char h[44] = {0};
+  memcpy(h, "RIFF", 4);
+  unsigned riff = 36 + dataBytes; memcpy(h + 4, &riff, 4);
+  memcpy(h + 8, "WAVEfmt ", 8);
+  unsigned fmtsz = 16; memcpy(h + 16, &fmtsz, 4);
+  unsigned short pcm = 1, ch = 1; memcpy(h + 20, &pcm, 2); memcpy(h + 22, &ch, 2);
+  unsigned rate = SR; memcpy(h + 24, &rate, 4);
+  unsigned byterate = SR * 2; memcpy(h + 28, &byterate, 4);
+  unsigned short align = 2, bits = 16; memcpy(h + 32, &align, 2); memcpy(h + 34, &bits, 2);
+  memcpy(h + 36, "data", 4); memcpy(h + 40, &dataBytes, 4);
+  fwrite(h, 1, 44, f);
+  for(size_t i = 0; i < out.size(); i++){
+    float x = out[i]; if(x > 1.0f) x = 1.0f; if(x < -1.0f) x = -1.0f;
+    short s16 = (short)(x * 32000.0f);
+    fwrite(&s16, 2, 1, f);
+  }
+  fclose(f);
+  return true;
+}
 bool Audio::dumpCues(const char* path){
   // one hit of every non-step cue, straight from the loaded clips, with the source printed
   const int SR = 22050;
@@ -467,6 +509,12 @@ bool Audio::dumpCues(const char* path){
 void Audio::zoom(){
   // the recorded lens motor when the file is there, and the synthesised servo only as a fallback
   if(!muted) oneShot(CUE_ZOOM, g_smp[SMP_ZOOM].ok ? (int)SMP_ZOOM : -1, 1.10f, 0.85f);
+}
+int Audio::g_ringCount = 0;
+void Audio::ring(){
+  g_ringCount++;
+  // the egg timer: loud, on the effects bus, and long enough that it cannot be missed
+  if(!muted) oneShot(CUE_RING, -1, 1.60f, 1.00f);
 }
 void Audio::key(){ if(!muted) oneShot(CUE_KEY, SMP_KEY, 1.2f, 0.9f); }
 void Audio::door(){ if(!muted) oneShot(CUE_DOOR, SMP_DOOR, 2.2f, 1.0f); }

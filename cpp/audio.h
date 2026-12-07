@@ -11,6 +11,10 @@ struct Audio {
   bool dumpFootsteps(const char* path);   // writes a wav with three walk, three run and three crouch steps
   bool dumpCues(const char* path);        // writes one hit of every other cue, for a listen and a measurement
   void zoom();                   // the lens motor, one whirr per zoom in or out
+  void ring();                   // the egg timer going off
+  int ringCount() const { return g_ringCount; }   // how many times it has gone off this run
+  bool dumpRing(const char* path);
+  static int g_ringCount;   // offline render of the ring, for a listen and a measurement
   void key();
   void door();
   void win();

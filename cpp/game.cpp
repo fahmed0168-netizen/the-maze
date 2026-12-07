@@ -1,5 +1,6 @@
 // THE MAZE - native rebuild. Stage A: maze, world, torch lighting, night sky, movement,
 // chunked frustum + grid occlusion culling, minimal menu and HUD.
+#include "crashlog.h"
 #include "platform.h"
 #include "math3d.h"
 #include "ui.h"
@@ -526,6 +527,8 @@ static float g_shotBattery = -1.0f;      // capture hook: hold the torch charge 
 // the five things you can carry: one per slot, four slots
 enum { IT_BATTERY = 0, IT_BOTTLE, IT_FLASH, IT_TIMER, IT_ENERGY, IT_COUNT };
 static const char* ITEM_NAME[IT_COUNT] = { "BATTERY", "BOTTLE", "ULTRAFLASH", "EGG TIMER", "ENERGY CAN" };
+// the same five, short enough to sit inside a 58 px slot at a size you can still read
+static const char* ITEM_SHORT[IT_COUNT] = { "BATTERY", "BOTTLE", "FLASH", "TIMER", "ENERGY" };
 
 static const float NOISE_WALK = 4.5f, NOISE_RUN = 10.0f, NOISE_CROUCH = 1.6f,
                    NOISE_JUMP = 6.0f, NOISE_LAND = 7.5f, NOISE_DROP = 9.0f;
@@ -1151,7 +1154,9 @@ void Game::updatePlayer(float dt){
         c.fuse -= dt;
         if(c.fuse <= 0.0f && c.t < 40.0f){
           emitNoise(c.x, c.z, 16.0f);
-          audio.creak();
+          audio.ring();                    // the timer going off, 1.6 s of bell
+          CrashLog::note("egg timer rang at %.1f,%.1f", c.x, c.z);
+          toast("THE EGG TIMER IS RINGING");
           c.fuse = 1e9f;
         }
       }
@@ -1327,15 +1332,12 @@ void Game::updatePlayer(float dt){
     emitNoise(pos.x, pos.z, 5.0f);
     toast("YOU SLIP OUT FROM UNDER IT");
   } else if(interactNow && !enc.active && !hidden && lookBed >= 0){
-    if(!crouching){
-      toast("CROUCH, THEN CLICK TO GET UNDER IT");
-    } else {
-      hidden = true;
-      hideX = roomItems[lookBed].x; hideZ = roomItems[lookBed].z;
-      pos.x = hideX; pos.z = hideZ;
-      emitNoise(pos.x, pos.z, 5.0f);          // the frame knocks against the wall
-      toast("UNDER THE BED - CLICK TO COME OUT");
-    }
+    // one left click on the bed, standing or crouched: no crouch step in the way
+    hidden = true;
+    hideX = roomItems[lookBed].x; hideZ = roomItems[lookBed].z;
+    pos.x = hideX; pos.z = hideZ;
+    emitNoise(pos.x, pos.z, 5.0f);            // the frame knocks against the wall
+    toast("UNDER THE BED - CLICK TO COME OUT");
   } else if(interactNow && !enc.active && !hidden && nearNote >= 0 && aimedAt(notes[nearNote].x, notes[nearNote].z, 0.966f)){
     noteIdx = nearNote; noteOpen = true;
   } else if(interactNow && !enc.active && !hidden && nearDoor && keysTaken >= keysNeeded && !doorOpen && aimedAt(doorX, doorZ, 0.966f)){
@@ -1354,6 +1356,7 @@ void Game::updatePlayer(float dt){
     toast("BATTERY TAKEN");
   } else if(interactNow && !enc.active && !hidden && lookItem >= 0){
     searchIdx = lookItem; searchT = 0.0f; searchX = pos.x; searchZ = pos.z;
+    CrashLog::doing("search started idx=%d kind=%d", searchIdx, roomItems[searchIdx].kind);
   }
   if(searchIdx >= 0){
     bool gone = searchIdx >= (int)roomItems.size() || roomItems[searchIdx].open || roomItems[searchIdx].taken;
@@ -1362,9 +1365,8 @@ void Game::updatePlayer(float dt){
     else {
       searchT += (float)p->dt;
       if(searchT >= 1.2f){
-        roomItems[searchIdx].open = true;
         emitNoise(roomItems[searchIdx].x, roomItems[searchIdx].z, 5.0f);
-        takeRoomItem(searchIdx);
+        takeRoomItem(searchIdx);          // opens the piece only if it can hand the item over
         searchIdx = -1; searchT = 0.0f;
       }
     }
@@ -1526,6 +1528,14 @@ void Game::updateEncounter(float dt){
 
 void Game::updateGame(float dt){
   const Diff& d = DIFFS[diffSel];
+  {
+    static float logT = 0.0f;
+    logT += dt;
+    CrashLog::setState("seed=%u diff=%d state=%d room=%d pos=%.1f,%.1f pack=%d,%d,%d,%d sel=%d search=%d t=%.2f hidden=%d enc=%d pieces=%d",
+                       (unsigned)runSeed, diffSel, state, roomAt(pos.x, pos.z), pos.x, pos.z,
+                       inv[0], inv[1], inv[2], inv[3], invSel, searchIdx, searchT, (int)hidden, (int)enc.active, (int)roomItems.size());
+    if(logT > 5.0f){ logT = 0.0f; CrashLog::note("tick %s", CrashLog::state); }
+  }
   propT += dt;
   doorAnim = doorOpen ? std::min(1.0f, doorAnim + dt * 1.1f) : std::max(0.0f, doorAnim - dt * 2.0f);
   // the key in flight: hand -> lock plate -> turned. The count only ticks when it lands.
@@ -2517,14 +2527,28 @@ bool Game::seesPoint(float x, float z, float maxDist){
 bool Game::takeRoomItem(int idx){
   if(idx < 0 || idx >= (int)roomItems.size()) return false;
   if(roomItems[idx].taken) return false;
+  const int kind = roomItems[idx].kind;
+  CrashLog::doing("takeRoomItem idx=%d kind=%d pack=%d,%d,%d,%d", idx, kind, inv[0], inv[1], inv[2], inv[3]);
+  if(kind < 0 || kind >= IT_COUNT){
+    // an empty piece. Eight of the ten in a room are empty, so this is the common case, and it
+    // used to index ITEM_NAME[-1]: an out-of-bounds pointer read that crashed now and then.
+    roomItems[idx].open = true;
+    roomItems[idx].taken = true;
+    toast("NOTHING IN THIS ONE");
+    return true;
+  }
   int free = -1;
   for(int i = 0; i < 4; i++) if(inv[i] < 0){ free = i; break; }
-  if(free < 0){ toast("THE PACK IS FULL"); return false; }
-  inv[free] = roomItems[idx].kind;
+  if(free < 0){
+    // the pack is full: the piece stays shut and the item stays in it, so nothing is lost
+    toast("THE PACK IS FULL");
+    return false;
+  }
+  inv[free] = kind;
   roomItems[idx].taken = true;
   roomItems[idx].open = true;
   audio.key();
-  char tb2[64]; snprintf(tb2, sizeof tb2, "%s TAKEN", ITEM_NAME[inv[free]]); toast(tb2);
+  char tb2[64]; snprintf(tb2, sizeof tb2, "%s TAKEN", ITEM_NAME[kind]); toast(tb2);
   return true;
 }
 
@@ -2749,24 +2773,26 @@ void Game::updateRoomItems(float dt){
 }
 
 void Game::drawInventory(float W, float H){
-  float cw = 74.0f, chh = 74.0f, gap = 8.0f;
+  // 74 px was too big on screen: 58 px a slot, 6 px between them, so the whole bar is 250 px
+  // wide instead of 320, and every label still fits inside its slot.
+  float cw = 58.0f, chh = 58.0f, gap = 6.0f;
   float total = cw * 4.0f + gap * 3.0f;
-  float x0 = (W - total) * 0.5f, y0 = H - 162.0f;
+  float x0 = (W - total) * 0.5f, y0 = H - 132.0f;
   for(int i = 0; i < 4; i++){
     float x = x0 + (float)i * (cw + gap);
     bool sel = (i == invSel);
     ui.quad(x, y0, cw, chh, 0.075f, 0.088f, 0.105f, 0.97f);
-    ui.frame(x, y0, cw, chh, sel ? 3.5f : 2.5f, sel ? 1.00f : 0.70f, sel ? 0.86f : 0.78f, sel ? 0.40f : 0.88f, 1.0f);
+    ui.frame(x, y0, cw, chh, sel ? 2.5f : 2.0f, sel ? 1.00f : 0.70f, sel ? 0.86f : 0.78f, sel ? 0.40f : 0.88f, 1.0f);
     char nb[8]; snprintf(nb, sizeof nb, "%d", i + 1);
-    ui.text(x + 6.0f, y0 + 4.0f, nb, PXS(11.0f), 0.80f, 0.86f, 0.94f);
+    ui.text(x + 4.0f, y0 + 3.0f, nb, PXS(8.5f), 0.80f, 0.86f, 0.94f);
     int it = inv[i];
     if(it < 0) continue;
     const char* nm = ITEM_NAME[it];
     float tr = (it == IT_FLASH) ? 0.78f : (it == IT_ENERGY ? 0.55f : (it == IT_BOTTLE ? 0.55f : 0.85f));
     float tg = (it == IT_FLASH) ? 0.42f : (it == IT_ENERGY ? 0.85f : (it == IT_BOTTLE ? 0.75f : 0.85f));
     float tb = (it == IT_FLASH) ? 1.00f : (it == IT_ENERGY ? 0.35f : (it == IT_BOTTLE ? 0.55f : 0.55f));
-    ui.disc(x + cw * 0.5f, y0 + 26.0f, 13.0f, tr, tg, tb, 0.95f, 16);
-    ui.textTrackedCentered(x + cw * 0.5f, y0 + 44.0f, nm, PXS(9.5f), 1.2f, 1.00f, 1.00f, 1.00f);
+    ui.disc(x + cw * 0.5f, y0 + 19.0f, 9.5f, tr, tg, tb, 0.95f, 16);
+    ui.textTrackedCentered(x + cw * 0.5f, y0 + 33.0f, ITEM_SHORT[it], PXS(9.5f), 1.0f, 1.00f, 1.00f, 1.00f);
   }
   if(boostT > 0.0f){
     char bb[32]; snprintf(bb, sizeof bb, "ENERGY %ds", (int)(boostT + 0.5f));
@@ -3220,7 +3246,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.9", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.16", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -3339,7 +3365,7 @@ void Game::drawScreenState(float W, float H){
       for(int i = 0; i < 5; i++) statChip(cx0 + (float)i * (chipW + cgap), cy2, chipW, v[i], lab[i]);
       float ay2 = cy2 + 62.0f;
       if(btn3(W * 0.5f - 130.0f, ay2, 240, "BACK", "", 2, false)) goScreen(9, false);
-      if(btn3(W * 0.5f + 130.0f, ay2, 240, "ENTER THE MAZE", "", 1, false)) startRun(true);
+      if(btn3(W * 0.5f + 130.0f, ay2, 240, "ENTER MAZEBOUND", "", 1, false)) startRun(true);
       if(btn3(W * 0.5f, ay2 + 56.0f, 260, "REGENERATE", "NEW LAYOUT", 0, false)) buildPreview();
     }
   } else if(state == 6){
@@ -3612,6 +3638,7 @@ void Game::startRun(bool keepMaze){
   for(int i = 0; i < 4; i++) inv[i] = -1;
   invSel = 0; boostT = 0.0f; flashT = 0.0f; zoomT = 0.0f;
   spawnRoomItems(true);
+  CrashLog::note("world built: seed=%u rooms=%d pieces=%d", (unsigned)runSeed, (int)maze.rooms.size(), (int)roomItems.size());
   {
     char cb[128];
     snprintf(cb, sizeof cb, "THE DOOR TAKES KEYS, NOT CODES.\n\nFIND EVERY ONE OF THEM, CARRY THEM TO\nTHE LOCK AND TURN THEM IN. NO KEY, NO WAY OUT.");
@@ -3718,7 +3745,19 @@ void Game::init(Platform* pl){
   objLoad(g_assetRoot + "assets/models/bat.obj", monMesh[1]);
   objLoad(g_assetRoot + "assets/models/slime.obj", monMesh[2]);
   skelLoad(g_assetRoot + "assets/models/hunter.skel", skelHunter);
-  fprintf(stderr, "asset hunter.skel ok=%d verts=%d tris=%d joints=%d anims=%d [%s|%s|%s|%s] h=%.2f\n", (int)skelHunter.ok, skelHunter.vertCount, skelHunter.indexCount / 3, skelHunter.jointCount, skelHunter.animCount, skelHunter.anims[0].name, skelHunter.anims[1].name, skelHunter.anims[2].name, skelHunter.anims[3].name, skelHunter.height);
+  {
+    // only the slots the loader actually filled: the old line printed anims[3] on a model with
+    // three animations, which is an uninitialised read and printed garbage bytes
+    char names[4 * 34] = "";
+    for(int ai = 0; ai < skelHunter.animCount && ai < 4; ai++){
+      if(ai) strncat(names, "|", sizeof names - strlen(names) - 1);
+      strncat(names, skelHunter.anims[ai].name, sizeof names - strlen(names) - 1);
+    }
+    fprintf(stderr, "asset hunter.skel ok=%d verts=%d tris=%d joints=%d anims=%d [%s] h=%.2f\n",
+            (int)skelHunter.ok, skelHunter.vertCount, skelHunter.indexCount / 3, skelHunter.jointCount,
+            skelHunter.animCount, names, skelHunter.height);
+    CrashLog::note("asset hunter.skel ok=%d anims=%d", (int)skelHunter.ok, skelHunter.animCount);
+  }
   skelLoad(g_assetRoot + "assets/models/bat.skel", skelBat);
   skelLoad(g_assetRoot + "assets/models/slime.skel", skelSlime);
   hunterTex = texFromFile("assets/models/hunter.png", metalTex);
@@ -3747,10 +3786,10 @@ void Game::saveCfg(){
 
 static int tabRows(int tab){
   switch(tab){
-    case 0: return 10;  // preset, render scale, GUI scale, distance, fov, brightness, antialiasing, fullscreen, resolution, reset
+    case 0: return 12;  // preset, render scale, GUI scale, device size, power bar size, distance, fov, brightness, antialiasing, fullscreen, resolution, reset
     case 1: return 4;   // master, effects, monster, test
     case 2: return A_COUNT + 2;   // bindings, sensitivity, invert
-    case 3: return 6;  // bob, crosshair, device size, power bar size, fps, reset
+    case 3: return 4;  // bob, crosshair, fps, reset
     default: return 9; // the eight screen effects, then reset
   }
 }
@@ -3785,23 +3824,25 @@ void Game::settingsInput(){
       else pend.uiScale = clampf(pend.uiScale + dir * 0.05f, 0.75f, 1.50f);
       
     }
-    else if(setRow == 3 && dir){ pend.fogFar = clampf(pend.fogFar + dir * 2.0f, 16.0f, 60.0f);  }
-    else if(setRow == 4 && dir){ pend.fov = clampf(pend.fov + dir * 1.0f, 60.0f, 100.0f);  }
-    else if(setRow == 5 && dir){ pend.brightness = clampf(pend.brightness + dir * 0.05f, 0.50f, 1.80f);  }
-    else if(setRow == 6 && (enter || dir)){ pend.aa = pend.aa ? 0 : 1;  }
-    else if(setRow == 7 && (enter || dir)){
+    else if(setRow == 3 && dir){ pend.devScale = clampf(pend.devScale + dir * 0.05f, 0.70f, 1.60f);  }
+    else if(setRow == 4 && dir){ pend.battScale = clampf(pend.battScale + dir * 0.10f, 0.60f, 2.00f);  }
+    else if(setRow == 5 && dir){ pend.fogFar = clampf(pend.fogFar + dir * 2.0f, 16.0f, 60.0f);  }
+    else if(setRow == 6 && dir){ pend.fov = clampf(pend.fov + dir * 1.0f, 60.0f, 100.0f);  }
+    else if(setRow == 7 && dir){ pend.brightness = clampf(pend.brightness + dir * 0.05f, 0.50f, 1.80f);  }
+    else if(setRow == 8 && (enter || dir)){ pend.aa = pend.aa ? 0 : 1;  }
+    else if(setRow == 9 && (enter || dir)){
       pend.full = !pend.full;
       p->setFullscreen(pend.full);
       pend.full = p->fullscreen();
       if(pend.full) p->setResolution(RES_MODES[pend.resIdx].w, RES_MODES[pend.resIdx].h);
       
     }
-    else if(setRow == 8 && dir && pend.full){
+    else if(setRow == 10 && dir && pend.full){
       pend.resIdx = (pend.resIdx + dir + RES_COUNT) % RES_COUNT;
       p->setResolution(RES_MODES[pend.resIdx].w, RES_MODES[pend.resIdx].h);
       
     }
-    else if(setRow == 9 && enter){ pend.defaults(); p->setFullscreen(false);  }
+    else if(setRow == 11 && enter){ pend.defaults(); p->setFullscreen(false);  }
   } else if(setTab == 1){
     if(setRow == 0 && dir){ pend.volume = (int)clampf((float)pend.volume + dir * 5, 0, 100);  }
     else if(setRow == 1 && dir){ pend.sfxVol = (int)clampf((float)pend.sfxVol + dir * 5, 0, 100);  }
@@ -3822,10 +3863,8 @@ void Game::settingsInput(){
   } else {
     if(setRow == 0 && (enter || dir)){ pend.bob = !pend.bob;  }
     else if(setRow == 1 && (enter || dir)){ pend.crosshair = !pend.crosshair;  }
-    else if(setRow == 2 && dir){ pend.devScale = clampf(pend.devScale + dir * 0.05f, 0.70f, 1.60f);  }
-    else if(setRow == 3 && dir){ pend.battScale = clampf(pend.battScale + dir * 0.10f, 0.60f, 2.00f);  }
-    else if(setRow == 4 && (enter || dir)){ pend.showFps = !pend.showFps;  }
-    else if(setRow == 5 && enter){ pend.defaults();  }
+    else if(setRow == 2 && (enter || dir)){ pend.showFps = !pend.showFps;  }
+    else if(setRow == 3 && enter){ pend.defaults();  }
   }
 }
 
@@ -3950,7 +3989,9 @@ void Game::drawSettings(){
     float slider = -1.0f;
     bool toggle = false, isKey = false, pillOn = false;
     if(setTab == 0){
-      const char* lb[10] = { "QUALITY PRESET", "RENDER SCALE", "GUI SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "FULLSCREEN", "RESOLUTION", "RESET DEFAULTS" };
+      const char* lb[12] = { "QUALITY PRESET", "RENDER SCALE", "GUI SCALE", "DEVICE SIZE", "POWER BAR SIZE",
+                             "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "FULLSCREEN",
+                             "RESOLUTION", "RESET DEFAULTS" };
       label = lb[r];
       if(r == 0) snprintf(val, sizeof val, "%s", PRESET_NAMES[pend.preset]);
       else if(r == 1){ snprintf(val, sizeof val, "%d%%", (int)(pend.scale * 100 + 0.5f)); slider = (pend.scale - 0.40f) / 0.60f; }
@@ -3958,12 +3999,14 @@ void Game::drawSettings(){
         if(pend.uiAuto) snprintf(val, sizeof val, "AUTO %d%%", (int)(uiScaleNow() * 100.0f + 0.5f));
         else { snprintf(val, sizeof val, "%d%%", (int)(pend.uiScale * 100 + 0.5f)); slider = (pend.uiScale - 0.75f) / 0.75f; }
       }
-      else if(r == 3){ snprintf(val, sizeof val, "%d m", (int)(pend.fogFar + 0.5f)); slider = (pend.fogFar - 16.0f) / 44.0f; }
-      else if(r == 4){ snprintf(val, sizeof val, "%d deg", (int)(pend.fov + 0.5f)); slider = (pend.fov - 60.0f) / 40.0f; }
-      else if(r == 5){ snprintf(val, sizeof val, "%d%%", (int)(pend.brightness * 100 + 0.5f)); slider = (pend.brightness - 0.50f) / 1.30f; }
-      else if(r == 6){ toggle = true; snprintf(val, sizeof val, "%s", pend.aa ? "ON" : "OFF"); }
-      else if(r == 7){ toggle = true; snprintf(val, sizeof val, "%s", pend.full ? "ON" : "OFF"); }
-      else if(r == 8){
+      else if(r == 3){ snprintf(val, sizeof val, "%d%%", (int)(pend.devScale * 100.0f + 0.5f)); slider = (pend.devScale - 0.70f) / 0.90f; }
+      else if(r == 4){ snprintf(val, sizeof val, "%d%%", (int)(pend.battScale * 100.0f + 0.5f)); slider = (pend.battScale - 0.60f) / 1.40f; }
+      else if(r == 5){ snprintf(val, sizeof val, "%d m", (int)(pend.fogFar + 0.5f)); slider = (pend.fogFar - 16.0f) / 44.0f; }
+      else if(r == 6){ snprintf(val, sizeof val, "%d deg", (int)(pend.fov + 0.5f)); slider = (pend.fov - 60.0f) / 40.0f; }
+      else if(r == 7){ snprintf(val, sizeof val, "%d%%", (int)(pend.brightness * 100 + 0.5f)); slider = (pend.brightness - 0.50f) / 1.30f; }
+      else if(r == 8){ toggle = true; snprintf(val, sizeof val, "%s", pend.aa ? "ON" : "OFF"); }
+      else if(r == 9){ toggle = true; snprintf(val, sizeof val, "%s", pend.full ? "ON" : "OFF"); }
+      else if(r == 10){
         if(pend.full) snprintf(val, sizeof val, "%s  %dx%d", RES_MODES[pend.resIdx].label, RES_MODES[pend.resIdx].w, RES_MODES[pend.resIdx].h);
         else snprintf(val, sizeof val, "NEEDS FULLSCREEN");
       }
@@ -4000,13 +4043,11 @@ void Game::drawSettings(){
         else snprintf(val, sizeof val, "OFF");
       } else snprintf(val, sizeof val, "ENTER TO RESET");
     } else {
-      const char* lb[6] = { "HEAD BOB", "CROSSHAIR", "DEVICE SIZE", "POWER BAR SIZE", "SHOW FPS", "RESET DEFAULTS" };
+      const char* lb[4] = { "HEAD BOB", "CROSSHAIR", "SHOW FPS", "RESET DEFAULTS" };
       label = lb[r];
       if(r == 0){ toggle = true; snprintf(val, sizeof val, "%s", pend.bob ? "ON" : "OFF"); }
       else if(r == 1){ toggle = true; snprintf(val, sizeof val, "%s", pend.crosshair ? "ON" : "OFF"); }
-      else if(r == 2){ snprintf(val, sizeof val, "%d%%", (int)(pend.devScale * 100.0f + 0.5f)); slider = (pend.devScale - 0.70f) / 0.90f; }
-      else if(r == 3){ snprintf(val, sizeof val, "%d%%", (int)(pend.battScale * 100.0f + 0.5f)); slider = (pend.battScale - 0.60f) / 1.40f; }
-      else if(r == 4){ toggle = true; snprintf(val, sizeof val, "%s", pend.showFps ? "ON" : "OFF"); }
+      else if(r == 2){ toggle = true; snprintf(val, sizeof val, "%s", pend.showFps ? "ON" : "OFF"); }
       else snprintf(val, sizeof val, "ENTER TO RESET");
     }
     ui.textTracked(rowL + 10, y + 4, label, PXS(11.5f), 1.6f, sel ? 0.910f : 0.659f, sel ? 0.875f : 0.620f, sel ? 0.839f : 0.580f);
@@ -4097,7 +4138,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool controlsShot = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
   bool verifyFurniture = false, underBedShot = false, verifyBed = false, toastShot = false;
-  bool verifyZoom = false, verifyUse = false;
+  bool verifyZoom = false, verifyUse = false, verifyPack = false;
   int faceItemShot = -1;
   bool verifyStage5 = false, noteShot = false, mapShot = false, invShot = false, aaShot = false;
   bool verifyKeys = false, verifyBob = false, verifyPeek = false, verifyPeekEye = false, verifyPeekNear = false, peekShotOn = false;
@@ -4113,6 +4154,8 @@ int gameRun(Platform* p, int argc, char** argv){
   bool standSet = false; float standX = 0, standZ = 0, standYaw = 0;
   const char* dumpSteps = nullptr;
   const char* dumpCues = nullptr;
+  const char* dumpRingPath = nullptr;
+  bool verifyTimer = false;
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
   bool atNoteShot = false, atDoorShot = false, doorOpenShot = false;
   bool verifyInteract = false, verifyMap = false, verifyHunter = false, calmShot = false, mazeStatsShot = false;
@@ -4162,6 +4205,8 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--aa")) aaShot = true;
     else if(!strcmp(argv[i], "--dump-steps") && i + 1 < argc) dumpSteps = argv[++i];
     else if(!strcmp(argv[i], "--dump-cues") && i + 1 < argc) dumpCues = argv[++i];
+    else if(!strcmp(argv[i], "--dump-ring") && i + 1 < argc) dumpRingPath = argv[++i];
+    else if(!strcmp(argv[i], "--verify-timer")) verifyTimer = true;
     else if(!strcmp(argv[i], "--mouse") && i + 2 < argc){ mouseAt = true; mousePX = (float)atof(argv[++i]); mousePY = (float)atof(argv[++i]); }
     else if(!strcmp(argv[i], "--click")) clickAt = true;
     else if(!strcmp(argv[i], "--click2") && i + 2 < argc){ click2At = true; click2PX = (float)atof(argv[++i]); click2PY = (float)atof(argv[++i]); }
@@ -4184,6 +4229,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--toast-test")) toastShot = true;
     else if(!strcmp(argv[i], "--verify-zoom")) verifyZoom = true;
     else if(!strcmp(argv[i], "--verify-use")) verifyUse = true;
+    else if(!strcmp(argv[i], "--verify-pack")) verifyPack = true;
     else if(!strcmp(argv[i], "--face-item") && i + 1 < argc) faceItemShot = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--verify-bed")) verifyBed = true;
     else if(!strcmp(argv[i], "--verify-stage5")) verifyStage5 = true;
@@ -4231,6 +4277,28 @@ int gameRun(Platform* p, int argc, char** argv){
   if(dumpSteps){
     bool ok = g.audio.dumpFootsteps(dumpSteps);
     fprintf(stderr, "dump-steps: %s -> %s\n", ok ? "wrote" : "FAILED", dumpSteps);
+    return 0;
+  }
+  if(dumpRingPath){
+    bool ok = g.audio.dumpRing(dumpRingPath);
+    fprintf(stderr, "dump-ring: %s -> %s\n", ok ? "wrote" : "FAILED", dumpRingPath);
+    return 0;
+  }
+  if(verifyTimer){
+    g.startRun(true);
+    // the fuse ticks in updatePlayer, which is the per-frame world update during play
+    int before = g.audio.ringCount();
+    Can c; c.kind = 2; c.fuse = 0.50f; c.landed = true; c.t = 0.0f; c.y = 0.07f;
+    c.x = g.pos.x + 1.5f; c.z = g.pos.z;
+    g.cans.push_back(c);
+    float t = 0.0f, rangAt = -1.0f;
+    for(int i = 0; i < 250; i++){
+      g.updatePlayer(0.02f); t += 0.02f;
+      if(rangAt < 0.0f && g.audio.ringCount() > before) rangAt = t;
+    }
+    int afterFirst = g.audio.ringCount();
+    fprintf(stderr, "verify-timer: egg timer on the floor with a 0.50 s fuse rang at %.2f s of play, ring cue fired %d time(s) | %d s later fired again %d time(s) | cans in the world %d\n",
+            rangAt, afterFirst - before, (int)(t - rangAt), g.audio.ringCount() - afterFirst, (int)g.cans.size());
     return 0;
   }
   if(dumpCues){
@@ -4706,6 +4774,95 @@ int gameRun(Platform* p, int argc, char** argv){
     return 0;
   }
   for(int k = 0; k < 512; k++) p->in.mousePressed[k % 3] = false;
+  if(verifyPack){
+    g.startRun(true);
+    const int KINDS[4] = { IT_BATTERY, IT_BOTTLE, IT_FLASH, IT_ENERGY };
+    auto packN = [&](int n){ for(int i = 0; i < 4; i++) g.inv[i] = (i < n) ? KINDS[i] : -1; };
+    auto packStr = [&](){ char b[64]; snprintf(b, sizeof b, "%d %d %d %d", g.inv[0], g.inv[1], g.inv[2], g.inv[3]); return std::string(b); };
+    int pieces = 0, empties = 0, withItem = 0, beds = 0;
+    for(int i = 0; i < (int)g.roomItems.size(); i++){
+      if(g.roomItems[i].type == 4){ beds++; continue; }
+      pieces++;
+      if(g.roomItems[i].kind < 0) empties++; else withItem++;
+    }
+    fprintf(stderr, "verify-pack: %d pieces in this maze (%d beds skipped), %d empty, %d with an item\n",
+            pieces, beds, empties, withItem);
+
+    // A. an empty piece and room in the pack: this is the common search, 8 pieces in every 10
+    packN(0);
+    int aTried = 0, aOpened = 0, aAdded = 0, aClaimedItem = 0;
+    for(int i = 0; i < (int)g.roomItems.size(); i++){
+      if(g.roomItems[i].type == 4 || g.roomItems[i].kind >= 0 || g.roomItems[i].taken) continue;
+      aTried++;
+      if(g.takeRoomItem(i)){ aOpened++; if(g.inv[0] >= 0 || g.inv[1] >= 0 || g.inv[2] >= 0 || g.inv[3] >= 0) aClaimedItem++; }
+    }
+    for(int i = 0; i < 4; i++) if(g.inv[i] >= 0) aAdded++;
+    fprintf(stderr, "verify-pack A empty piece, empty pack: %d searched, %d opened, %d of those put something in the pack, pack after %s\n",
+            aTried, aOpened, aClaimedItem, packStr().c_str());
+
+    // B. a nearly full pack: three slots taken, one free, every piece in the maze, twice
+    int bTried = 0, bTaken = 0, bRefused = 0, bOpenedWhileRefused = 0, bLost = 0, bItems = 0;
+    for(int pass = 0; pass < 2; pass++){
+      for(int i = 0; i < (int)g.roomItems.size(); i++){ g.roomItems[i].taken = false; g.roomItems[i].open = false; }
+      packN(3);
+      for(int i = 0; i < (int)g.roomItems.size(); i++){
+        if(g.roomItems[i].type == 4) continue;
+        bTried++;
+        bool hadItem = g.roomItems[i].kind >= 0;
+        bool ok = g.takeRoomItem(i);
+        if(ok){ bTaken++; if(hadItem) bItems++; }
+        else {
+          bRefused++;
+          if(g.roomItems[i].open) bOpenedWhileRefused++;
+          if(hadItem && g.roomItems[i].taken) bLost++;      // refused and the item went anyway
+        }
+      }
+    }
+    fprintf(stderr, "verify-pack B three of four slots full, one free: %d searches, %d accepted (%d of them items, the rest empty pieces), %d refused, %d opened while refusing, %d items lost\n",
+            bTried, bTaken, bItems, bRefused, bOpenedWhileRefused, bLost);
+
+    // C. the suspect: all four slots full, every piece in the maze, three passes over the lot
+    int cTried = 0, cTaken = 0, cRefused = 0, cOpenedWhileRefused = 0, cLost = 0, cItems = 0;
+    for(int pass = 0; pass < 3; pass++){
+      for(int i = 0; i < (int)g.roomItems.size(); i++){ g.roomItems[i].taken = false; g.roomItems[i].open = false; }
+      packN(4);
+      for(int i = 0; i < (int)g.roomItems.size(); i++){
+        if(g.roomItems[i].type == 4) continue;
+        cTried++;
+        bool hadItem = g.roomItems[i].kind >= 0;
+        bool ok = g.takeRoomItem(i);
+        if(ok){ cTaken++; if(hadItem) cItems++; }
+        else {
+          cRefused++;
+          if(g.roomItems[i].open) cOpenedWhileRefused++;
+          if(hadItem && g.roomItems[i].taken) cLost++;
+        }
+      }
+    }
+    fprintf(stderr, "verify-pack C full pack: %d searches over 3 passes, %d accepted (%d of them items, the rest empty pieces), %d refused, %d opened while refusing, %d items lost, pack holds %s\n",
+            cTried, cTaken, cItems, cRefused, cOpenedWhileRefused, cLost, packStr().c_str());
+
+    // D. the real search flow, through updatePlayer, with a full pack and with three of four
+    auto realSearch = [&](int fill){
+      int idx = -1;
+      for(int i = 0; i < (int)g.roomItems.size(); i++)
+        if(g.roomItems[i].kind >= 0 && !g.roomItems[i].taken){ idx = i; break; }
+      if(idx < 0) return std::string("no piece with an item");
+      g.roomItems[idx].open = false; g.roomItems[idx].taken = false;
+      packN(fill);
+      g.searchIdx = idx; g.searchT = 1.19f; g.searchX = g.pos.x; g.searchZ = g.pos.z;
+      g.updatePlayer(0.02f);
+      g.updatePlayer(0.02f);
+      char b[160];
+      snprintf(b, sizeof b, "%d of 4 full: returned, piece shut=%d item inside=%d pack %s",
+               fill, g.roomItems[idx].open ? 0 : 1, g.roomItems[idx].taken ? 0 : 1, packStr().c_str());
+      return std::string(b);
+    };
+    fprintf(stderr, "verify-pack D real search: %s | %s | %s\n",
+            realSearch(4).c_str(), realSearch(3).c_str(), realSearch(0).c_str());
+    fprintf(stderr, "verify-pack: finished without a crash\n");
+    return 0;
+  }
   if(verifyZoom){
     g.startRun(true);
     const float step = 1.0f / 60.0f;
@@ -4795,8 +4952,8 @@ int gameRun(Platform* p, int argc, char** argv){
     g.updatePlayer(0.02f);
     p->in.mousePressed[0] = false;
     int outAgain = g.hidden ? 0 : 1;
-    fprintf(stderr, "verify-bed: bed at (%.1f,%.1f) facing (%.0f,%.0f) | standing+use hides him=%d | crouch eye=%.2f then use hides him=%d | under eye=%.2f offset from the bed %.2f m | chasing hunter kept the chase %d ticks then state=%d (gave up after %.1fs) | out again on a second use=%d\n",
-            bx, bz, fx, fz, standingHid, crouchEye, crouchHid, underEye,
+    fprintf(stderr, "verify-bed: bed at (%.1f,%.1f) facing (%.0f,%.0f) | one left click while standing hides him=%d | crouching first, click hides him=%d (eye %.2f) | under eye=%.2f offset from the bed %.2f m | chasing hunter kept the chase %d ticks then state=%d (gave up after %.1fs) | out again on a second click=%d\n",
+            bx, bz, fx, fz, standingHid, crouchHid, crouchEye, underEye,
             std::sqrt(offX * offX + offZ * offZ), chaseKept, g.monsters.empty() ? -1 : g.monsters[0].state, gaveUpAfter, outAgain);
     return 0;
   }
