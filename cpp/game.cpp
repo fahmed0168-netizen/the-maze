@@ -5,6 +5,7 @@
 #include "ui.h"
 #include "audio.h"
 #include "objmodel.h"
+#include "skelmodel.h"
 #include "settings.h"
 #include "stb_image.h"
 #include <glad/gl.h>
@@ -113,6 +114,7 @@ static void generateMaze(Maze& m, uint32_t seed){
 // ---------------------------------------------------------------- textures
 static GLuint texFromPixels(int w, int h, const unsigned char* px);
 static std::string g_assetRoot = "";
+static bool g_calmShot = false;   // screenshot only: holds the hunters in their patrol state
 static GLuint texFromFile(const char* rel, GLuint fallback){
   if(g_assetRoot.empty() && rel == nullptr) return fallback;
   std::string path = g_assetRoot + rel;
@@ -374,6 +376,8 @@ struct Game {
   float winT = 0;
   Audio audio;
   ObjMesh monMesh[3];
+  SkelModel skelHunter;      // CC0 KayKit skeleton, skinned on the CPU
+  GLuint hunterTex = 0;
   ObjMesh mKey, mDoor, mBattery, mCan, mGrate, mKeypad, mNote;   // CC0 prop models
   float propT = 0.0f;      // clock for the prop animation
   float doorAnim = 0.0f;   // 0 shut, 1 fully swung open
@@ -917,7 +921,7 @@ void Game::updateGame(float dt){
     int mcx = (int)(mn.x / CELL), mcz = (int)(mn.z / CELL);
     float dx = pos.x - mn.x, dz = pos.z - mn.z;
     float dist = std::sqrt(dx * dx + dz * dz);
-    bool sees = !hidden && dist < d.vision && losClear(maze, mcx, mcz, pcx, pcz);
+    bool sees = !hidden && !g_calmShot && dist < d.vision && losClear(maze, mcx, mcz, pcx, pcz);
     if(sees){
       mn.state = 1; mn.unseenT = 0.0f; mn.pauseT = 0.0f;
       mn.lastSeenX = pos.x; mn.lastSeenZ = pos.z;
@@ -1211,7 +1215,21 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     };
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
     glUniform3f(uTintCol, monTint[mi][0], monTint[mi][1], monTint[mi][2]);
-    if(om.ok){
+    if(mi == 0 && skelHunter.ok){
+      // the skeleton hunter: a real rigged mesh, walked by its own clips
+      int ai = (mn.state == 1) ? skelHunter.animIndex("Running_A")
+             : (mn.pauseT > 0.0f ? skelHunter.animIndex("Idle") : skelHunter.animIndex("Walking_A"));
+      float rate = (mn.state == 1) ? 1.15f : 1.0f;
+      skelSkin(skelHunter, ai, mn.animT * rate);
+      float s = 1.95f / skelHunter.height;
+      Mat4 m = modelForRot(mn.x, -skelHunter.minY * s, mn.z, s, mn.yaw);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glBindTexture(GL_TEXTURE_2D, hunterTex);
+      glBindVertexArray(skelHunter.vao);
+      glDrawElements(GL_TRIANGLES, skelHunter.indexCount, GL_UNSIGNED_INT, (void*)0);
+      glBindVertexArray(cubeVao);
+      glBindTexture(GL_TEXTURE_2D, wallTex);
+    } else if(om.ok){
       float s = 1.95f / om.height;
       float bob = std::sin(mn.animT * 7.0f) * 0.06f;
       Mat4 m = modelForRot(mn.x, -om.minY * s + bob, mn.z, s, mn.yaw + 3.14159265f);
@@ -1522,7 +1540,7 @@ void Game::drawHud(){
         ui.text(bx + 172, y, tb, 1.2f, st.bestSet[i] ? 0.92f : 0.36f, st.bestSet[i] ? 0.72f : 0.36f, st.bestSet[i] ? 0.36f : 0.40f);
       }
     }
-    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.7.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
+    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.8.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 44, "SELECT MODE", 2.2f, 6.0f, 0.88f, 0.85f, 0.81f);
@@ -1965,6 +1983,8 @@ void Game::init(Platform* pl){
   objLoad(g_assetRoot + "assets/models/skeleton.obj", monMesh[0]);
   objLoad(g_assetRoot + "assets/models/bat.obj", monMesh[1]);
   objLoad(g_assetRoot + "assets/models/slime.obj", monMesh[2]);
+  skelLoad(g_assetRoot + "assets/models/hunter.skel", skelHunter);
+  hunterTex = texFromFile("assets/models/hunter.png", metalTex);
   usedAssets = (g_assetRoot.size() > 0);
   ui.loadFont((g_assetRoot + "assets/font.ttf").c_str());
   if(!getenv("MAZE_NO_AUDIO")) audio.init((g_assetRoot + "assets/audio").c_str());
@@ -2145,7 +2165,7 @@ int gameRun(Platform* p, int argc, char** argv){
   const char* dumpCues = nullptr;
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
   bool atNoteShot = false, atDoorShot = false, doorOpenShot = false;
-  bool verifyInteract = false, verifyMap = false, verifyHunter = false;
+  bool verifyInteract = false, verifyMap = false, verifyHunter = false, calmShot = false;
   bool click2At = false; float click2PX = 0, click2PY = 0;
   float uiScaleOverride = -1.0f;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
@@ -2173,6 +2193,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-interact")) verifyInteract = true;
     else if(!strcmp(argv[i], "--verify-map")) verifyMap = true;
     else if(!strcmp(argv[i], "--verify-hunter")) verifyHunter = true;
+    else if(!strcmp(argv[i], "--hunter-calm")){ calmShot = true; g_calmShot = true; }
     else if(!strcmp(argv[i], "--seed") && i + 1 < argc) seedOverride = (uint32_t)strtoul(argv[++i], nullptr, 10);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
