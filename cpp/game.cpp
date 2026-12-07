@@ -462,8 +462,24 @@ struct Game {
   float stepT = 0.0f;
   bool usedAssets = false;
   float uiTime = 0.0f;        // clock for the css-style motion (shine sweep, blinking warning)
+  // css animation state, one value per animated element
+  std::vector<float> animV;
+  float animStep(int id, bool target, float rate);
+  int transFrom = -1, transTo = -1;      // screen slide: .slideOutUp / .slideInUp
+  float transT = 0.0f, transDur = 0.9f;
+  bool transUp = true;
+  float tabAnimX = -1.0f, tabAnimW = 0.0f;   // .tab underline slide
+  bool tabSlideHold = false;                 // freeze the underline mid-slide for a capture
+  bool uiTimeFreeze = false;                 // hold the motion clock so a capture lands mid-animation
+  float shinePhaseOverride = -1.0f;          // freeze-frame of the .btn::before sweep for a capture
+  float battShown = 1.0f;                    // #batteryBar width .2s / background .3s
+  const char* shineId = nullptr;             // .btn::before one-shot sweep
+  float shineStart = -9.0f;
+  void goScreen(int to, bool up);
+  void drawScreenState(float W, float H);
+  void drawBootLayers(float W, float H);
   float loadT = 0.25f;        // boot splash, as #loadingScreen
-  float fadeT = 0.55f;        // the black #fader fading out after boot
+  float fadeT = 1.1f;         // the black #fader fading out after boot
 
   void init(Platform* pl);
   void buildWorld(uint32_t seed);
@@ -497,7 +513,7 @@ struct Game {
   // v3 chrome widgets, one per element the browser build styles
   void cardBox(float x, float y, float w, float h, float a = 1.0f);
   void panelBox(float x, float y, float w, float h);
-  void paperBox(float x, float y, float w, float h);
+  void paperBox(float x, float y, float w, float h, float tilt = 0.0f);
   void statChip(float x, float y, float w, const char* val, const char* lab);
   bool btn3(float cx, float y, float w, const char* label, const char* sub, int kind, bool hot = false);
   void meterBar(float x, float y, float w, float h, float t, float r, float g, float b);
@@ -1521,6 +1537,23 @@ void Game::glow(float cx, float cy, float rad, float r, float g, float b, float 
 
 
 // ---------------------------------------------------------------------------
+// css motion: eased 0..1 values per element, and the screen slide
+// ---------------------------------------------------------------------------
+float Game::animStep(int id, bool target, float rate){
+  if((int)animV.size() <= id) animV.resize((size_t)id + 1, 0.0f);
+  float& v = animV[(size_t)id];
+  float dt = clampf((float)p->dt, 0.0f, 0.1f);
+  float k = 1.0f - std::exp(-rate * dt);
+  v += ((target ? 1.0f : 0.0f) - v) * k;
+  return v;
+}
+
+void Game::goScreen(int to, bool up){
+  if(transTo >= 0) return;                 // one slide at a time, as in the web build
+  transFrom = state; transTo = to; transUp = up; transT = 0.0f;
+}
+
+// ---------------------------------------------------------------------------
 // v3 chrome: one helper per element the browser build styles in CSS
 // ---------------------------------------------------------------------------
 static void vgrad(UiBatch& ui, float x, float y, float w, float h,
@@ -1546,11 +1579,30 @@ void Game::panelBox(float x, float y, float w, float h){
   ui.quad(x + 1, y + 1, w - 2, 1, 1.0f, 1.0f, 1.0f, 0.04f);
 }
 
-void Game::paperBox(float x, float y, float w, float h){
+void Game::paperBox(float x, float y, float w, float h, float tilt){
   // #mapPaper / #notePaper: linear-gradient(170deg,#d9d0b6,#bcb29a)
-  ui.quad(x - 6, y + 12, w + 12, h, 0, 0, 0, 0.35f);
-  vgrad(ui, x, y, w, h, 0.851f, 0.816f, 0.714f, 0.737f, 0.698f, 0.604f, 1.0f, 72);
-  ui.frame(x, y, w, h, 1.0f, 0.416f, 0.376f, 0.314f, 1.0f);
+  // #notePaper also carries transform:rotate(-.8deg); tilt != 0 reproduces it band by band.
+  if(tilt == 0.0f){
+    ui.quad(x - 6, y + 12, w + 12, h, 0, 0, 0, 0.35f);
+    vgrad(ui, x, y, w, h, 0.851f, 0.816f, 0.714f, 0.737f, 0.698f, 0.604f, 1.0f, 72);
+    ui.frame(x, y, w, h, 1.0f, 0.416f, 0.376f, 0.314f, 1.0f);
+    return;
+  }
+  float cx = x + w * 0.5f, cy = y + h * 0.5f;
+  ui.quadRot(cx, cy + 12.0f, w + 12.0f, h, tilt, 0, 0, 0, 0.35f);
+  const int B = 24;
+  for(int i = 0; i < B; i++){
+    float t = ((float)i + 0.5f) / (float)B;
+    ui.quadRot(cx, y + h * t, w, h / (float)B + 1.0f, tilt,
+               0.851f + (0.737f - 0.851f) * t, 0.816f + (0.698f - 0.816f) * t, 0.714f + (0.604f - 0.714f) * t, 1.0f);
+  }
+  float t2 = tilt * 0.0174533f, c2 = std::cos(t2), s2 = std::sin(t2);
+  auto edge = [&](float ex, float ey, float ew, float eh){
+    float lx = ex - cx, ly = ey - cy;
+    ui.quadRot(cx + lx * c2 - ly * s2, cy + lx * s2 + ly * c2, ew, eh, tilt, 0.416f, 0.376f, 0.314f, 1.0f);
+  };
+  edge(cx, y, w, 1.0f); edge(cx, y + h, w, 1.0f);
+  edge(x, cy, 1.0f, h); edge(x + w, cy, 1.0f, h);
 }
 
 void Game::statChip(float x, float y, float w, const char* val, const char* lab){
@@ -1564,7 +1616,11 @@ void Game::statChip(float x, float y, float w, const char* val, const char* lab)
 bool Game::btn3(float cx, float y, float w, const char* label, const char* sub, int kind, bool hot){
   float h = (kind == 2) ? 38.0f : 46.0f;
   bool hov = hot || hit(cx - w * 0.5f, y, w, h);
-  float x = cx - w * 0.5f, yy = y - (hov ? 1.0f : 0.0f);
+  bool pressed = hov && p->in.mouse[0];
+  // .btn transition: transform .16s, color .16s, border-color .16s, box-shadow .2s
+  float hv = animStep(1000 + (int)(((size_t)label >> 3) % 200), hov, 14.0f);
+  float lift = hv * 1.0f - (pressed ? 2.0f : 0.0f);
+  float x = cx - w * 0.5f, yy = y - lift;
   bool click = clickNow && hit(cx - w * 0.5f, y, w, h);
   if(kind == 1){        // .btn.primary
     vgrad(ui, x, yy, w, h, 0.361f, 0.235f, 0.071f, 0.086f, 0.059f, 0.031f, 0.96f, 10);
@@ -1573,26 +1629,30 @@ bool Game::btn3(float cx, float y, float w, const char* label, const char* sub, 
   } else {              // .btn
     vgrad(ui, x, yy, w, h, 0.075f, 0.106f, 0.133f, 0.027f, 0.043f, 0.059f, 0.95f, 10);
   }
-  if(hov){
-    for(int k = 5; k >= 1; k--) ui.frame(x - (float)k, yy - (float)k, w + 2.0f * k, h + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.042f * (float)k);
-    // .btn::before: a skewed highlight that sweeps across on hover
-    float t = fmodf(uiTime * 0.9f, 1.4f) / 1.4f;
-    float bx = x - w * 0.35f + t * w * 1.7f;
-    for(int i = 0; i < 12; i++){
-      float u = (float)i / 11.0f, a = (1.0f - std::fabs(u - 0.5f) * 2.0f) * 0.10f;
-      float qx = bx + u * w * 0.20f, qw = w * 0.021f;
-      if(qx < x) { qw -= (x - qx); qx = x; }
-      if(qx + qw > x + w) qw = x + w - qx;
-      if(qw > 0.0f) ui.quad(qx, yy, qw, h, 1.0f, 1.0f, 1.0f, a);
+  if(hv > 0.01f){
+    for(int k = 5; k >= 1; k--) ui.frame(x - (float)k, yy - (float)k, w + 2.0f * k, h + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.042f * (float)k * hv);
+    // .btn::before: one .45 s sweep across the button each time the pointer arrives
+    if(hov && shineId != label){ shineId = label; shineStart = uiTime; }
+    float sp = (shinePhaseOverride >= 0.0f) ? shinePhaseOverride : (uiTime - shineStart) / 0.45f;
+    if(sp >= 0.0f && sp < 1.0f){
+      float e = sp * sp * (3.0f - 2.0f * sp);          // ease
+      float bx = x - w * 0.35f + e * w * 1.7f;
+      for(int i = 0; i < 12; i++){
+        float u = (float)i / 11.0f, a = (1.0f - std::fabs(u - 0.5f) * 2.0f) * 0.11f;
+        float qx = bx + u * w * 0.20f, qw = w * 0.021f;
+        if(qx < x){ qw -= (x - qx); qx = x; }
+        if(qx + qw > x + w) qw = x + w - qx;
+        if(qw > 0.0f) ui.quad(qx, yy, qw, h, 1.0f, 1.0f, 1.0f, a);
+      }
     }
-  }
-  float br = (kind == 1) ? (hov ? 0.980f : 0.788f) : (kind == 2 ? (hov ? AMB_R : 0.106f) : (hov ? AMB_R : BOR_R));
-  float bg = (kind == 1) ? (hov ? 0.720f : 0.541f) : (kind == 2 ? (hov ? AMB_G : 0.153f) : (hov ? AMB_G : BOR_G));
-  float bb = (kind == 1) ? (hov ? 0.300f : 0.180f) : (kind == 2 ? (hov ? AMB_B : 0.192f) : (hov ? AMB_B : BOR_B));
+  } else if(shineId == label) shineId = nullptr;
+  float br = (kind == 1) ? (0.788f + 0.192f * hv) : (kind == 2 ? (0.106f + (AMB_R - 0.106f) * hv) : (BOR_R + (AMB_R - BOR_R) * hv));
+  float bg = (kind == 1) ? (0.541f + 0.179f * hv) : (kind == 2 ? (0.153f + (AMB_G - 0.153f) * hv) : (BOR_G + (AMB_G - BOR_G) * hv));
+  float bb = (kind == 1) ? (0.180f + 0.120f * hv) : (kind == 2 ? (0.192f + (AMB_B - 0.192f) * hv) : (BOR_B + (AMB_B - BOR_B) * hv));
   ui.frame(x, yy, w, h, 1.0f, br, bg, bb, 1.0f);
-  float tr = (kind == 1) ? (hov ? 1.0f : 0.976f) : (kind == 2 ? (hov ? 1.0f : 0.541f) : (hov ? 1.0f : 0.761f));
-  float tg = (kind == 1) ? (hov ? 0.969f : 0.910f) : (kind == 2 ? (hov ? 1.0f : 0.592f) : (hov ? 1.0f : 0.808f));
-  float tb = (kind == 1) ? (hov ? 0.918f : 0.831f) : (kind == 2 ? (hov ? 1.0f : 0.635f) : (hov ? 1.0f : 0.847f));
+  float tr = (kind == 1) ? (0.976f + 0.024f * hv) : (kind == 2 ? (0.541f + 0.459f * hv) : (0.761f + 0.239f * hv));
+  float tg = (kind == 1) ? (0.910f + 0.059f * hv) : (kind == 2 ? (0.592f + 0.408f * hv) : (0.808f + 0.192f * hv));
+  float tb = (kind == 1) ? (0.831f + 0.087f * hv) : (kind == 2 ? (0.635f + 0.365f * hv) : (0.847f + 0.153f * hv));
   float ls = (kind == 2) ? PXS(11.0f) : PXS(12.5f);
   float track = (kind == 2) ? 2.6f : 3.4f;
   if(sub && *sub){
@@ -1612,16 +1672,21 @@ void Game::meterBar(float x, float y, float w, float h, float t, float r, float 
 }
 
 void Game::togglePill(float x, float y, bool on){
-  // .tog: 64 px wide, amber when on
-  ui.quad(x, y, 64, 24, on ? 0.353f : 0.0f, on ? 0.216f : 0.0f, on ? 0.078f : 0.0f, on ? 1.0f : 0.45f);
-  ui.frame(x, y, 64, 24, 1.0f, on ? 0.541f : 0.239f, on ? 0.353f : 0.208f, on ? 0.149f : 0.239f, 1.0f);
-  ui.textTrackedCentered(x + 32, y + 7, on ? "ON" : "OFF", PXS(10.0f), 1.4f, on ? 1.0f : 0.482f, on ? 0.851f : 0.447f, on ? 0.627f : 0.412f);
+  // .tog: 64 px wide text pill, amber when on, colour transition .15s
+  float v = animStep(1600 + (int)((x * 0.37f + y * 1.7f)) % 240, on, 20.0f);
+  ui.quad(x, y, 64, 24, 0.353f * v, 0.216f * v, 0.078f * v, 0.45f + 0.55f * v);
+  ui.frame(x, y, 64, 24, 1.0f, 0.239f + (0.541f - 0.239f) * v, 0.208f + (0.353f - 0.208f) * v, 0.239f + (0.149f - 0.239f) * v, 1.0f);
+  ui.textTrackedCentered(x + 32, y + 7, on ? "ON" : "OFF", PXS(10.0f), 1.4f,
+                        0.482f + (1.0f - 0.482f) * v, 0.447f + (0.851f - 0.447f) * v, 0.412f + (0.627f - 0.412f) * v);
 }
 
 void Game::keyCell(float x, float y, float w, const char* txt, bool listening){
   // .keyCell, with the .listen pulse from the browser build
   ui.quad(x, y, w, 26, 0, 0, 0, 0.35f);
-  if(listening) for(int k = 3; k >= 1; k--) ui.frame(x - (float)k, y - (float)k, w + 2.0f * k, 26 + 2.0f * k, 1.0f, 0.753f, 0.224f, 0.169f, 0.10f * (float)k);
+  if(listening){
+    float ph = 0.5f + 0.5f * std::sin(uiTime * 3.927f);      // .8 s alternate -> 1.6 s period
+    for(int k = 3; k >= 1; k--) ui.frame(x - (float)k, y - (float)k, w + 2.0f * k, 26 + 2.0f * k, 1.0f, 0.753f, 0.224f, 0.169f, (0.02f + 0.14f * ph) * (float)k);
+  }
   ui.frame(x, y, w, 26, 1.0f, listening ? 0.753f : 0.239f, listening ? 0.224f : 0.208f, listening ? 0.169f : 0.239f, 1.0f);
   ui.textTrackedCentered(x + w * 0.5f, y + 8, txt, PXS(10.5f), 1.2f, listening ? 1.0f : 0.812f, listening ? 0.816f : 0.769f, listening ? 0.784f : 0.722f);
 }
@@ -1710,11 +1775,37 @@ void Game::drawHud(){
   int RW = p->width, RH = p->height;
   float W = (float)RW / st.uiScale, H = (float)RH / st.uiScale;
   ui.setScale(st.uiScale);
-  char buf[160];
   mouseX = (float)p->in.mx / st.uiScale; mouseY = (float)p->in.my / st.uiScale; clickNow = p->in.mousePressed[0];
   float udt = clampf((float)p->dt, 0.0f, 0.1f);
-  uiTime += udt;
-  if(loadT > 0.0f) loadT -= udt; else if(fadeT > 0.0f) fadeT -= udt * 0.9f;
+  if(!uiTimeFreeze) uiTime += udt;
+  if(loadT > 0.0f) loadT -= udt; else if(fadeT > 0.0f) fadeT -= udt;   // #fader: opacity 1.1s
+  // css screen slide: slideOutUp/Down .42 s, then slideInUp/Down .48 s, both 105% and fading
+  float slideY = 0.0f, slideA = 1.0f;
+  if(transTo >= 0){
+    const float OUT = 0.42f, IN = 0.48f;
+    transT += udt;
+    if(transT < OUT){
+      float k = transT / OUT; k = k * k * (3.0f - 2.0f * k);
+      slideY = (transUp ? -1.0f : 1.0f) * H * 1.05f * k;
+      slideA = 1.0f - k;
+    } else if(transT < OUT + IN){
+      if(state != transTo){ state = transTo; transFrom = -1; }
+      float k = (transT - OUT) / IN; k = 1.0f - (1.0f - k) * (1.0f - k);
+      slideY = (transUp ? 1.0f : -1.0f) * H * 1.05f * (1.0f - k);
+      slideA = k;
+    } else {
+      state = transTo; transTo = -1; slideY = 0.0f; slideA = 1.0f;
+    }
+  }
+  ui.offX = 0.0f; ui.offY = slideY; ui.mulA = slideA;
+  drawScreenState(W, H);
+  ui.offX = 0.0f; ui.offY = 0.0f; ui.mulA = 1.0f;
+  drawBootLayers(W, H);
+  ui.flush(p->width, p->height);
+}
+
+void Game::drawScreenState(float W, float H){
+  char buf[160];
   if(state == 0){
     screenBg(W, H, 1.0f);
     titleBlock(W * 0.5f, H * 0.085f, "THE MAZE", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
@@ -1728,9 +1819,9 @@ void Game::drawHud(){
       bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
       if(hov) menuSel = i;
       if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, menuSel == i && !hov)){
-        if(i == 0){ modeSel = 0; state = 9; }
-        else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; state = 6; }
-        else if(i == 2) state = 8;
+        if(i == 0){ modeSel = 0; goScreen(9, true); }
+        else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; goScreen(6, true); }
+        else if(i == 2) goScreen(8, true);
         else p->requestClose();
       }
     }
@@ -1746,7 +1837,7 @@ void Game::drawHud(){
       if(!any) snprintf(line, sizeof line, "NO BEST TIME YET");
       ui.textTrackedCentered(W * 0.5f, by + 4.0f * 56.0f + 26.0f, line, PXS(10.5f), 1.5f, 0.400f, 0.451f, 0.490f);
     }
-    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.11.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.12.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -1757,11 +1848,12 @@ void Game::drawHud(){
       bool locked = (i == 1);
       bool hov = !locked && hit(x, cy, cw, ch);
       if(hov) modeSel = i;
-      float lift = hov ? -4.0f : 0.0f;
-      if(hov) for(int k = 7; k >= 1; k--) ui.quad(x - (float)k * 2.0f, cy + lift - (float)k * 2.0f + 12.0f, cw + (float)k * 4.0f, ch + (float)k * 4.0f, 0, 0, 0, 0.04f);
+      float hv = animStep(1300 + i, hov, 12.0f);            // transform .18s / border .18s
+      float lift = -4.0f * hv;
+      if(hv > 0.01f) for(int k = 7; k >= 1; k--) ui.quad(x - (float)k * 2.0f, cy + lift - (float)k * 2.0f + 12.0f, cw + (float)k * 4.0f, ch + (float)k * 4.0f, 0, 0, 0, 0.04f * hv);
       vgrad(ui, x, cy + lift, cw, ch, 0.071f, 0.102f, 0.129f, 0.024f, 0.039f, 0.055f, locked ? 0.55f : 0.95f, 16);
-      ui.frame(x, cy + lift, cw, ch, 1.0f, hov ? AMB_R : BOR_R, hov ? AMB_G : BOR_G, hov ? AMB_B : BOR_B, locked ? 0.55f : 1.0f);
-      if(hov) for(int k = 5; k >= 1; k--) ui.frame(x - (float)k, cy + lift - (float)k, cw + 2.0f * k, ch + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.030f * (float)k);
+      ui.frame(x, cy + lift, cw, ch, 1.0f, BOR_R + (AMB_R - BOR_R) * hv, BOR_G + (AMB_G - BOR_G) * hv, BOR_B + (AMB_B - BOR_B) * hv, locked ? 0.55f : 1.0f);
+      if(hv > 0.01f) for(int k = 5; k >= 1; k--) ui.frame(x - (float)k, cy + lift - (float)k, cw + 2.0f * k, ch + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.030f * (float)k * hv);
       ui.textTracked(x + 24, cy + lift + 22, locked ? "UNDER CONSTRUCTION" : "FIND KEYS", locked ? PXS(15.0f) : PXS(19.0f), locked ? 2.4f : 3.6f,
                      locked ? 0.486f : 0.957f, locked ? 0.533f : 0.969f, locked ? 0.576f : 0.976f);
       if(locked){
@@ -1779,9 +1871,9 @@ void Game::drawHud(){
         for(int l = 0; l < 5; l++) ui.text(x + 24, cy + lift + 62 + l * 22, pl[l], PXS(11.5f), 0.545f, 0.604f, 0.659f);
       }
       ui.textTracked(x + 24, cy + lift + ch - 32, locked ? "LOCKED" : "PLAY", PXS(9.0f), 2.6f, AMB_R, AMB_G, AMB_B);
-      if(hov && clickNow){ buildPreview(); state = 3; }
+      if(hov && clickNow){ buildPreview(); }
     }
-    if(btn3(W * 0.5f, cy + ch + 36.0f, 230, "BACK", "", 2, false)) state = 0;
+    if(btn3(W * 0.5f, cy + ch + 36.0f, 230, "BACK", "", 2, false)) goScreen(0, false);
   } else if(state == 3){
     screenBg(W, H, 1.0f);
     static const char* SHORT[6] = { "no monster", "1 monster", "1 monster, faster", "1 monster, very fast", "2 monsters", "2 monsters, faster" };
@@ -1798,7 +1890,11 @@ void Game::drawHud(){
       if(hov && clickNow) diffSel = i;
       bool sel = (i == diffSel);
       ui.quad(x, y0, cw, 64, sel ? 0.204f : 0.063f, sel ? 0.133f : 0.090f, sel ? 0.039f : 0.051f, 0.92f);
-      ui.frame(x, y0, cw, 64, 1.0f, sel ? AMB_R : (hov ? 0.239f : 0.110f), sel ? AMB_G : (hov ? 0.345f : 0.157f), sel ? AMB_B : (hov ? 0.400f : 0.192f), 1.0f);
+      float dhv = animStep(1400 + i, hov, 18.0f);            // .diffCard transition .16s
+      ui.frame(x, y0, cw, 64, 1.0f,
+               sel ? AMB_R : 0.110f + (0.239f - 0.110f) * dhv,
+               sel ? AMB_G : 0.157f + (0.345f - 0.157f) * dhv,
+               sel ? AMB_B : 0.192f + (0.400f - 0.192f) * dhv, 1.0f);
       if(sel) for(int k = 4; k >= 1; k--) ui.frame(x - (float)k, y0 - (float)k, cw + 2.0f * k, 64 + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.040f * (float)k);
       ui.textTrackedCentered(x + cw * 0.5f, y0 + 9, DIFFS[i].label, PXS(11.0f), 2.0f, sel ? 1.0f : 0.812f, sel ? 0.953f : 0.851f, sel ? 0.874f : 0.886f);
       ui.textTrackedCentered(x + cw * 0.5f, y0 + 27, SHORT[i], PXS(9.0f), 1.0f, 0.443f, 0.502f, 0.549f);
@@ -1841,8 +1937,9 @@ void Game::drawHud(){
       float ay = sy + sh * 0.5f - 27.0f;
       bool hov = hit(ax, ay, 54, 54);
       ui.quad(ax, ay, 54, 54, 0.086f, 0.071f, 0.086f, hov ? 0.75f : 0.75f);
-      ui.frame(ax, ay, 54, 54, 1.0f, hov ? AMB_R : 0.239f, hov ? AMB_G : 0.208f, hov ? AMB_B : 0.239f, 1.0f);
-      ui.textCentered(ax + 27, ay + 16, side == 0 ? "<" : ">", PXS(20.0f), hov ? 1.0f : 0.718f, hov ? 1.0f : 0.678f, hov ? 1.0f : 0.643f);
+      float ahv = animStep(1500 + side, hov, 18.0f);         // .arrowBtn transition .16s
+      ui.frame(ax, ay, 54, 54, 1.0f, 0.239f + (AMB_R - 0.239f) * ahv, 0.208f + (AMB_G - 0.208f) * ahv, 0.239f + (AMB_B - 0.239f) * ahv, 1.0f);
+      ui.textCentered(ax + 27, ay + 16, side == 0 ? "<" : ">", PXS(20.0f), 0.718f + (1.0f - 0.718f) * ahv, 0.678f + (1.0f - 0.678f) * ahv, 0.643f + (1.0f - 0.643f) * ahv);
       if(hov && clickNow) diffSel = (diffSel + (side == 0 ? 5 : 1)) % 6;
     }
     // .diffMeta chips
@@ -1858,7 +1955,7 @@ void Game::drawHud(){
       float cy2 = sy + sh + 22.0f;
       for(int i = 0; i < 5; i++) statChip(cx0 + (float)i * (chipW + cgap), cy2, chipW, v[i], lab[i]);
       float ay2 = cy2 + 62.0f;
-      if(btn3(W * 0.5f - 130.0f, ay2, 240, "BACK", "", 2, false)) state = 9;
+      if(btn3(W * 0.5f - 130.0f, ay2, 240, "BACK", "", 2, false)) goScreen(9, false);
       if(btn3(W * 0.5f + 130.0f, ay2, 240, "ENTER THE MAZE", "", 1, false)) startRun(true);
     }
   } else if(state == 6){
@@ -1882,7 +1979,7 @@ void Game::drawHud(){
     }
     ui.text(px + 22, py + ph - 84, "Click a key in SETTINGS > CONTROLS to rebind it. Peek with the peek keys to lean around corners.", PXS(10.0f), 0.420f, 0.384f, 0.349f);
     ui.quad(px + 1, py + ph - 56, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
-    if(btn3(px + pw - 122, py + ph - 44, 100, "BACK", "", 2, false)) state = 0;
+    if(btn3(px + pw - 122, py + ph - 44, 100, "BACK", "", 2, false)) goScreen(0, false);
   } else if(state == 1 || state == 2){
     // #vignette: an inset shadow, banded here; #dangerVignette reddens as a hunter closes in
     {
@@ -1958,7 +2055,9 @@ void Game::drawHud(){
       snprintf(buf, sizeof buf, "%d%%", (int)(battery * 100.0f + 0.5f));
       ui.text(bx + 137.0f - ui.textWidth(buf, PXS(17.0f)), 18.0f, buf, PXS(17.0f), 0.894f, 0.851f, 0.804f);
       ui.quad(bx + 13, 44.0f, 124.0f, 4.0f, 0, 0, 0, 0.60f);
-      float bt = clampf(battery, 0.0f, 1.0f);
+      float udt2 = clampf((float)p->dt, 0.0f, 0.1f);
+      battShown += (clampf(battery, 0.0f, 1.0f) - battShown) * (1.0f - std::exp(-15.0f * udt2));  // width .2s
+      float bt = clampf(battShown, 0.0f, 1.0f);
       float br2 = bt > 0.5f ? 0.490f : (bt > 0.2f ? AMB_R : 0.850f);
       float bg2 = bt > 0.5f ? 0.702f : (bt > 0.2f ? AMB_G : 0.220f);
       float bb2 = bt > 0.5f ? 0.361f : (bt > 0.2f ? AMB_B : 0.180f);
@@ -1966,7 +2065,7 @@ void Game::drawHud(){
     }
     // #warnIcon: a blinking death's head while the lamp is nearly out
     if(battery < 0.15f){
-      float blink = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(uiTime * 9.0f));
+      float blink = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(uiTime * 6.2832f));   // .5 s alternate -> 1 s period
       ui.textCentered(W * 0.5f, 14.0f, "!", PXS(24.0f), 1.0f * blink, 0.231f * blink, 0.188f * blink);
     }
     if(st.showFps){
@@ -1990,8 +2089,11 @@ void Game::drawHud(){
     if(st.crosshair){
       bool hot = (nearNote >= 0 && !noteOpen && !hidden) || (nearVent && !enc.active) ||
                  (nearDoor && keysTaken >= keysNeeded && !doorOpen && !keypadOpen);
-      if(hot) ui.disc(W * 0.5f, H * 0.5f, 4.7f, 1.0f, 0.839f, 0.588f, 0.95f, 20);
-      else ui.disc(W * 0.5f, H * 0.5f, 2.5f, 1.0f, 0.871f, 0.788f, 0.75f, 18);
+      float hv = animStep(2001, hot, 20.0f);              // transform .15s
+      float cr = 2.5f * (1.0f + 0.9f * hv);
+      ui.disc(W * 0.5f, H * 0.5f, cr, 1.0f,
+              0.871f + (0.839f - 0.871f) * hv, 0.788f + (0.588f - 0.788f) * hv, 0.75f + (0.95f - 0.75f) * hv,
+              (int)(18 + 2 * hv));
     }
     // #peekCue
     if(std::fabs(lean) > 0.15f)
@@ -2026,11 +2128,11 @@ void Game::drawHud(){
       }
     }
     // ---- paper overlays: #noteOverlay, #mapOverlay, #keypadOverlay
-    ui.flush(RW, RH);
+    ui.flush(p->width, p->height);
     if(noteOpen && noteIdx >= 0){
       ui.quad(0, 0, (float)W, (float)H, 0, 0, 0, 0.72f);
       float pw2 = 460, ph2 = 330, pxx = (W - pw2) * 0.5f, pyy = (H - ph2) * 0.5f;
-      paperBox(pxx, pyy, pw2, ph2);
+      paperBox(pxx, pyy, pw2, ph2, -0.8f);
       const std::string& t = notes[noteIdx].text;
       float ly2 = pyy + 34.0f;
       size_t start = 0;
@@ -2044,7 +2146,7 @@ void Game::drawHud(){
       }
       ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 28.0f, "CLICK OR ESC - PUT IT DOWN", PXS(10.5f), 1.2f, 0.416f, 0.376f, 0.314f);
     }
-    ui.flush(RW, RH);
+    ui.flush(p->width, p->height);
     if(mapOpen){
       ui.quad(0, 0, (float)W, (float)H, 0, 0, 0, 0.78f);
       float msz = std::min((float)H - 190.0f, (float)W - 380.0f);
@@ -2065,7 +2167,7 @@ void Game::drawHud(){
       ui.disc(mx0 + (pos.x / CELL) * ps2 + ps2 * 0.5f, my0 + (pos.z / CELL) * ps2 + ps2 * 0.5f, std::max(2.5f, ps2 * 0.45f), 0.067f, 0.067f, 0.067f, 1.0f, 16);
       ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 26.0f, "TAB OR ESC - FOLD IT UP   -   YOU KEEP MOVING", PXS(10.5f), 1.2f, 0.416f, 0.376f, 0.314f);
     }
-    ui.flush(RW, RH);
+    ui.flush(p->width, p->height);
     if(keypadOpen){
       ui.quad(0, 0, (float)W, (float)H, 0, 0, 0, 0.80f);
       float pw2 = 260, ph2 = 400, pxx = (W - pw2) * 0.5f, pyy = (H - ph2) * 0.5f;
@@ -2102,7 +2204,7 @@ void Game::drawHud(){
       ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 28.0f, "ESC - STEP BACK", PXS(10.5f), 1.2f, 0.545f, 0.510f, 0.478f);
     }
     // ---- #breathOverlay
-    ui.flush(RW, RH);
+    ui.flush(p->width, p->height);
     if(enc.active){
       ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.01f, 0.01f, 0.45f);
       float ow = 400.0f, ox2 = W * 0.5f - ow * 0.5f, oy = H * 0.72f;
@@ -2117,7 +2219,7 @@ void Game::drawHud(){
     if(hidden && !enc.active)
       ui.textTrackedCentered(W * 0.5f, 18.0f, "HIDDEN", PXS(11.0f), 3.0f, 0.545f, 0.851f, 0.604f);
     // ---- #pauseMenu
-    ui.flush(RW, RH);
+    ui.flush(p->width, p->height);
     if(state == 2){
       screenBg(W, H, 1.0f);
       titleBlock(W * 0.5f, H * 0.10f, "PAUSED", "THE HUNTERS ARE STILL MOVING");
@@ -2166,7 +2268,10 @@ void Game::drawHud(){
       }
     }
   }
-  ui.flush(RW, RH);
+  ui.flush(p->width, p->height);
+}
+
+void Game::drawBootLayers(float W, float H){
   // #loadingScreen, then the #fader fading the menu in
   if(loadT > 0.0f){
     const int LB = 26;
@@ -2178,19 +2283,19 @@ void Game::drawHud(){
     ui.textTrackedCentered(W * 0.5f, H * 0.40f, "THE MAZE", PXS(52.0f), 12.5f, 0.933f, 0.953f, 0.965f);
     ui.textTrackedCentered(W * 0.5f, H * 0.52f, "LOADING", PXS(11.0f), 4.6f, 0.482f, 0.533f, 0.580f);
     ui.quad(W * 0.5f - 90.0f, H * 0.58f, 180.0f, 2.0f, 0.086f, 0.133f, 0.169f, 1.0f);
-    float bt = fmodf(uiTime * 0.85f, 1.1f) / 1.1f;
-    ui.quad(W * 0.5f - 90.0f - 72.0f + bt * 324.0f, H * 0.58f, 72.0f, 2.0f, AMB_R, AMB_G, AMB_B, 1.0f);
+    float bt = fmodf(uiTime, 1.1f) / 1.1f;
+    bt = bt < 0.5f ? 2.0f * bt * bt : 1.0f - 2.0f * (1.0f - bt) * (1.0f - bt);   // ease-in-out
+    ui.quad(W * 0.5f - 90.0f + (-1.10f + bt * 3.70f) * 72.0f, H * 0.58f, 72.0f, 2.0f, AMB_R, AMB_G, AMB_B, 1.0f);
   } else if(fadeT > 0.0f){
     ui.quad(0, 0, (float)W, (float)H, 0, 0, 0, clampf(fadeT, 0.0f, 1.0f));
   }
-  ui.flush(RW, RH);
 }
 
 void Game::buildPreview(){
   // the maze the difficulty screen shows is the maze the run uses
   runSeed = 0xC0FFEEu + (uint32_t)(time(nullptr) & 0xffff);
   buildWorld(runSeed);
-  state = 3;
+  goScreen(3, true);
 }
 
 void Game::startRun(bool keepMaze){
@@ -2458,17 +2563,31 @@ void Game::drawSettings(){
   const char* tabs[4] = { "GRAPHICS", "AUDIO", "CONTROLS", "GAMEPLAY" };
   ui.quad(px + 1, py + 49, pw - 2, 40, 0, 0, 0, 0.25f);
   {
-    float tx = px + 14;
+    float tx = px + 14, onX = tx + 18, onW = 100.0f;
+    float txa[4], twa[4];
     for(int i = 0; i < 4; i++){
       float tw = ui.trackedWidth(tabs[i], PXS(10.5f), 2.6f) + 36.0f;
-      bool hov = hit(tx, py + 49, tw, 40);
-      if(hov && clickNow){ setTab = i; setRow = 0; }
-      bool on = (setTab == i);
-      ui.textTracked(tx + 18, py + 62, tabs[i], PXS(10.5f), 2.6f,
-                     on ? 0.910f : (hov ? 0.765f : 0.482f), on ? 0.863f : (hov ? 0.722f : 0.447f), on ? 0.812f : (hov ? 0.678f : 0.412f));
-      if(on) ui.quad(tx + 18, py + 86, tw - 36, 2, 0.627f, 0.188f, 0.157f, 1.0f);
+      txa[i] = tx; twa[i] = tw;
       tx += tw + 2;
     }
+    onX = txa[setTab] + 18; onW = twa[setTab] - 36;
+    // .tab transition .15s: the underline slides between tabs instead of jumping
+    float k = 1.0f - std::exp(-20.0f * clampf((float)p->dt, 0.0f, 0.1f));
+    if(tabAnimX < -0.5f){ tabAnimX = onX; tabAnimW = onW; }
+    if(tabSlideHold){ tabAnimX = txa[0] + 18.0f + (onX - txa[0] - 18.0f) * 0.45f; tabAnimW = onW; }
+    tabAnimX += (onX - tabAnimX) * k; tabAnimW += (onW - tabAnimW) * k;
+    for(int i = 0; i < 4; i++){
+      float tw = twa[i], ttx = txa[i];
+      bool hov = hit(ttx, py + 49, tw, 40);
+      if(hov && clickNow){ setTab = i; setRow = 0; }
+      bool on = (setTab == i);
+      float tv = animStep(1200 + i, hov, 18.0f);
+      float r0 = on ? 0.910f : (0.482f + (0.765f - 0.482f) * tv);
+      float g0 = on ? 0.863f : (0.447f + (0.722f - 0.447f) * tv);
+      float b0 = on ? 0.812f : (0.412f + (0.678f - 0.412f) * tv);
+      ui.textTracked(ttx + 18, py + 62, tabs[i], PXS(10.5f), 2.6f, r0, g0, b0);
+    }
+    ui.quad(tabAnimX, py + 86, tabAnimW, 2, 0.627f, 0.188f, 0.157f, 1.0f);
   }
   ui.quad(px + 1, py + 89, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
   // .setRow rows
@@ -2556,7 +2675,7 @@ void Game::drawSettings(){
   ui.quad(px + 1, py + ph - 56, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
   if(btn3(px + pw - 240.0f, py + ph - 44.0f, 100, "BACK", "", 2, false)){ st.clampAll(); saveCfg(); state = settingsReturn; }
   if(btn3(px + pw - 350.0f, py + ph - 44.0f, 100, "RESET", "", 2, false)){ st.defaults(); p->setFullscreen(false); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
-  ui.flush(RW, RH);
+  ui.flush(p->width, p->height);
 }
 
 int gameRun(Platform* p, int argc, char** argv){
@@ -2578,6 +2697,8 @@ int gameRun(Platform* p, int argc, char** argv){
   bool click2At = false; float click2PX = 0, click2PY = 0;
   float uiScaleOverride = -1.0f;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
+  int transA = -1, transB = -1; float transP = 0.0f, uiTimeOverride = -1.0f; bool holdShot = false;
+  int rebindShot = -1, tabSlide = -1;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -2588,6 +2709,13 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--pause")) wantPause = true;
     else if(!strcmp(argv[i], "--look-down")) lookDown = true;
     else if(!strcmp(argv[i], "--diff-screen")) diffScreen = true;
+    else if(!strcmp(argv[i], "--trans") && i + 3 < argc){ transA = atoi(argv[++i]); transB = atoi(argv[++i]); transP = (float)atof(argv[++i]); }
+    else if(!strcmp(argv[i], "--hold")) holdShot = true;
+    else if(!strcmp(argv[i], "--no-fade")){ g.fadeT = 0.0f; g.loadT = 0.0f; }
+    else if(!strcmp(argv[i], "--shine") && i + 1 < argc) g.shinePhaseOverride = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--rebind") && i + 1 < argc) rebindShot = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--tab-slide") && i + 1 < argc) tabSlide = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--ui-time") && i + 1 < argc) uiTimeOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--near-monster")) nearMon = true;
     else if(!strcmp(argv[i], "--settings")) settingsShot = true;
     else if(!strcmp(argv[i], "--settings-tab") && i + 1 < argc) settingsTab = atoi(argv[++i]);
@@ -2644,7 +2772,17 @@ int gameRun(Platform* p, int argc, char** argv){
     fprintf(stderr, "dump-cues: %s -> %s\n", ok ? "wrote" : "FAILED", dumpCues);
     return 0;
   }
+  if(uiTimeOverride >= 0.0f){ g.uiTime = uiTimeOverride; g.uiTimeFreeze = true; }
+  if(transA >= 0){
+    // freeze a screen slide mid-flight for the capture
+    g.state = (transP < 0.42f) ? transA : transB;
+    g.transFrom = transA; g.transTo = transB;
+    g.transUp = (transB == 9 || transB == 3 || transB == 6 || transB == 8);
+    g.transT = transP;
+  }
   if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = 0; g.settingsReturn = 0; }
+  if(rebindShot >= 0){ g.state = 6; g.setTab = 2; g.setRow = 0; g.settingsReturn = 0; g.rebindAction = rebindShot; }
+  if(tabSlide >= 0){ g.state = 6; g.setTab = tabSlide; g.setRow = 0; g.settingsReturn = 0; g.tabSlideHold = true; }
   if(diffScreen) g.state = 3;
   if(modesShot) g.state = 9;
   if(controlsShot) g.state = 8;
@@ -3062,6 +3200,7 @@ int gameRun(Platform* p, int argc, char** argv){
     p->beginFrame();
     if(mouseAt){ p->in.mx = mousePX; p->in.my = mousePY; }
     if(clickAt && frame == 2) p->in.mousePressed[0] = true;
+    if(holdShot && frame >= 2) p->in.mouse[0] = true;
     if(click2At && frame == 5){ p->in.mx = click2PX; p->in.my = click2PY; p->in.mousePressed[0] = true; }
     if(p->in.pressed[KEY_F11] || (p->in.down[KEY_LALT] && p->in.pressed[KEY_ENTER])){
       p->setFullscreen(!p->fullscreen());
@@ -3078,22 +3217,22 @@ int gameRun(Platform* p, int argc, char** argv){
         else if(g.menuSel == 2) g.state = 8;
         else if(!p->headless()) break;
       }
-      if(p->in.pressed[KEY_F1]) g.state = 8;
+      if(p->in.pressed[KEY_F1]) g.goScreen(8, true);
       if(p->in.pressed[KEY_ESC] && !p->headless()) break;
     } else if(g.state == 6){
       g.settingsInput();
     } else if(g.state == 8){
-      if(p->in.pressed[KEY_ESC] || p->in.pressed[KEY_ENTER]) g.state = 0;
+      if(p->in.pressed[KEY_ESC] || p->in.pressed[KEY_ENTER]) g.goScreen(0, false);
     } else if(g.state == 9){
       if(p->in.pressed[KEY_RIGHT] || p->in.pressed[KEY_D] || p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.modeSel = 1;
       if(p->in.pressed[KEY_LEFT] || p->in.pressed[KEY_A] || p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.modeSel = 0;
-      if(p->in.pressed[KEY_ENTER] && g.modeSel == 0){ g.buildPreview(); g.state = 3; }
+      if(p->in.pressed[KEY_ENTER] && g.modeSel == 0){ g.buildPreview(); }
       if(p->in.pressed[KEY_ESC]) g.state = 0;
     } else if(g.state == 3){
       if(p->in.pressed[KEY_RIGHT] || p->in.pressed[KEY_D]) g.diffSel = (g.diffSel + 1) % 6;
       if(p->in.pressed[KEY_LEFT] || p->in.pressed[KEY_A]) g.diffSel = (g.diffSel + 5) % 6;
       if(p->in.pressed[KEY_ENTER]) g.startRun(true);
-      if(p->in.pressed[KEY_ESC]) g.state = 9;
+      if(p->in.pressed[KEY_ESC]) g.goScreen(9, false);
     } else if(g.state == 1){
       // the paper map is an overlay, not a pause: TAB folds it out and you keep playing
       if(p->in.pressed[KEY_TAB] && !g.keypadOpen && !g.noteOpen) g.mapOpen = !g.mapOpen;

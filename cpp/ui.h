@@ -53,6 +53,8 @@ struct UiBatch {
   std::vector<unsigned char> fontData;
   float s = 1.0f;   // GUI scale: everything is laid out on a virtual canvas and scaled here
   void setScale(float v){ s = (v > 0.05f) ? v : 1.0f; }
+  float offX = 0.0f, offY = 0.0f;   // whole-canvas offset, used by the css slide transitions
+  float mulA = 1.0f;                // whole-canvas alpha, for the slide fade
 
   void init(){
     prog = uiLink(
@@ -146,6 +148,17 @@ struct UiBatch {
   void frame(float x, float y, float w, float h, float th, float r, float g, float b, float a = 1.0f){
     quad(x, y, w, th, r, g, b, a); quad(x, y + h - th, w, th, r, g, b, a);
     quad(x, y, th, h, r, g, b, a); quad(x + w - th, y, th, h, r, g, b, a);
+  }
+  // a quad rotated about its own centre (the web build's transform:rotate(-.8deg) on the note)
+  void quadRot(float cx, float cy, float w, float h, float deg, float r, float g, float b, float a = 1.0f){
+    float t = deg * 0.0174533f, c = std::cos(t), sn = std::sin(t);
+    float hx = w * 0.5f, hy = h * 0.5f;
+    auto put = [&](float lx, float ly){
+      float px = lx * c - ly * sn, py = lx * sn + ly * c;
+      v.push_back(UiVert{cx + px, cy + py, r, g, b, a});
+    };
+    put(-hx, -hy); put(hx, -hy); put(hx, hy);
+    put(-hx, -hy); put(hx, hy); put(-hx, hy);
   }
   void disc(float cx, float cy, float rad, float r, float g, float b, float a = 1.0f, int seg = 36){
     for(int i = 0; i < seg; i++){
@@ -250,16 +263,17 @@ struct UiBatch {
   void flush(int W, int H){
     glDisable(GL_DEPTH_TEST); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     if(!v.empty()){
-      if(s != 1.0f) for(size_t i = 0; i < v.size(); i++){ v[i].x *= s; v[i].y *= s; }
+      if(s != 1.0f || mulA != 1.0f)
+        for(size_t i = 0; i < v.size(); i++){ v[i].x = (v[i].x + offX) * s; v[i].y = (v[i].y + offY) * s; v[i].a *= mulA; }
       glUseProgram(prog); glUniform2f(uRes, (float)W, (float)H);
       glBindVertexArray(vao); glBindBuffer(GL_ARRAY_BUFFER, vbo);
       glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(v.size() * sizeof(UiVert)), v.data(), GL_STREAM_DRAW);
       glDrawArrays(GL_TRIANGLES, 0, (GLsizei)v.size());
       glBindVertexArray(0); v.clear();
     }
-    if(s != 1.0f){
-      for(size_t i = 0; i < tv.size(); i++){ tv[i].x *= s; tv[i].y *= s; }
-      for(size_t i = 0; i < tvBig.size(); i++){ tvBig[i].x *= s; tvBig[i].y *= s; }
+    if(s != 1.0f || mulA != 1.0f){
+      for(size_t i = 0; i < tv.size(); i++){ tv[i].x = (tv[i].x + offX) * s; tv[i].y = (tv[i].y + offY) * s; tv[i].a *= mulA; }
+      for(size_t i = 0; i < tvBig.size(); i++){ tvBig[i].x = (tvBig[i].x + offX) * s; tvBig[i].y = (tvBig[i].y + offY) * s; tvBig[i].a *= mulA; }
     }
     auto drawText = [&](std::vector<UiTVert>& list, const UiFace& f){
       if(list.empty() || !f.ok) return;
