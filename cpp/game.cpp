@@ -860,7 +860,7 @@ void Game::drawHud(){
         ui.text(bx + 170, y, tb, 1.3f, st.bestSet[i] ? 0.92f : 0.40f, st.bestSet[i] ? 0.78f : 0.42f, st.bestSet[i] ? 0.42f : 0.46f);
       }
     }
-    ui.text(W - 250, H - 24, "THE MAZE - v3.1.0-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
+    ui.text(W - 250, H - 24, "THE MAZE - v3.1.2-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
   } else if(state == 3){
     ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
     ui.textCentered(W * 0.5f, 26, "SELECT DIFFICULTY", 2.2f, 0.85f, 0.88f, 0.92f);
