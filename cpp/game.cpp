@@ -304,6 +304,7 @@ struct Monster {
   float lastSeenX = 0, lastSeenZ = 0;
   float yaw = 0, animT = 0;
   float pauseT = 0, unseenT = 0;
+  int goalX = -1, goalZ = -1;   // the cell the current path leads to
 };
 
 struct Can { float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, spin = 0; bool landed = false; float t = 0; };
@@ -888,22 +889,33 @@ void Game::updateGame(float dt){
     // a hunter that reached its patrol target stands and listens for a moment
     if(mn.state == 0 && mn.pauseT > 0.0f){ mn.pauseT -= dt; continue; }
     mn.repathT -= dt;
-    if(mn.repathT <= 0 || mn.pathI >= (int)mn.path.size()){
-      mn.repathT = 0.45f;
-      int tx = pcx, tz = pcz;
-      if(mn.state == 0){
-        // patrol: pick a key cell or the exit as a destination
-        if(!keys.empty()){
-          int pick = (int)((mn.x + mn.z) * 7.0f) % (int)keys.size();
-          tx = (int)(keys[pick].x / CELL); tz = (int)(keys[pick].z / CELL);
+    int gtx = pcx, gtz = pcz;
+    if(mn.state == 2){ gtx = (int)(mn.lastSeenX / CELL); gtz = (int)(mn.lastSeenZ / CELL); }
+    bool exhausted = (mn.pathI >= (int)mn.path.size());
+    if(mn.state == 0){
+      // patrol: one destination at a time; on arrival stand and listen, then pick another
+      if(exhausted){
+        if(!mn.path.empty()){
+          mn.pauseT = d.pauseMin + ((float)(rand() % 1000) / 1000.0f) * (d.pauseMax - d.pauseMin);
+          mn.path.clear();
+          mn.pathI = 0;
+          mn.goalX = mn.goalZ = -1;
         }
-      } else if(mn.state == 2){
-        tx = (int)(mn.lastSeenX / CELL); tz = (int)(mn.lastSeenZ / CELL);
+        if(mn.pauseT > 0.0f) continue;
+        int pick = keys.empty() ? -1 : (int)(rand() % (int)keys.size());
+        if(pick >= 0){ gtx = (int)(keys[pick].x / CELL); gtz = (int)(keys[pick].z / CELL); }
+        else { gtx = maze.exitX; gtz = maze.exitZ; }
+        if(bfsPath(maze, mcx, mcz, gtx, gtz, mn.path)){
+          mn.pathI = mn.path.size() > 1 ? 1 : 0;   // skip the cell it is standing in
+          mn.goalX = gtx; mn.goalZ = gtz;
+        }
       }
-      bfsPath(maze, mcx, mcz, tx, tz, mn.path);
-      mn.pathI = 0;
-      if(mn.state == 0)
-        mn.pauseT = d.pauseMin + ((float)(rand() % 1000) / 1000.0f) * (d.pauseMax - d.pauseMin);
+    } else if(exhausted || mn.repathT <= 0.0f || gtx != mn.goalX || gtz != mn.goalZ){
+      mn.repathT = 0.45f;
+      if(bfsPath(maze, mcx, mcz, gtx, gtz, mn.path)){
+        mn.pathI = mn.path.size() > 1 ? 1 : 0;
+        mn.goalX = gtx; mn.goalZ = gtz;
+      }
     }
     float sp = (mn.state == 1 ? d.chase : d.patrol) * dt;
     if(mn.pathI < (int)mn.path.size()){
@@ -988,28 +1000,6 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     glDrawArrays(GL_TRIANGLES, 0, 36);
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
-  }
-  // first-person hands: a fist and forearm at the bottom right of the view
-  {
-    Vec3 fwd(-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch));
-    Vec3 rgt(std::cos(yaw), 0.0f, -std::sin(yaw));
-    Vec3 up = cross(rgt, fwd);
-    float sway = lean * 0.05f + std::sin(bobT) * 0.012f;
-    glBindTexture(GL_TEXTURE_2D, metalTex);
-    Vec3 fist = pos + fwd * 0.50f + rgt * (0.17f + sway) - up * 0.30f;
-    Mat4 mh = modelForRot(fist.x, fist.y, fist.z, 0.058f, yaw);
-    glUniformMatrix4fv(uModel, 1, GL_FALSE, mh.m);
-    glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.55f);
-    glUniform3f(uTintCol, 0.62f, 0.47f, 0.37f);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
-    Vec3 arm = pos + fwd * 0.30f + rgt * (0.13f + sway) - up * 0.40f;
-    Mat4 ma = modelForRot(arm.x, arm.y, arm.z, 0.046f, yaw);
-    glUniformMatrix4fv(uModel, 1, GL_FALSE, ma.m);
-    glUniform3f(uTintCol, 0.30f, 0.31f, 0.34f);
-    glDrawArrays(GL_TRIANGLES, 0, 36);
-    glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
-    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
-    glBindTexture(GL_TEXTURE_2D, wallTex);
   }
   // blob shadows under the hunters, so they read against the floor
   {
@@ -1301,15 +1291,17 @@ void Game::screenBg(int W, int H, float dim){
 }
 
 void Game::titleBlock(float cx, float y, const char* title, const char* sub){
-  for(int k = 5; k >= 1; k--) ui.textCentered(cx, y, title, 8.0f, 0.62f, 0.09f, 0.09f, 0.055f * (float)k);
-  ui.textCentered(cx, y, title, 8.0f, 0.95f, 0.91f, 0.87f);
-  ui.textTrackedCentered(cx, y + 74.0f, sub, 1.05f, 3.2f, 0.55f, 0.51f, 0.47f);
-  float ry = y + 112.0f;
+  float tw = ui.trackedWidth(title, 7.2f, 7.0f), tx = cx - tw * 0.5f;
+  for(int k = 5; k >= 1; k--) ui.textTracked(tx, y, title, 7.2f, 7.0f, 0.62f, 0.09f, 0.09f, 0.055f * (float)k);
+  ui.textTracked(tx, y, title, 7.2f, 7.0f, 0.95f, 0.91f, 0.87f);
+  ui.textTracked(tx + 1.4f, y, title, 7.2f, 7.0f, 0.95f, 0.91f, 0.87f, 0.80f);
+  ui.textTrackedCentered(cx, y + 96.0f, sub, 1.05f, 3.2f, 0.55f, 0.51f, 0.47f);
+  float ry = y + 128.0f;
   for(int i = 0; i < 64; i++){
     float t = (float)i / 63.0f, a = 1.0f - std::fabs(t - 0.5f) * 2.0f;
     ui.quad(cx - 96.0f + (float)i * 3.0f, ry, 3.2f, 1.5f, 0.10f + 0.39f * a, 0.04f + 0.09f * a, 0.04f + 0.09f * a, 1.0f);
   }
-  ui.quad(cx - 3.0f, ry - 3.0f, 6.0f, 6.0f, 0.75f, 0.22f, 0.17f, 1.0f);
+  ui.diamond(cx, ry, 0.75f, 0.22f, 0.17f, 1.0f, 4.5f);
 }
 
 bool Game::menuButton(float cx, float cy, float w, float h, const char* label, const char* sub, int kind, bool forceHot){
@@ -1355,7 +1347,7 @@ void Game::drawHud(){
   mouseX = (float)p->in.mx; mouseY = (float)p->in.my; clickNow = p->in.mousePressed[0];
   if(state == 0){
     screenBg(W, H, 1.0f);
-    titleBlock(W * 0.5f, H * 0.11f, "THE MAZE", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
+    titleBlock(W * 0.5f, H * 0.085f, "THE MAZE", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
     const char* items[3] = { "PLAY", "SETTINGS", "QUIT" };
     const char* subs[3] = { "PICK A MODE", "", "" };
     float bw = 300, bh = 54, by = H * 0.40f;
@@ -1385,7 +1377,7 @@ void Game::drawHud(){
         ui.text(bx + 172, y, tb, 1.2f, st.bestSet[i] ? 0.92f : 0.36f, st.bestSet[i] ? 0.72f : 0.36f, st.bestSet[i] ? 0.36f : 0.40f);
       }
     }
-    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.3.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
+    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.4.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 44, "SELECT MODE", 2.2f, 6.0f, 0.88f, 0.85f, 0.81f);
@@ -1549,11 +1541,11 @@ void Game::drawHud(){
       ui.textCentered(W * 0.5f, py + ph - 30, "CLICK OR ESC - PUT IT DOWN", 1.3f, 0.40f, 0.34f, 0.26f);
     }
     if(mapOpen){
-      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.78f);
-      float msz = std::min((float)H - 140.0f, (float)W - 320.0f);
+      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.30f);
+      float msz = std::min((float)H - 190.0f, (float)W - 380.0f);
       float ps2 = msz / (float)std::max(maze.W, maze.H);
       float mx0 = (W - maze.W * ps2) * 0.5f, my0 = 100.0f;
-      ui.quad(mx0 - 10, my0 - 10, maze.W * ps2 + 20, maze.H * ps2 + 20, 0.80f, 0.76f, 0.64f, 1.0f);
+      ui.quad(mx0 - 10, my0 - 10, maze.W * ps2 + 20, maze.H * ps2 + 20, 0.80f, 0.76f, 0.64f, 0.93f);
       for(int z = 0; z < maze.H; z++)
         for(int x = 0; x < maze.W; x++){
           if(maze.grid[maze.idx(x, z)] != 1) continue;
@@ -1563,7 +1555,7 @@ void Game::drawHud(){
         ui.quad(mx0 + (k.x / CELL) * ps2, my0 + (k.z / CELL) * ps2, ps2, ps2, 0.85f, 0.65f, 0.15f, 1.0f);
       ui.quad(mx0 + maze.exitX * ps2, my0 + maze.exitZ * ps2, ps2 * 1.5f, ps2 * 1.5f, 0.75f, 0.12f, 0.10f, 1.0f);
       ui.quad(mx0 + (pos.x / CELL) * ps2 - 2, my0 + (pos.z / CELL) * ps2 - 2, ps2 + 4, ps2 + 4, 0.10f, 0.20f, 0.55f, 1.0f);
-      ui.textCentered(W * 0.5f, H - 52, "TAB OR ESC - FOLD IT UP", 1.3f, 0.55f, 0.58f, 0.62f);
+      ui.textTrackedCentered(W * 0.5f, my0 + maze.H * ps2 + 20.0f, "TAB OR ESC - FOLD IT UP   -   YOU KEEP MOVING", 0.95f, 1.4f, 0.62f, 0.58f, 0.52f);
     }
     if(keypadOpen){
       ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.02f, 0.02f, 0.80f);
@@ -1605,7 +1597,7 @@ void Game::drawHud(){
     }
     if(state == 2){
       ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.025f, 0.035f, 0.84f);
-      titleBlock(W * 0.5f, H * 0.12f, "PAUSED", "THE HUNTERS ARE STILL MOVING");
+      titleBlock(W * 0.5f, H * 0.10f, "PAUSED", "THE HUNTERS ARE STILL MOVING");
       const char* pitems[4] = { "RESUME", "SETTINGS", "RESTART", "MAIN MENU" };
       for(int i = 0; i < 4; i++){
         float y = H * 0.40f + (float)i * 62.0f;
@@ -1811,6 +1803,7 @@ void Game::init(Platform* pl){
   objLoad(g_assetRoot + "assets/models/bat.obj", monMesh[1]);
   objLoad(g_assetRoot + "assets/models/slime.obj", monMesh[2]);
   usedAssets = (g_assetRoot.size() > 0);
+  ui.loadFont((g_assetRoot + "assets/font.ttf").c_str());
   if(!getenv("MAZE_NO_AUDIO")) audio.init((g_assetRoot + "assets/audio").c_str());
   cfgPath = g_assetRoot + "settings.cfg";
   if(!p->headless()) st.load(cfgPath);
@@ -1964,7 +1957,7 @@ void Game::drawSettings(){
     }
   }
   if(menuButton(W * 0.5f, H - 66, 200, 40, "BACK", "", 2)){ st.clampAll(); saveCfg(); state = settingsReturn; }
-  ui.textTrackedCentered(W * 0.5f, H - 16, "CLICK A ROW TO CHANGE IT  -  ESC TO GO BACK", 0.9f, 1.4f, 0.42f, 0.40f, 0.38f);
+  ui.textTrackedCentered(W * 0.5f, H - 96, "CLICK A ROW TO CHANGE IT  -  ESC TO GO BACK", 0.9f, 1.4f, 0.42f, 0.40f, 0.38f);
   ui.flush(W, H);
 }
 
@@ -1980,7 +1973,7 @@ int gameRun(Platform* p, int argc, char** argv){
   uint32_t seedOverride = 0; bool haveSeed = false;
   const char* dumpSteps = nullptr;
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
-  bool verifyInteract = false;
+  bool verifyInteract = false, verifyMap = false, verifyHunter = false;
   bool click2At = false; float click2PX = 0, click2PY = 0;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   for(int i = 1; i < argc; i++){
@@ -2003,6 +1996,8 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--click")) clickAt = true;
     else if(!strcmp(argv[i], "--click2") && i + 2 < argc){ click2At = true; click2PX = (float)atof(argv[++i]); click2PY = (float)atof(argv[++i]); }
     else if(!strcmp(argv[i], "--verify-interact")) verifyInteract = true;
+    else if(!strcmp(argv[i], "--verify-map")) verifyMap = true;
+    else if(!strcmp(argv[i], "--verify-hunter")) verifyHunter = true;
     else if(!strcmp(argv[i], "--seed") && i + 1 < argc) seedOverride = (uint32_t)strtoul(argv[++i], nullptr, 10);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
@@ -2265,6 +2260,77 @@ int gameRun(Platform* p, int argc, char** argv){
     return 0;
   }
   for(int k = 0; k < 512; k++) p->in.mousePressed[k % 3] = false;
+  if(verifyHunter){
+    g.diffSel = 2;
+    g.startRun(false);
+    // park the player far from the hunters so nothing ends the run, then let the world tick
+    g.pos.x = (g.maze.exitX + 0.5f) * CELL; g.pos.z = (g.maze.exitZ + 0.5f) * CELL;
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    fprintf(stderr, "verify-hunter: hunters=%d\n", (int)g.monsters.size());
+    for(size_t mi = 0; mi < g.monsters.size(); mi++){
+      Monster& mn = g.monsters[mi];
+      float x0 = mn.x, z0 = mn.z;
+      int st0 = mn.state;
+      int steps = 0, moving = 0;
+      for(int i2 = 0; i2 < 300; i2++){
+        float bx = mn.x, bz = mn.z;
+        g.updateGame(0.05f);
+        steps++;
+        if(std::fabs(mn.x - bx) + std::fabs(mn.z - bz) > 1e-4f) moving++;
+      }
+      float travelled = std::sqrt((mn.x - x0) * (mn.x - x0) + (mn.z - z0) * (mn.z - z0));
+      fprintf(stderr, "  hunter %d: state %d->%d moved %.2f m over %.1f s (%.2f m/s), frames moving %d/%d, pathLen=%d pathI=%d pauseT=%.2f repathT=%.2f\n",
+              (int)mi, st0, mn.state, travelled, steps * 0.05f, travelled / (steps * 0.05f), moving, steps,
+              (int)mn.path.size(), mn.pathI, mn.pauseT, mn.repathT);
+    }
+    // chase: drop a hunter down an open corridor from the player and see whether it closes
+    g.startRun(false);
+    if(!g.monsters.empty()){
+      Monster& mn = g.monsters[0];
+      int pcx = (int)std::floor(g.pos.x / CELL), pcz = (int)std::floor(g.pos.z / CELL);
+      int bx = -1, bz = -1, bestD = 99;
+      for(int dx = -4; dx <= 4; dx++) for(int dz = -4; dz <= 4; dz++){
+        if(!dx && !dz) continue;
+        int cx = pcx + dx, cz = pcz + dz;
+        if(g.solidAt((cx + 0.5f) * CELL, (cz + 0.5f) * CELL)) continue;
+        int sx = (dx > 0) - (dx < 0), sz = (dz > 0) - (dz < 0);
+        int ax = pcx, az = pcz; bool ok = true;
+        while(ax != cx || az != cz){ ax += sx; az += sz; if(g.solidAt((ax + 0.5f) * CELL, (az + 0.5f) * CELL)){ ok = false; break; } }
+        if(!ok) continue;
+        int d = std::abs(dx) + std::abs(dz);
+        if(d < bestD){ bestD = d; bx = cx; bz = cz; }
+      }
+      if(bx >= 0){
+        mn.x = (bx + 0.5f) * CELL; mn.z = (bz + 0.5f) * CELL;
+        mn.state = 1; mn.lastSeenX = g.pos.x; mn.lastSeenZ = g.pos.z;
+        mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1; mn.unseenT = 0; mn.repathT = 0;
+        float d0 = std::sqrt((g.pos.x - mn.x) * (g.pos.x - mn.x) + (g.pos.z - mn.z) * (g.pos.z - mn.z));
+        float closest = d0;
+        for(int i2 = 0; i2 < 60; i2++){
+          g.updateGame(0.05f);
+          float d = std::sqrt((g.pos.x - mn.x) * (g.pos.x - mn.x) + (g.pos.z - mn.z) * (g.pos.z - mn.z));
+          if(d < closest) closest = d;
+          if(g.state == 5) break;
+        }
+        fprintf(stderr, "  chase: gap %.2f m -> closest %.2f m in 3.0 s (hunterState %d, caught=%d)\n",
+                d0, closest, mn.state, g.state == 5 ? 1 : 0);
+      } else fprintf(stderr, "  chase: no open corridor found\n");
+    }
+    return 0;
+  }
+  if(verifyMap){
+    g.diffSel = 2;
+    g.startRun(false);
+    g.mapOpen = true;
+    Vec3 before = g.pos;
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    p->in.down[g.st.keys[A_FWD]] = true;
+    for(int i2 = 0; i2 < 24; i2++){ g.updatePlayer(0.05f); g.updateGame(0.05f); }
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    float moved = std::sqrt((g.pos.x - before.x) * (g.pos.x - before.x) + (g.pos.z - before.z) * (g.pos.z - before.z));
+    fprintf(stderr, "verify-map: state=%d mapStillOpen=%d movedWithMapOpen=%.2f m\n", g.state, g.mapOpen ? 1 : 0, moved);
+    return 0;
+  }
   if(verifyInteract){
     g.diffSel = 2;
     g.startRun(false);
@@ -2345,10 +2411,11 @@ int gameRun(Platform* p, int argc, char** argv){
       if(p->in.pressed[KEY_ENTER]) g.startRun(true);
       if(p->in.pressed[KEY_ESC]) g.state = 9;
     } else if(g.state == 1){
-      if(g.noteOpen || g.mapOpen || g.keypadOpen){
-        // paper overlays take the keys while they are open
+      // the paper map is an overlay, not a pause: TAB folds it out and you keep playing
+      if(p->in.pressed[KEY_TAB] && !g.keypadOpen && !g.noteOpen) g.mapOpen = !g.mapOpen;
+      if(g.mapOpen && p->in.pressed[KEY_ESC]){ g.mapOpen = false; p->in.pressed[KEY_ESC] = false; }
+      if(g.noteOpen || g.keypadOpen){
         if(g.noteOpen && (p->in.pressed[KEY_ESC] || p->in.pressed[KEY_E] || p->in.pressed[KEY_ENTER])) g.noteOpen = false;
-        if(g.mapOpen && (p->in.pressed[KEY_ESC] || p->in.pressed[KEY_TAB])) g.mapOpen = false;
         if(g.keypadOpen){
           for(int dk = 0; dk < 10; dk++)
             if(p->in.pressed['0' + dk] && g.keypadBuf.size() < 4) g.keypadBuf.push_back((char)('0' + dk));
@@ -2361,8 +2428,6 @@ int gameRun(Platform* p, int argc, char** argv){
             } else { g.keypadBuf.clear(); g.audio.lose(); g.toast("WRONG CODE"); }
           }
         }
-      } else if(p->in.pressed[KEY_TAB]){
-        g.mapOpen = true;
       } else {
       if(crouchHold) p->in.down[g.st.keys[A_CROUCH]] = true;
       if((inVent || encounterShot) && !g.vents.empty()){
@@ -2395,7 +2460,7 @@ int gameRun(Platform* p, int argc, char** argv){
     }
     {
       bool playing = (g.state == 1 || g.state == 2);
-      bool paper = (g.noteOpen || g.mapOpen || g.keypadOpen);
+      bool paper = (g.noteOpen || g.keypadOpen);
       p->setCursorVisible(!playing || paper || g.state == 2);
     }
     g.fps = (g.fps > 0.0f) ? (g.fps * 0.90f + (float)(1.0 / std::max(p->dt, 1e-4)) * 0.10f) : (float)(1.0 / std::max(p->dt, 1e-4));
