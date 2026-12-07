@@ -1,0 +1,87 @@
+#if defined(_WIN32)
+#include "platform.h"
+#include <windows.h>
+#define GLFW_INCLUDE_NONE
+#include <glad/gl.h>
+#include <GLFW/glfw3.h>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+
+static Input* g_in = nullptr;
+static GLFWwindow* g_win = nullptr;
+static std::string g_shot;
+
+static void keyCb(GLFWwindow*, int key, int, int action, int){
+  if(!g_in || key < 0 || key >= 512) return;
+  if(action == GLFW_PRESS){ g_in->down[key] = true; g_in->pressed[key] = true; }
+  else if(action == GLFW_RELEASE){ g_in->down[key] = false; }
+}
+static void mouseBtnCb(GLFWwindow*, int b, int action, int){
+  if(!g_in || b < 0 || b > 2) return;
+  if(action == GLFW_PRESS){ g_in->mouse[b] = true; g_in->mousePressed[b] = true; }
+  else if(action == GLFW_RELEASE){ g_in->mouse[b] = false; }
+}
+static void cursorCb(GLFWwindow*, double x, double y){
+  if(!g_in) return;
+  g_in->dx += x - g_in->mx; g_in->dy += y - g_in->my;
+  g_in->mx = x; g_in->my = y;
+}
+static void scrollCb(GLFWwindow*, double, double dy){ if(g_in) g_in->wheel += (int)dy; }
+
+struct GlfwPlatform : Platform {
+  std::string root;
+  const char* assetRoot() override { return root.c_str(); }
+  double last = 0;
+  bool init(int w, int h, const char* title) override {
+    { char buf[MAX_PATH]; DWORD n = GetModuleFileNameA(NULL, buf, MAX_PATH); if(n){ std::string f(buf, n); size_t sl = f.find_last_of("\\/"); root = (sl == std::string::npos) ? std::string() : f.substr(0, sl + 1); } }
+    width = w; height = h;
+    if(!glfwInit()){ fprintf(stderr, "glfwInit failed\n"); return false; }
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+    g_win = glfwCreateWindow(w, h, title, nullptr, nullptr);
+    if(!g_win){ fprintf(stderr, "window creation failed\n"); return false; }
+    glfwMakeContextCurrent(g_win);
+    glfwSwapInterval(1);
+    glfwSetKeyCallback(g_win, keyCb);
+    glfwSetMouseButtonCallback(g_win, mouseBtnCb);
+    glfwSetCursorPosCallback(g_win, cursorCb);
+    glfwSetScrollCallback(g_win, scrollCb);
+    glfwSetInputMode(g_win, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    g_in = &in;
+    last = glfwGetTime();
+    return true;
+  }
+  void* glProc(const char* name) override { return (void*)glfwGetProcAddress(name); }
+  void beginFrame() override {
+    in.newFrame();
+    glfwPollEvents();
+    double t = glfwGetTime();
+    dt = t - last; if(dt > 0.1) dt = 0.1; last = t;
+    int fbw = width, fbh = height;
+    glfwGetFramebufferSize(g_win, &fbw, &fbh);
+    width = fbw; height = fbh;
+  }
+  void endFrame() override {
+    if(!g_shot.empty()){ savePng(g_shot.c_str()); g_shot.clear(); }
+    glfwSwapBuffers(g_win);
+  }
+  bool alive() override { return g_win && !glfwWindowShouldClose(g_win); }
+  void screenshot(const char* path) override { g_shot = path; }
+  void savePng(const char* path){
+    std::vector<unsigned char> px((size_t)width * height * 4);
+    glReadBuffer(GL_BACK);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    std::vector<unsigned char> flip((size_t)width * height * 4);
+    for(int y = 0; y < height; y++)
+      memcpy(&flip[(size_t)y * width * 4], &px[(size_t)(height - 1 - y) * width * 4], (size_t)width * 4);
+    stbi_write_png(path, width, height, 4, flip.data(), width * 4);
+  }
+};
+Platform* createPlatform(int, char**){ return new GlfwPlatform(); }
+#endif

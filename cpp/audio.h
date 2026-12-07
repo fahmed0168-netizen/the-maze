@@ -1,0 +1,22 @@
+// THE MAZE - audio. Procedurally synthesised, so the exe needs no audio files.
+// If a CC0 clip is present in assets/audio it is used for that cue instead.
+#pragma once
+
+struct Audio {
+  bool ok = false;
+  bool muted = false;
+  void init(const char* assetDir);
+  void shutdown();
+  void footstep();
+  void key();
+  void door();
+  void win();
+  void lose();
+  void setTension(float t);     // 0..1 - growl + heartbeat intensity
+  void update(float dt);
+  void toggleMute() { muted = !muted; if(muted) setTension(0); }
+  void setVolumes(int master, int sfx, int mon);
+  void test();
+  float tension = 0.0f;
+  float heartT = 0.0f;
+};
