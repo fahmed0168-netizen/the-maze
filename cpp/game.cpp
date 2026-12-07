@@ -503,6 +503,7 @@ static const Diff DIFFS[6] = {
 };
 
 // noise radii, straight from the web build's NOISE table
+static float g_shotNoise = -1.0f;        // capture hook: hold the noise meter at a level
 static const float NOISE_WALK = 4.5f, NOISE_RUN = 10.0f, NOISE_CROUCH = 1.6f,
                    NOISE_JUMP = 6.0f, NOISE_LAND = 7.5f, NOISE_DROP = 9.0f;
 
@@ -837,6 +838,7 @@ void Game::toast(const char* text){
 void Game::updateAtmosphere(float dt){
   // noise meter: shows how loud you were a moment ago
   noiseLevel = std::max(0.0f, noiseLevel - dt * 0.9f);
+  if(g_shotNoise >= 0.0f) noiseLevel = g_shotNoise;   // a capture cannot walk, so it can hold a level
   // danger: a hunter that can see you, or is hunting where you just were
   float dmax = 0.0f;
   for(auto& mn : monsters){
@@ -1039,7 +1041,7 @@ void Game::updatePlayer(float dt){
   aimYaw -= (float)p->in.dx * msens;
   aimPitch = clampf(aimPitch - (float)p->in.dy * msens * (st.invertY ? -1.0f : 1.0f), -1.35f, 1.35f);
   {
-    float k = 1.0f - std::exp(-clampf((float)p->dt, 0.0f, 0.1f) * 5.5f);    // ~200 ms to settle
+    float k = 1.0f - std::exp(-clampf((float)p->dt, 0.0f, 0.1f) * 16.0f);   // ~60 ms to settle, the old feel
     float dy = aimYaw - yaw;
     while(dy > 3.14159265f) dy -= 6.2831853f;
     while(dy < -3.14159265f) dy += 6.2831853f;
@@ -2304,10 +2306,16 @@ void Game::drawDevice(float W, float H){
   const float hy = dy + 20.0f, hh = 92.0f;
   {
     float bcx = dx + 66.0f, bcy = hy + hh * 0.5f, br = 34.0f;
+    // the badge is a danger flag: a dim ring when nothing is hunting you, a bright pulsing one
+    // when a hunter is after you or close. It reads the same danger value as the red vignette.
+    float dg = clampf((danger - 0.15f) * 2.0f, 0.0f, 1.0f);
+    float pulse = 0.82f + 0.18f * std::sin(timeSec * 7.0f);   // it breathes, it never goes dark
+    float lit = dg * pulse;
+    if(lit > 0.05f) ui.discFade(bcx, bcy, br * 2.1f, 1.0f, 0.16f, 0.20f, 0.55f * lit, 22);
     ui.disc(bcx, bcy, br, 0.075f, 0.058f, 0.075f, 0.95f, 24);
-    ui.disc(bcx, bcy, br, 0.900f, 0.190f, 0.230f, 1.0f, 24);         // plain red ring, no arrow
+    ui.disc(bcx, bcy, br, 0.280f + 0.720f * lit, 0.100f + 0.060f * lit, 0.120f + 0.080f * lit, 1.0f, 24);
     ui.disc(bcx, bcy, br - 6.0f, 0.075f, 0.058f, 0.075f, 1.0f, 24);
-    ui.disc(bcx, bcy, br * 0.30f, 0.900f, 0.190f, 0.230f, 1.0f, 16);  // and a dot in the middle
+    ui.disc(bcx, bcy, br * 0.30f, 0.300f + 0.700f * lit, 0.120f + 0.040f * lit, 0.130f + 0.070f * lit, 1.0f, 16);
   }
   {
     char nb[24];
@@ -2316,16 +2324,18 @@ void Game::drawDevice(float W, float H){
     ui.textTracked(dx + dw * 0.5f - nw * 0.5f, hy + 2.0f, nb, PXS(62.0f), 2.0f, 0.985f, 0.988f, 1.0f);
     char sb[24];
     snprintf(sb, sizeof sb, "OF %d", keysNeeded);
-    ui.textTrackedCentered(dx + dw * 0.5f, hy + 70.0f, sb, PXS(15.0f), 1.8f, 0.780f, 0.880f, 0.940f);
+    ui.textTrackedCentered(dx + dw * 0.5f, hy + 68.0f, sb, PXS(19.0f), 1.1f, 0.870f, 0.930f, 0.980f);
   }
   {
     float rcx = dx + dw - 66.0f, rcy = hy + hh * 0.5f;
     ui.quad(rcx - 33.0f, rcy - 30.0f, 66.0f, 60.0f, 0.070f, 0.055f, 0.070f, 0.95f);
     ui.frame(rcx - 33.0f, rcy - 30.0f, 66.0f, 60.0f, 3.0f, 0.900f, 0.190f, 0.230f, 1.0f);
-    int bars = (int)(clampf(battery, 0.0f, 1.0f) * 3.0f + 0.999f);
-    for(int i = 0; i < 3; i++){
-      float a = i < bars ? 0.950f : 0.220f;
-      ui.quad(rcx - 21.0f, rcy - 18.0f + (float)i * 13.0f, 42.0f, 7.0f, 0.900f, 0.190f, 0.230f, a);
+    // the segmented block is the noise meter now: six bars, how loud you are at this moment
+    int nb = (int)clampf(noiseLevel * 6.0f + 0.5f, 0.0f, 6.0f);
+    for(int i = 0; i < 6; i++){
+      bool lit = i < nb;
+      ui.quad(rcx - 21.0f, rcy - 22.0f + (float)i * 8.0f, 42.0f, 5.0f,
+              lit ? 0.950f : 0.220f, lit ? 0.190f : 0.150f, lit ? 0.230f : 0.170f, 1.0f);
     }
   }
 
@@ -2362,10 +2372,11 @@ void Game::drawDevice(float W, float H){
       if(((x * 7 + z * 3) & 7) == 0)
         ui.quad(px + cs * 0.5f - 1.8f, py + cs * 0.5f - 1.8f, 3.6f, 3.6f, 0.400f, 0.950f, 1.0f, 0.85f);
     }
-  // the player: a red dot with a soft glow, at the middle of the window
+  // you: a white arrow pointing the way you are looking, with a soft glow behind it
   float ccx = ox + (float)(pcx - x0) * cs + cs * 0.5f, ccy = oy + (float)(pcz - z0) * cs + cs * 0.5f;
-  ui.discFade(ccx, ccy, cs * 1.6f, 1.0f, 1.0f, 1.0f, 0.55f, 18);      // you: white
-  ui.disc(ccx, ccy, cs * 0.62f, 1.0f, 1.0f, 1.0f, 1.0f, 18);
+  ui.discFade(ccx, ccy, cs * 1.6f, 1.0f, 1.0f, 1.0f, 0.42f, 18);
+  ui.tri(ccx, ccy, cs * 0.92f, -yaw, 0.030f, 0.020f, 0.060f, 0.90f);   // a dark edge so it reads
+  ui.tri(ccx, ccy, cs * 0.70f, -yaw, 1.0f, 1.0f, 1.0f, 1.0f);
   // keys: a pale dot when in range, nothing when it is not - the device has no arrows
   for(auto& k : keys){
     if(k.taken) continue;
@@ -2749,11 +2760,11 @@ void Game::drawScreenState(float W, float H){
     // .diffMeta chips
     {
       const Diff& d2 = DIFFS[diffSel];
-      char v[5][24]; const char* lab[5] = { "KEYS", "HUNTERS", "ITS SPEED", "VENTS", "ITS SIGHT" };
+      char v[5][24]; const char* lab[5] = { "KEYS", "HUNTERS", "ITS SPEED", "ITS HEARING", "ITS SIGHT" };
       snprintf(v[0], 24, "%d", d2.keys);
       snprintf(v[1], 24, "%d", d2.monsters);
       if(d2.monsters) snprintf(v[2], 24, "%.1f m/s", d2.chase); else snprintf(v[2], 24, "none");
-      snprintf(v[3], 24, "%d", d2.vents);
+      if(d2.monsters) snprintf(v[3], 24, "%.0f%%", d2.hear * 100.0f); else snprintf(v[3], 24, "-");
       if(d2.monsters) snprintf(v[4], 24, "%d m", (int)d2.vision); else snprintf(v[4], 24, "-");
       float chipW = 104, cgap = 12, ctotal = 5 * chipW + 4 * cgap, cx0 = (W - ctotal) * 0.5f;
       float cy2 = sy + sh + 22.0f;
@@ -2835,17 +2846,17 @@ void Game::drawScreenState(float W, float H){
       snprintf(buf, sizeof buf, "%d FPS", (int)(fps + 0.5f));
       ui.text(W - 166.0f, 78.0f, buf, PXS(10.5f), 0.420f, 0.600f, 0.380f);
     }
-    // ---- #noiseIndicator bottom left
+    // ---- bottom left: the torch charge. The noise meter lives on the device now.
     {
       float nx = 16.0f, ny = H - 50.0f;
       cardBox(nx, ny, 186.0f, 34.0f);
-      ui.textTracked(nx + 12, ny + 12, "NOISE", PXS(9.5f), 2.0f, 0.557f, 0.522f, 0.486f);
-      int on = (int)clampf(noiseLevel * 6.0f + 0.5f, 0.0f, 6.0f);
+      ui.textTracked(nx + 12, ny + 12, "TORCH", PXS(9.5f), 2.0f, 0.557f, 0.522f, 0.486f);
+      int on = (int)clampf(battery * 6.0f + 0.5f, 0.0f, 6.0f);
       for(int b3 = 0; b3 < 6; b3++){
         float bh = 4.0f + (float)b3 * 1.6f;
         ui.quad(nx + 66 + (float)b3 * 5.0f, ny + 23.0f - bh, 3.0f, bh, b3 < on ? AMB_R : 0.290f, b3 < on ? AMB_G : 0.259f, b3 < on ? AMB_B : 0.227f, 1.0f);
       }
-      const char* nt = on >= 5 ? "LOUD" : (on >= 2 ? "HEARD" : "");
+      const char* nt = battery <= 0.001f ? "DEAD" : (battery < 0.34f ? "LOW" : "");
       if(*nt) ui.textTracked(nx + 100, ny + 12, nt, PXS(9.0f), 1.2f, 0.941f, 0.647f, 0.235f);
     }
     // ---- #crosshair, with the .hot state when the crosshair is on something usable
@@ -2865,8 +2876,7 @@ void Game::drawScreenState(float W, float H){
     // ---- #prompt: the click cue, amber left border
     {
       const char* pr = nullptr;
-      if(nearVent && !enc.active) pr = hidden ? "CLICK - LEAVE THE VENT" : "CLICK - HIDE IN THE VENT";
-      else if(nearNote >= 0 && !noteOpen && !hidden) pr = "CLICK - READ THE NOTE";
+      if(nearNote >= 0 && !noteOpen && !hidden) pr = "CLICK - READ THE NOTE";
       else if(nearDoor && inserting) pr = "TURNING THE KEY";
       else if(nearDoor && keysTaken >= keysNeeded && !doorOpen) pr = "CLICK - OPEN THE DOOR";
       else if(nearDoor && invKeys > 0 && !doorOpen) pr = "RIGHT CLICK - TURN THE KEY";
@@ -3045,26 +3055,8 @@ void Game::startRun(bool keepMaze){
     mn.speed = d.patrol;
     monsters.push_back(mn);
   }
+  // vents are gone: nothing is placed, so there is nowhere to hide and no vent encounter
   vents.clear();
-  for(int z = 1; z < maze.H - 1 && (int)vents.size() < d.vents; z++)
-    for(int x = 1; x < maze.W - 1 && (int)vents.size() < d.vents; x++){
-      if(maze.isWall(x, z)) continue;
-      int open = (!maze.isWall(x - 1, z)) + (!maze.isWall(x + 1, z)) + (!maze.isWall(x, z - 1)) + (!maze.isWall(x, z + 1));
-      if(open < 2) continue;                      // a vent sits against a wall in a corridor
-      int walls = 4 - open;
-      if(walls < 1) continue;
-      bool tooClose = false;
-      for(auto& v : vents){
-        float ddx = v.x - (x + 0.5f) * CELL, ddz = v.z - (z + 0.5f) * CELL;
-        if(ddx * ddx + ddz * ddz < 8.0f * 8.0f) tooClose = true;
-      }
-      if(tooClose) continue;
-      {
-        int sdx = x - maze.spawnX, sdz = z - maze.spawnZ;
-        if(sdx * sdx + sdz * sdz < 9) continue;   // never on or beside the spawn
-      }
-      vents.push_back(Vent{ (x + 0.5f) * CELL, (z + 0.5f) * CELL });
-    }
   // battery pickups, spread out on open floor away from the spawn
   batteries.clear();
   {
@@ -3091,7 +3083,7 @@ void Game::startRun(bool keepMaze){
     snprintf(cb, sizeof cb, "THE DOOR TAKES KEYS, NOT CODES.\n\nFIND EVERY ONE OF THEM, CARRY THEM TO\nTHE LOCK AND TURN THEM IN. NO KEY, NO WAY OUT.");
     const char* other[2] = {
       "DAY 11.\n\nIT DOES NOT SEE WELL IN THE DARK,\nBUT IT HEARS EVERY STEP YOU TAKE.\n\nWALK SLOWLY. CROUCH WHEN YOU CAN.",
-      "DAY 19.\n\nTHE VENTS ARE SAFE UNTIL IT STOPS\nAND LISTENS. THEN HOLD YOUR BREATH\nAND DO NOT MOVE A MUSCLE."
+      "DAY 19.\n\nIT CANNOT SEE FAR, BUT NOISE\nCARRIES. RUN AND IT KNOWS WHERE\nYOU ARE. WALK. CROUCH. STAY QUIET."
     };
     int made = 0;
     for(int tries = 0; tries < 4000 && made < 3; tries++){
@@ -3514,7 +3506,7 @@ int gameRun(Platform* p, int argc, char** argv){
   g.init(p);
   std::string shot;
   int frames = 0;
-  bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false;
+  bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false, dangerShot = false;
   bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
   bool controlsShot = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
@@ -3558,6 +3550,8 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--tab-slide") && i + 1 < argc) tabSlide = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--ui-time") && i + 1 < argc) uiTimeOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--near-monster")) nearMon = true;
+    else if(!strcmp(argv[i], "--danger-shot")) dangerShot = true;
+    else if(!strcmp(argv[i], "--noise-level") && i + 1 < argc) g_shotNoise = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--settings")) settingsShot = true;
     else if(!strcmp(argv[i], "--settings-tab") && i + 1 < argc) settingsTab = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--settings-row") && i + 1 < argc) settingsRow = atoi(argv[++i]);
@@ -3719,6 +3713,26 @@ int gameRun(Platform* p, int argc, char** argv){
           }
       g.yaw = std::atan2(-(mn.x - g.pos.x), -(mn.z - g.pos.z));
       g.pitch = -0.05f;
+    }
+
+    if(dangerShot && !g.monsters.empty()){
+      // a hunter in its hunting state, a few metres off with a clear line, so the danger flag
+      // on the device can be seen working instead of guessed at
+      Monster& mn = g.monsters[0];
+      int mx = (int)(mn.x / CELL), mz = (int)(mn.z / CELL);
+      static const int ddx4[4] = { 1, -1, 0, 0 }, ddz4[4] = { 0, 0, 1, -1 };
+      for(int k = 0; k < 4; k++){
+        int x = mx + ddx4[k] * 2, z = mz + ddz4[k] * 2;
+        if(g.maze.isWall(x, z)) continue;
+        g.pos = Vec3((x + 0.5f) * CELL, 1.62f, (z + 0.5f) * CELL);
+        if(losClear(g.maze, x, z, mx, mz)) break;      // two cells off, in its sight
+      }
+      mn.state = 1;
+      mn.lastSeenX = g.pos.x; mn.lastSeenZ = g.pos.z;
+      mn.path.clear(); mn.pathI = 0;
+      g.yaw = std::atan2(-(mn.x - g.pos.x), -(mn.z - g.pos.z));
+      fprintf(stderr, "danger-shot: hunter state=%d dist=%.1f\n", mn.state,
+              std::sqrt((mn.x - g.pos.x) * (mn.x - g.pos.x) + (mn.z - g.pos.z) * (mn.z - g.pos.z)));
     }
     if(lookDown) g.pitch = -0.55f;
     if(peekShotOn){
@@ -3969,9 +3983,11 @@ int gameRun(Platform* p, int argc, char** argv){
     // encounter: hold your breath while it listens
     g.diffSel = 2;
     g.startRun(false);
-    g.hidden = true; g.hideX = g.vents[0].x; g.hideZ = g.vents[0].z;
-    g.pos.x = g.hideX; g.pos.z = g.hideZ;
-    g.startEncounter();
+    if(!g.vents.empty()){                 // there are no vents any more, so there is nothing to hide in
+      g.hidden = true; g.hideX = g.vents[0].x; g.hideZ = g.vents[0].z;
+      g.pos.x = g.hideX; g.pos.z = g.hideZ;
+      g.startEncounter();
+    }
     int steps = (int)((g.enc.total + 2.0f) / 0.05f);
     float survT = 0;
     for(int i2 = 0; i2 < steps && g.enc.active; i2++){
@@ -3983,9 +3999,11 @@ int gameRun(Platform* p, int argc, char** argv){
     int afterGood = g.state;
     // encounter: never hold your breath
     g.diffSel = 2; g.startRun(false);
-    g.hidden = true; g.hideX = g.vents[0].x; g.hideZ = g.vents[0].z;
-    g.pos.x = g.hideX; g.pos.z = g.hideZ;
-    g.startEncounter();
+    if(!g.vents.empty()){                 // there are no vents any more, so there is nothing to hide in
+      g.hidden = true; g.hideX = g.vents[0].x; g.hideZ = g.vents[0].z;
+      g.pos.x = g.hideX; g.pos.z = g.hideZ;
+      g.startEncounter();
+    }
     int caughtAt = -1;
     for(int i2 = 0; i2 < steps && g.enc.active; i2++){
       for(int k = 0; k < 512; k++) p->in.down[k] = false;
@@ -3995,9 +4013,9 @@ int gameRun(Platform* p, int argc, char** argv){
     for(int k = 0; k < 512; k++) p->in.down[k] = false;
     fprintf(stderr, "verify-stage4: vents/batteries per difficulty:");
     for(int di = 0; di < 6; di++)
-      fprintf(stderr, " %s=%d/%d(want %d/%d)", DIFFS[di].label, rows[di] / 1000, rows[di] % 1000, DIFFS[di].vents, DIFFS[di].batteries);
-    fprintf(stderr, " | heldBreath survived=%.0fs state=%d (1=still playing) | neverHeld caughtAfter=%ds state=%d\n",
-            survT, afterGood, caughtAt, g.state);
+      fprintf(stderr, " %s=%d/%d", DIFFS[di].label, rows[di] / 1000, rows[di] % 1000);
+    fprintf(stderr, " (vents removed, every difficulty must read 0) | encounter %s | heldBreath survived=%.0fs state=%d (1=still playing) | neverHeld caughtAfter=%ds state=%d\n",
+            g.vents.empty() ? "off" : "on", survT, afterGood, caughtAt, g.state);
     return 0;
   }
   for(int k = 0; k < 512; k++) p->in.mousePressed[k % 3] = false;
