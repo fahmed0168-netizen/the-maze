@@ -61,12 +61,18 @@ struct GlfwPlatform : Platform {
     if(!g_win || v == cursorShown) return;
     cursorShown = v;
     glfwSetInputMode(g_win, GLFW_CURSOR, v ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
-    if(v){ double x = 0, y = 0; glfwGetCursorPos(g_win, &x, &y); in.mx = x; in.my = y; in.dx = in.dy = 0; }
+    double x = 0, y = 0; glfwGetCursorPos(g_win, &x, &y);
+    in.mx = x; in.my = y; in.dx = in.dy = 0;
+    // switching to disabled warps the pointer to the window centre, which arrives as one
+    // huge mouse delta on the next poll; swallow it so the view never snaps when you unpause
+    swallowNext = !v;
   }
   bool cursorShown = false;
+  bool swallowNext = false;
   void beginFrame() override {
     in.newFrame();
     glfwPollEvents();
+    if(swallowNext){ in.dx = in.dy = 0; glfwGetCursorPos(g_win, &in.mx, &in.my); swallowNext = false; }
     double t = glfwGetTime();
     dt = t - last; if(dt > 0.1) dt = 0.1; last = t;
     int fbw = width, fbh = height;
