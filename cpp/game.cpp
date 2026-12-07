@@ -338,6 +338,8 @@ struct Game {
   float nearNoteD = 1e9f; int nearNote = -1; bool nearDoor = false;
   struct Toast { std::string text; float t = 0.0f; };
   std::vector<Toast> toasts;
+  struct Mote { float x = 0, y = 0, z = 0, vy = 0, ph = 0; };
+  std::vector<Mote> motes;
   float noiseLevel = 0.0f, danger = 0.0f;
   Encounter enc;
   float hideX = 0, hideZ = 0;
@@ -526,6 +528,19 @@ void Game::updateAtmosphere(float dt){
   if(enc.active) dmax = std::max(dmax, 0.85f);
   danger += (dmax - danger) * clampf(dt * 3.0f, 0.0f, 1.0f);
   for(auto& t : toasts) t.t += dt;
+  // dust motes: they drift down and are recycled around you
+  for(auto& m : motes){
+    m.ph += dt * 0.6f;
+    m.y -= m.vy * dt;
+    m.x += std::sin(m.ph) * 0.05f * dt;
+    if(m.y < 0.25f) m.y = 2.7f;
+    float ddx = m.x - pos.x, ddz = m.z - pos.z;
+    if(ddx * ddx + ddz * ddz > 81.0f){
+      m.x = pos.x + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 10.0f;
+      m.z = pos.z + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 10.0f;
+      m.y = 0.4f + ((float)(rand() % 1000) / 1000.0f) * 2.2f;
+    }
+  }
   while(!toasts.empty() && toasts.front().t > 3.2f) toasts.erase(toasts.begin());
 }
 
@@ -925,6 +940,19 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
+  // dust motes in the torch beam
+  for(auto& m : motes){
+    int mx = (int)(m.x / CELL), mz = (int)(m.z / CELL);
+    if(mx < 0 || mz < 0 || mx >= maze.W || mz >= maze.H) continue;
+    if(!visible[maze.idx(mx, mz)]) continue;
+    Mat4 m4 = modelFor(m.x, m.y, m.z, 0.022f, 0.022f, 0.022f);
+    glUniformMatrix4fv(uModel, 1, GL_FALSE, m4.m);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.7f);
+    glUniform3f(uTintCol, 0.90f, 0.90f, 0.86f);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+  }
   // first-person hands: a fist and forearm at the bottom right of the view
   {
     Vec3 fwd(-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch));
@@ -1218,7 +1246,7 @@ void Game::drawHud(){
         ui.text(bx + 170, y, tb, 1.3f, st.bestSet[i] ? 0.92f : 0.40f, st.bestSet[i] ? 0.78f : 0.42f, st.bestSet[i] ? 0.42f : 0.46f);
       }
     }
-    ui.text(W - 250, H - 24, "THE MAZE - v3.1.7-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
+    ui.text(W - 250, H - 24, "THE MAZE - v3.1.8-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
   } else if(state == 9){
     ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
     ui.textCentered(W * 0.5f, 54, "SELECT MODE", 2.4f, 0.86f, 0.89f, 0.93f);
@@ -1562,6 +1590,16 @@ void Game::startRun(bool keepMaze){
       notes.push_back(n);
       made++;
     }
+  }
+  motes.clear();
+  for(int i = 0; i < 20; i++){
+    Mote m;
+    m.x = pos.x + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 12.0f;
+    m.z = pos.z + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 12.0f;
+    m.y = 0.4f + ((float)(rand() % 1000) / 1000.0f) * 2.2f;
+    m.vy = 0.03f + ((float)(rand() % 1000) / 1000.0f) * 0.05f;
+    m.ph = (float)(rand() % 1000) / 1000.0f * 6.28f;
+    motes.push_back(m);
   }
   enc = Encounter();
   hideX = hideZ = 0;
