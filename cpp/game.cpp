@@ -272,16 +272,23 @@ struct Chunk {
 };
 
 struct Diff {
-  const char* label; int keys; int monsters; float patrol, chase, vision, hear;
+  const char* label; int keys; int monsters;
+  float patrol, chase, vision, hear;
+  float loseSight, searchTime, pauseMin, pauseMax;
 };
+// speeds, sight, hearing and hunter patience match the web build's DIFF table
 static const Diff DIFFS[6] = {
-  { "PRACTICE",  8, 0, 1.7f, 2.9f,  0.0f, 0.55f },
-  { "EASY",      8, 1, 1.7f, 2.9f,  9.0f, 0.70f },
-  { "NORMAL",   12, 1, 2.1f, 3.7f, 12.0f, 1.00f },
-  { "HARD",     18, 1, 2.5f, 4.6f, 15.0f, 1.45f },
-  { "NIGHTMARE",18, 2, 2.5f, 4.6f, 15.0f, 1.45f },
-  { "HELL",     24, 2, 2.9f, 6.4f, 18.0f, 1.80f },
+  { "PRACTICE",  8, 0, 1.7f, 2.9f,  0.0f, 0.55f, 2.5f,  8.0f, 2.0f, 5.0f },
+  { "EASY",      8, 1, 1.7f, 2.9f,  9.0f, 0.70f, 2.5f,  9.0f, 2.0f, 5.0f },
+  { "NORMAL",   12, 1, 2.1f, 3.7f, 12.0f, 1.00f, 3.5f, 14.0f, 3.0f, 6.0f },
+  { "HARD",     18, 1, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f },
+  { "NIGHTMARE",18, 2, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f },
+  { "HELL",     24, 2, 3.0f, 6.4f, 18.0f, 1.75f, 7.0f, 30.0f, 4.0f, 8.0f },
 };
+
+// noise radii, straight from the web build's NOISE table
+static const float NOISE_WALK = 4.5f, NOISE_RUN = 10.0f, NOISE_CROUCH = 1.6f,
+                   NOISE_JUMP = 6.0f, NOISE_LAND = 7.5f, NOISE_DROP = 9.0f;
 
 struct Key { float x, z; bool taken = false; };
 struct Vent { float x, z; };
@@ -294,7 +301,10 @@ struct Monster {
   float repathT = 0, searchT = 0;
   float lastSeenX = 0, lastSeenZ = 0;
   float yaw = 0, animT = 0;
+  float pauseT = 0, unseenT = 0;
 };
+
+struct Can { float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, spin = 0; bool landed = false; float t = 0; };
 
 struct Game {
   Platform* p = nullptr;
@@ -309,6 +319,9 @@ struct Game {
   Vec3 pos{0, 1.62f, 0};
   float yaw = 0, pitch = 0;
   float stamina = 1.0f, battery = 1.0f;
+  float vy = 0.0f, eyeY = 1.62f, canCooldown = 0.0f;
+  bool grounded = true, crouching = false;
+  std::vector<Can> cans;
   bool torchOn = true;
   float timeSec = 0;
   int state = 0;              // 0 menu, 1 playing, 2 paused
@@ -357,6 +370,7 @@ struct Game {
   bool solidAt(float x, float z);
   void startRun(bool keepMaze = false);
   void buildPreview();
+  void emitNoise(float x, float z, float radius);
   void ensureSceneTarget(int w, int h);
   void settingsInput();
   void saveCfg();
@@ -466,6 +480,29 @@ static bool losClear(const Maze& m, int x0, int z0, int x1, int z1){
   return true;
 }
 
+void Game::emitNoise(float x, float z, float radius){
+  const Diff& d = DIFFS[diffSel];
+  for(auto& mn : monsters){
+    if(mn.state == 1) continue;                 // already chasing, no need to investigate
+    float dx = x - mn.x, dz = z - mn.z;
+    float dist = std::sqrt(dx * dx + dz * dz);
+    float effective = radius * d.hear;
+    if(dist > effective) continue;
+    // a close noise is pinpointed, a distant one is only a guess
+    float err = dist < 4.0f ? 0.3f : clampf(dist * 0.10f, 0.0f, 3.0f);
+    float rx = ((float)(rand() % 1000) / 1000.0f * 2.0f - 1.0f) * err;
+    float rz = ((float)(rand() % 1000) / 1000.0f * 2.0f - 1.0f) * err;
+    int tx = (int)((x + rx) / CELL), tz = (int)((z + rz) / CELL);
+    if(maze.isWall(tx, tz)){ tx = (int)(mn.x / CELL); tz = (int)(mn.z / CELL); }
+    mn.lastSeenX = (tx + 0.5f) * CELL;
+    mn.lastSeenZ = (tz + 0.5f) * CELL;
+    mn.state = 2;
+    mn.searchT = d.searchTime;
+    mn.repathT = 0.0f;
+    mn.pauseT = 0.0f;
+  }
+}
+
 void Game::updateVisibility(){
   int cx = (int)(pos.x / CELL), cz = (int)(pos.z / CELL);
   if(cx == visCellX && cz == visCellZ && !visible.empty()) return;
@@ -483,7 +520,8 @@ void Game::updateVisibility(){
 }
 
 void Game::updatePlayer(float dt){
-  const float speed = 3.1f, sprint = 5.0f;
+  // speeds match the web build: crouch 1.7, walk 3.3, run 5.6
+  const float speed = 3.3f, sprint = 5.6f, crouchSpeed = 1.7f;
   bool dFwd = st.down(p->in.down, p->in.mouse, A_FWD), dBack = st.down(p->in.down, p->in.mouse, A_BACK);
   bool dLeft = st.down(p->in.down, p->in.mouse, A_LEFT), dRight = st.down(p->in.down, p->in.mouse, A_RIGHT);
   float fw = (dFwd ? 1.0f : 0.0f) - (dBack ? 1.0f : 0.0f);
@@ -493,8 +531,12 @@ void Game::updatePlayer(float dt){
                - (st.down(p->in.down, p->in.mouse, A_PEEK_L) ? 1.0f : 0.0f);
   lean += (leanIn - lean) * clampf(dt * 9.0f, 0.0f, 1.0f);
   if(hidden){ fw = 0.0f; strafe = 0.0f; }
-  bool wantSprint = st.down(p->in.down, p->in.mouse, A_RUN) && stamina > 0.02f && fw > 0.0f;
-  float sp = wantSprint ? sprint : speed;
+  bool wantCrouch = st.down(p->in.down, p->in.mouse, A_CROUCH);
+  if(hidden) wantCrouch = true;
+  crouching = wantCrouch;
+  bool wantSprint = st.down(p->in.down, p->in.mouse, A_RUN) && !wantCrouch && stamina > 0.02f && fw > 0.0f;
+  float sp = wantCrouch ? crouchSpeed : (wantSprint ? sprint : speed);
+  if(!grounded) sp *= 0.7f;
   stamina = clampf(stamina + (wantSprint ? -0.22f : 0.14f) * dt, 0.0f, 1.0f);
   float sy = std::sin(yaw), cy = std::cos(yaw);
   float vx = (-sy * fw + cy * strafe) * sp * dt;
@@ -502,6 +544,49 @@ void Game::updatePlayer(float dt){
   // axis-separated collision against the grid
   if(!solidAt(pos.x + vx + (vx > 0 ? PLAYER_R : -PLAYER_R), pos.z)) pos.x += vx;
   if(!solidAt(pos.x, pos.z + vz + (vz > 0 ? PLAYER_R : -PLAYER_R))) pos.z += vz;
+  // jump and gravity; landing is loud
+  float targetEye = crouching ? 1.05f : 1.62f;
+  if(!grounded){
+    vy -= 12.0f * dt;
+    eyeY += vy * dt;
+    if(eyeY <= targetEye){
+      eyeY = targetEye; vy = 0.0f; grounded = true;
+      emitNoise(pos.x, pos.z, NOISE_LAND);
+    }
+  } else {
+    eyeY += (targetEye - eyeY) * clampf(dt * 10.0f, 0.0f, 1.0f);
+  }
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_JUMP) && grounded && !hidden){
+    vy = 4.6f; grounded = false;
+    emitNoise(pos.x, pos.z, NOISE_JUMP);
+  }
+  pos.y = eyeY;
+  // throw a can: it clatters where it lands and pulls the hunter there
+  canCooldown = std::max(0.0f, canCooldown - dt);
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_THROW) && canCooldown <= 0.0f && !hidden){
+    canCooldown = 1.4f;
+    float cp = std::cos(pitch);
+    float fx = -std::sin(yaw) * cp, fy = std::sin(pitch), fz = -std::cos(yaw) * cp;
+    Can c;
+    c.x = pos.x + fx * 0.4f; c.z = pos.z + fz * 0.4f; c.y = eyeY - 0.15f;
+    c.vx = fx * 8.5f; c.vy = 2.4f + fy * 3.0f; c.vz = fz * 8.5f;
+    cans.push_back(c);
+  }
+  for(auto& c : cans){
+    if(c.landed){ c.t += dt; continue; }
+    c.vy -= 14.0f * dt;
+    float nx = c.x + c.vx * dt, nz = c.z + c.vz * dt;
+    if(!solidAt(nx, nz)){ c.x = nx; c.z = nz; }
+    else { c.vx *= -0.35f; c.vz *= -0.35f; }
+    c.y += c.vy * dt;
+    c.spin += dt * 9.0f;
+    if(c.y <= 0.07f){
+      c.landed = true; c.y = 0.07f; c.t = 0.0f;
+      emitNoise(c.x, c.z, NOISE_DROP);
+    }
+  }
+  cans.erase(std::remove_if(cans.begin(), cans.end(), [](const Can& c){ return c.landed && c.t > 5.0f; }), cans.end());
+
   float msens = 0.0026f * (st.sens / 100.0f);
   yaw -= (float)p->in.dx * msens;
   pitch = clampf(pitch - (float)p->in.dy * msens * (st.invertY ? -1.0f : 1.0f), -1.35f, 1.35f);
@@ -512,7 +597,11 @@ void Game::updatePlayer(float dt){
   else { bobOff *= 0.90f; }
   if(moved > 0.5f && !hidden){
     stepT -= dt;
-    if(stepT <= 0.0f){ stepT = wantSprint ? 0.31f : 0.46f; audio.footstep(); }
+    if(stepT <= 0.0f){
+      stepT = wantSprint ? 0.31f : (crouching ? 0.62f : 0.46f);
+      audio.footstep();
+      emitNoise(pos.x, pos.z, crouching ? NOISE_CROUCH : (wantSprint ? NOISE_RUN : NOISE_WALK));
+    }
   } else stepT = 0.0f;
   // vents: hide from the hunters while inside one
   nearVent = false;
@@ -525,7 +614,10 @@ void Game::updatePlayer(float dt){
     break;
   }
   if(hidden && !nearVent) hidden = false;
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && nearVent) hidden = !hidden;
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT) && nearVent){
+    hidden = !hidden;
+    emitNoise(pos.x, pos.z, 5.0f);          // the vent grille rattles
+  }
   battery = clampf(battery + (torchOn ? -0.006f : 0.002f) * dt, 0.0f, 1.0f);
   if(battery <= 0.0f) torchOn = false;
   timeSec += dt;
@@ -566,11 +658,22 @@ void Game::updateGame(float dt){
     float dx = pos.x - mn.x, dz = pos.z - mn.z;
     float dist = std::sqrt(dx * dx + dz * dz);
     bool sees = !hidden && dist < d.vision && losClear(maze, mcx, mcz, pcx, pcz);
-    if(sees){ mn.state = 1; mn.lastSeenX = pos.x; mn.lastSeenZ = pos.z; mn.searchT = 6.0f; }
-    else if(mn.state == 1){ mn.state = 2; }
+    if(sees){
+      mn.state = 1; mn.unseenT = 0.0f; mn.pauseT = 0.0f;
+      mn.lastSeenX = pos.x; mn.lastSeenZ = pos.z;
+    } else if(mn.state == 1){
+      // keep chasing the last known spot for a while before giving up
+      mn.unseenT += dt;
+      if(mn.unseenT > d.loseSight){ mn.state = 2; mn.searchT = d.searchTime; mn.repathT = 0.0f; }
+    }
     if(mn.state == 2){ mn.searchT -= dt; if(mn.searchT <= 0) mn.state = 0; }
 
+    if(dist < 1.15f && !hidden){ state = 5; endSel = 0; audio.lose(); }
+    if(state != 1) return;                      // caught: stop simulating this frame
+
     mn.animT += dt;
+    // a hunter that reached its patrol target stands and listens for a moment
+    if(mn.state == 0 && mn.pauseT > 0.0f){ mn.pauseT -= dt; continue; }
     mn.repathT -= dt;
     if(mn.repathT <= 0 || mn.pathI >= (int)mn.path.size()){
       mn.repathT = 0.45f;
@@ -586,6 +689,8 @@ void Game::updateGame(float dt){
       }
       bfsPath(maze, mcx, mcz, tx, tz, mn.path);
       mn.pathI = 0;
+      if(mn.state == 0)
+        mn.pauseT = d.pauseMin + ((float)(rand() % 1000) / 1000.0f) * (d.pauseMax - d.pauseMin);
     }
     float sp = (mn.state == 1 ? d.chase : d.patrol) * dt;
     if(mn.pathI < (int)mn.path.size()){
@@ -603,7 +708,6 @@ void Game::updateGame(float dt){
         mn.yaw += dy * clampf(dt * 7.0f, 0.0f, 1.0f);
       }
     }
-    if(dist < 1.15f && !hidden){ state = 5; endSel = 0; audio.lose(); }
   }
 
   // exit
@@ -655,6 +759,19 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 2.6f);
     glUniform3f(uTintCol, 1.0f, 0.78f, 0.30f);
+    glDrawArrays(GL_TRIANGLES, 0, 36);
+    glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+  }
+  // thrown cans
+  for(auto& c : cans){
+    int ccx = (int)(c.x / CELL), ccz = (int)(c.z / CELL);
+    if(ccx < 0 || ccz < 0 || ccx >= maze.W || ccz >= maze.H) continue;
+    if(!visible[maze.idx(ccx, ccz)]) continue;
+    Mat4 m = modelForRot(c.x, c.y, c.z, 0.14f, c.spin);
+    glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.6f);
+    glUniform3f(uTintCol, 0.78f, 0.78f, 0.72f);
     glDrawArrays(GL_TRIANGLES, 0, 36);
     glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
@@ -873,7 +990,7 @@ void Game::drawHud(){
         ui.text(bx + 170, y, tb, 1.3f, st.bestSet[i] ? 0.92f : 0.40f, st.bestSet[i] ? 0.78f : 0.42f, st.bestSet[i] ? 0.42f : 0.46f);
       }
     }
-    ui.text(W - 250, H - 24, "THE MAZE - v3.1.3-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
+    ui.text(W - 250, H - 24, "THE MAZE - v3.1.4-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
   } else if(state == 9){
     ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
     ui.textCentered(W * 0.5f, 54, "SELECT MODE", 2.4f, 0.86f, 0.89f, 0.93f);
@@ -1065,6 +1182,8 @@ void Game::startRun(bool keepMaze){
     }
   lean = 0;
   hidden = false;
+  cans.clear();
+  crouching = false; grounded = true; vy = 0.0f; eyeY = 1.62f; canCooldown = 0.0f;
   state = 1;
   winT = 0;
 }
@@ -1258,7 +1377,8 @@ int gameRun(Platform* p, int argc, char** argv){
   std::string shot;
   int frames = 0;
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false;
-  bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false;
+  bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
+  bool crouchHold = false, canShot = false;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -1276,6 +1396,9 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--scale") && i + 1 < argc) scaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
+    else if(!strcmp(argv[i], "--verify-stage3")) verifyStage3 = true;
+    else if(!strcmp(argv[i], "--crouch")) crouchHold = true;
+    else if(!strcmp(argv[i], "--can")) canShot = true;
     else if(!strcmp(argv[i], "--win")) winShot = true;
     else if(!strcmp(argv[i], "--lose")) loseShot = true;
     else if(!strcmp(argv[i], "--pause-sel") && i + 1 < argc) pauseSelOverride = atoi(argv[++i]);
@@ -1354,6 +1477,15 @@ int gameRun(Platform* p, int argc, char** argv){
       g.pitch = -0.05f;
     }
     if(lookDown) g.pitch = -0.55f;
+    if(canShot){
+      // drop a can on the floor a couple of metres ahead so the shot shows one
+      float cp = std::cos(g.pitch);
+      Can c;
+      c.x = g.pos.x - std::sin(g.yaw) * cp * 2.4f;
+      c.z = g.pos.z - std::cos(g.yaw) * cp * 2.4f;
+      c.y = 0.07f; c.landed = true; c.t = 0.0f; c.spin = 0.6f;
+      g.cans.push_back(c);
+    }
     if(wantPause) g.state = 2;
   }
   if(verifyPreview){
@@ -1365,6 +1497,67 @@ int gameRun(Platform* p, int argc, char** argv){
     fprintf(stderr, "verify-preview: preview=%08x run=%08x match=%s keys=%d/%d monsters=%d/%d state=%d\n",
             a1, a2, a1 == a2 ? "YES" : "NO", keys1, (int)g.maze.keyCells.size(),
             mon1, (int)g.maze.monsterCells.size(), g.state);
+    return 0;
+  }
+  if(verifyStage3){
+    g.diffSel = 2;                      // NORMAL
+    g.startRun(false);
+    // find an open direction to walk in
+    int cx = (int)(g.pos.x / CELL), cz = (int)(g.pos.z / CELL);
+    float bestYaw = 0; int bestLen = -1;
+    for(int d = 0; d < 16; d++){
+      float ang = d * 3.14159265f / 8.0f; int len = 0;
+      for(; len < 10; len++){
+        int x = cx + (int)std::lround(-std::sin(ang) * len), z = cz + (int)std::lround(-std::cos(ang) * len);
+        if(g.maze.isWall(x, z)) break;
+      }
+      if(len > bestLen){ bestLen = len; bestYaw = ang; }
+    }
+    Vec3 start = g.pos;
+    float startEye = g.eyeY;
+    auto measure = [&](bool crouch, bool run) -> float {
+      g.pos = start; g.eyeY = startEye; g.yaw = bestYaw; g.grounded = true; g.vy = 0; g.stamina = 1.0f;
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      p->in.down[g.st.keys[A_FWD]] = true;
+      p->in.down[g.st.keys[A_CROUCH]] = crouch;
+      p->in.down[g.st.keys[A_RUN]] = run;
+      float x0 = g.pos.x, z0 = g.pos.z;
+      g.updatePlayer(0.1f);
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      return std::sqrt((g.pos.x - x0) * (g.pos.x - x0) + (g.pos.z - z0) * (g.pos.z - z0));
+    };
+    float walkD = measure(false, false), crouchD = measure(true, false), runD = measure(false, true);
+    // crouch eye height after a moment
+    g.pos = start; g.eyeY = startEye; g.yaw = bestYaw;
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    p->in.down[g.st.keys[A_CROUCH]] = true;
+    for(int i2 = 0; i2 < 30; i2++) g.updatePlayer(0.05f);
+    float crouchEye = g.eyeY;
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    for(int i2 = 0; i2 < 30; i2++) g.updatePlayer(0.05f);
+    float standEye = g.eyeY;
+    // jump: leaves the ground and lands again
+    g.pos = start; g.eyeY = startEye; g.grounded = true; g.vy = 0;
+    p->in.pressed[g.st.keys[A_JUMP]] = true;
+    g.updatePlayer(0.02f);
+    p->in.pressed[g.st.keys[A_JUMP]] = false;
+    float jumpPeak = 0;
+    for(int i2 = 0; i2 < 60; i2++){ g.updatePlayer(0.02f); jumpPeak = std::max(jumpPeak, g.eyeY); }
+    bool landed = g.grounded;
+    // noise: a hunter with no line of sight should go investigate a noise near it
+    int heard = -1, before = -1;
+    if(!g.monsters.empty()){
+      Monster& mn = g.monsters[0];
+      before = mn.state;
+      // put the player far away so this cannot be vision
+      g.pos = Vec3((g.maze.exitX + 0.5f) * CELL, 1.62f, (g.maze.exitZ + 0.5f) * CELL);
+      g.emitNoise(mn.x + 2.0f, mn.z, NOISE_DROP);
+      heard = mn.state;
+    }
+    // HELL patrol speed
+    float hellPatrol = DIFFS[5].patrol;
+    fprintf(stderr, "verify-stage3: walk=%.2f crouch=%.2f run=%.2f m/s | eye crouch=%.2f stand=%.2f | jumpPeak=%.2f landed=%d | hunter state before=%d afterNoise=%d | hellPatrol=%.1f | cans=%d\n",
+            walkD * 10.0f, crouchD * 10.0f, runD * 10.0f, crouchEye, standEye, jumpPeak, landed ? 1 : 0, before, heard, hellPatrol, (int)g.cans.size());
     return 0;
   }
   if(p->headless() && frames <= 0) frames = 4;
@@ -1396,6 +1589,7 @@ int gameRun(Platform* p, int argc, char** argv){
       if(p->in.pressed[KEY_ENTER]) g.startRun(true);
       if(p->in.pressed[KEY_ESC]) g.state = 9;
     } else if(g.state == 1){
+      if(crouchHold) p->in.down[g.st.keys[A_CROUCH]] = true;
       g.updatePlayer((float)p->dt);
       g.updateGame((float)p->dt);
       if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE)) g.state = 2;
