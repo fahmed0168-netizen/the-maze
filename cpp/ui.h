@@ -51,6 +51,8 @@ struct UiBatch {
   GLint tuRes = -1, tuTex = -1;
   UiFace small_, big_;
   std::vector<unsigned char> fontData;
+  float s = 1.0f;   // GUI scale: everything is laid out on a virtual canvas and scaled here
+  void setScale(float v){ s = (v > 0.05f) ? v : 1.0f; }
 
   void init(){
     prog = uiLink(
@@ -248,11 +250,16 @@ struct UiBatch {
   void flush(int W, int H){
     glDisable(GL_DEPTH_TEST); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     if(!v.empty()){
+      if(s != 1.0f) for(size_t i = 0; i < v.size(); i++){ v[i].x *= s; v[i].y *= s; }
       glUseProgram(prog); glUniform2f(uRes, (float)W, (float)H);
       glBindVertexArray(vao); glBindBuffer(GL_ARRAY_BUFFER, vbo);
       glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(v.size() * sizeof(UiVert)), v.data(), GL_STREAM_DRAW);
       glDrawArrays(GL_TRIANGLES, 0, (GLsizei)v.size());
       glBindVertexArray(0); v.clear();
+    }
+    if(s != 1.0f){
+      for(size_t i = 0; i < tv.size(); i++){ tv[i].x *= s; tv[i].y *= s; }
+      for(size_t i = 0; i < tvBig.size(); i++){ tvBig[i].x *= s; tvBig[i].y *= s; }
     }
     auto drawText = [&](std::vector<UiTVert>& list, const UiFace& f){
       if(list.empty() || !f.ok) return;

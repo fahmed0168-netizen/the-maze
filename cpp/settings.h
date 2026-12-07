@@ -30,6 +30,7 @@ struct Settings {
   int preset = 1;
   int aa = 0;               // antialiasing on the scene target (off by default: GT 210)
   float scale = 0.75f;      // render scale 0.40 - 1.00
+  float uiScale = 1.00f;    // GUI scale 0.75 - 1.50: HUD, menus and text
   float fov = 74.0f;        // degrees
   float brightness = 1.0f;  // 0.50 - 1.80
   float fogFar = 32.0f;     // view distance, metres
@@ -43,7 +44,7 @@ struct Settings {
   Settings(){ defaults(); }
 
   void defaults(){
-    preset = 1; aa = 0; scale = 0.75f; fov = 74.0f; brightness = 1.0f; fogFar = 32.0f;
+    preset = 1; aa = 0; scale = 0.75f; uiScale = 1.00f; fov = 74.0f; brightness = 1.0f; fogFar = 32.0f;
     volume = 70; sfxVol = 85; monVol = 100; sens = 100.0f;
     invertY = false; bob = true; crosshair = true; showFps = false; full = false;
     for(int i = 0; i < A_COUNT; i++) keys[i] = ACTION_DEFAULT_KEYS[i];
@@ -101,7 +102,7 @@ struct Settings {
     FILE* f = fopen(path.c_str(), "wb");
     if(!f) return false;
     fprintf(f, "# THE MAZE settings\n");
-    fprintf(f, "preset %d\naa %d\nscale %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\n", preset, aa, scale, fov, brightness, fogFar);
+    fprintf(f, "preset %d\naa %d\nscale %.3f\nui %.3f\nfov %.2f\nbrightness %.3f\nfogfar %.2f\n", preset, aa, scale, uiScale, fov, brightness, fogFar);
     fprintf(f, "volume %d\nsfxvol %d\nmonvol %d\nsens %.2f\n", volume, sfxVol, monVol, sens);
     fprintf(f, "inverty %d\nbob %d\ncrosshair %d\nshowfps %d\nfull %d\n", (int)invertY, (int)bob, (int)crosshair, (int)showFps, (int)full);
     for(int i = 0; i < A_COUNT; i++) fprintf(f, "key%d %d\n", i, keys[i]);
@@ -120,6 +121,7 @@ struct Settings {
       if(!strcmp(k, "preset")) preset = (int)v;
       else if(!strcmp(k, "aa")) aa = (int)v;
       else if(!strcmp(k, "scale")) scale = (float)v;
+      else if(!strcmp(k, "ui")) uiScale = (float)v;
       else if(!strcmp(k, "fov")) fov = (float)v;
       else if(!strcmp(k, "brightness")) brightness = (float)v;
       else if(!strcmp(k, "fogfar")) fogFar = (float)v;
@@ -145,6 +147,7 @@ struct Settings {
     if(preset < 0) preset = 0;
     if(preset >= PRESET_COUNT) preset = PRESET_COUNT - 1;
     scale = scale < 0.40f ? 0.40f : (scale > 1.0f ? 1.0f : scale);
+    uiScale = uiScale < 0.75f ? 0.75f : (uiScale > 1.50f ? 1.50f : uiScale);
     fov = fov < 60.0f ? 60.0f : (fov > 100.0f ? 100.0f : fov);
     brightness = brightness < 0.50f ? 0.50f : (brightness > 1.80f ? 1.80f : brightness);
     fogFar = fogFar < 16.0f ? 16.0f : (fogFar > 60.0f ? 60.0f : fogFar);

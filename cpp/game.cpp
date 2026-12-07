@@ -411,7 +411,7 @@ struct Game {
   void drawSettings();
   // the browser build's chrome, rebuilt on the 2D layer
   bool hit(float x, float y, float w, float h) const { return mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h; }
-  void screenBg(int W, int H, float dim);
+  void screenBg(float W, float H, float dim);
   void glow(float cx, float cy, float rad, float r, float g, float b, float a);
   void titleBlock(float cx, float y, const char* title, const char* sub);
   bool menuButton(float cx, float cy, float w, float h, const char* label, const char* sub, int kind, bool forceHot = false);
@@ -1276,7 +1276,7 @@ void Game::glow(float cx, float cy, float rad, float r, float g, float b, float 
   for(int k = 0; k < 12; k++) ui.disc(cx, cy, rad * (1.0f - (float)k * 0.075f), r, g, b, a * 0.055f, 40);
 }
 
-void Game::screenBg(int W, int H, float dim){
+void Game::screenBg(float W, float H, float dim){
   // what the browser build paints: a dark vertical gradient, two soft glows and faint scanlines
   const int BANDS = 40;
   for(int i = 0; i < BANDS; i++){
@@ -1328,9 +1328,10 @@ void Game::applySlider(int tab, int row, float t){
   t = clampf(t, 0.0f, 1.0f);
   if(tab == 0){
     if(row == 1) st.scale = 0.40f + t * 0.60f;
-    else if(row == 2) st.fogFar = 16.0f + t * 44.0f;
-    else if(row == 3) st.fov = 60.0f + t * 40.0f;
-    else if(row == 4) st.brightness = 0.50f + t * 1.30f;
+    else if(row == 2) st.uiScale = 0.75f + t * 0.75f;
+    else if(row == 3) st.fogFar = 16.0f + t * 44.0f;
+    else if(row == 4) st.fov = 60.0f + t * 40.0f;
+    else if(row == 5) st.brightness = 0.50f + t * 1.30f;
   } else if(tab == 1){
     int v = (int)(t * 100.0f + 0.5f);
     if(row == 0) st.volume = v; else if(row == 1) st.sfxVol = v; else if(row == 2) st.monVol = v;
@@ -1342,9 +1343,13 @@ void Game::applySlider(int tab, int row, float t){
 }
 
 void Game::drawHud(){
-  int W = p->width, H = p->height;
+  // the GUI is laid out on a virtual canvas and scaled at upload, so one setting resizes the HUD,
+  // the menus and the text together. The 3D scene always renders at the real window size.
+  int RW = p->width, RH = p->height;
+  float W = (float)RW / st.uiScale, H = (float)RH / st.uiScale;
+  ui.setScale(st.uiScale);
   char buf[160];
-  mouseX = (float)p->in.mx; mouseY = (float)p->in.my; clickNow = p->in.mousePressed[0];
+  mouseX = (float)p->in.mx / st.uiScale; mouseY = (float)p->in.my / st.uiScale; clickNow = p->in.mousePressed[0];
   if(state == 0){
     screenBg(W, H, 1.0f);
     titleBlock(W * 0.5f, H * 0.085f, "THE MAZE", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
@@ -1362,8 +1367,9 @@ void Game::drawHud(){
         else p->requestClose();
       }
     }
-    // best time per difficulty, as the web build shows on the menu
-    {
+    // best time per difficulty, as the web build shows on the menu. At a big GUI scale on a small
+    // window there is no room beside the buttons, so it steps out rather than overlapping them.
+    if(W >= 960.0f){
       float bx = W - 300.0f, by2 = H * 0.40f;
       ui.quad(bx - 18, by2 - 36, 272, 40 + 6 * 26, 0.05f, 0.05f, 0.06f, 0.72f);
       ui.frame(bx - 18, by2 - 36, 272, 40 + 6 * 26, 1, 0.24f, 0.20f, 0.22f, 0.9f);
@@ -1377,7 +1383,7 @@ void Game::drawHud(){
         ui.text(bx + 172, y, tb, 1.2f, st.bestSet[i] ? 0.92f : 0.36f, st.bestSet[i] ? 0.72f : 0.36f, st.bestSet[i] ? 0.36f : 0.40f);
       }
     }
-    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.5.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
+    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.6.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 44, "SELECT MODE", 2.2f, 6.0f, 0.88f, 0.85f, 0.81f);
@@ -1645,7 +1651,7 @@ void Game::drawHud(){
       ui.textCentered(W * 0.5f, y + 18, eitems[i], 2.0f, sel ? 0.96f : 0.60f, sel ? 0.78f : 0.64f, sel ? 0.45f : 0.68f);
     }
   }
-  ui.flush(W, H);
+  ui.flush(RW, RH);
 }
 
 void Game::buildPreview(){
@@ -1821,7 +1827,7 @@ void Game::saveCfg(){
 
 static int tabRows(int tab){
   switch(tab){
-    case 0: return 8;   // preset, scale, distance, fov, brightness, antialiasing, fullscreen, reset
+    case 0: return 9;   // preset, render scale, GUI scale, distance, fov, brightness, antialiasing, fullscreen, reset
     case 1: return 4;   // master, effects, monster, test
     case 2: return A_COUNT + 2;   // bindings, sensitivity, invert
     default: return 4;  // bob, crosshair, fps, reset
@@ -1849,12 +1855,13 @@ void Game::settingsInput(){
   if(setTab == 0){
     if(setRow == 0 && dir){ st.applyPreset(st.preset + dir); saveCfg(); }
     else if(setRow == 1 && dir){ st.scale = clampf(st.scale + dir * 0.05f, 0.40f, 1.0f); saveCfg(); }
-    else if(setRow == 2 && dir){ st.fogFar = clampf(st.fogFar + dir * 2.0f, 16.0f, 60.0f); saveCfg(); }
-    else if(setRow == 3 && dir){ st.fov = clampf(st.fov + dir * 1.0f, 60.0f, 100.0f); saveCfg(); }
-    else if(setRow == 4 && dir){ st.brightness = clampf(st.brightness + dir * 0.05f, 0.50f, 1.80f); saveCfg(); }
-    else if(setRow == 5 && (enter || dir)){ st.aa = st.aa ? 0 : 1; saveCfg(); }
-    else if(setRow == 6 && (enter || dir)){ st.full = !st.full; p->setFullscreen(st.full); st.full = p->fullscreen(); saveCfg(); }
-    else if(setRow == 7 && enter){ st.defaults(); p->setFullscreen(false); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
+    else if(setRow == 2 && dir){ st.uiScale = clampf(st.uiScale + dir * 0.05f, 0.75f, 1.50f); saveCfg(); }
+    else if(setRow == 3 && dir){ st.fogFar = clampf(st.fogFar + dir * 2.0f, 16.0f, 60.0f); saveCfg(); }
+    else if(setRow == 4 && dir){ st.fov = clampf(st.fov + dir * 1.0f, 60.0f, 100.0f); saveCfg(); }
+    else if(setRow == 5 && dir){ st.brightness = clampf(st.brightness + dir * 0.05f, 0.50f, 1.80f); saveCfg(); }
+    else if(setRow == 6 && (enter || dir)){ st.aa = st.aa ? 0 : 1; saveCfg(); }
+    else if(setRow == 7 && (enter || dir)){ st.full = !st.full; p->setFullscreen(st.full); st.full = p->fullscreen(); saveCfg(); }
+    else if(setRow == 8 && enter){ st.defaults(); p->setFullscreen(false); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
   } else if(setTab == 1){
     if(setRow == 0 && dir){ st.volume = (int)clampf((float)st.volume + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
     else if(setRow == 1 && dir){ st.sfxVol = (int)clampf((float)st.sfxVol + dir * 5, 0, 100); audio.setVolumes(st.volume, st.sfxVol, st.monVol); saveCfg(); }
@@ -1873,7 +1880,9 @@ void Game::settingsInput(){
 }
 
 void Game::drawSettings(){
-  int W = p->width, H = p->height;
+  int RW = p->width, RH = p->height;
+  float W = (float)RW / st.uiScale, H = (float)RH / st.uiScale;
+  ui.setScale(st.uiScale);
   char buf[160], kb[32];
   screenBg(W, H, 1.0f);
   ui.textTrackedCentered(W * 0.5f, 20, "SETTINGS", 2.0f, 6.0f, 0.88f, 0.85f, 0.81f);
@@ -1893,27 +1902,31 @@ void Game::drawSettings(){
   }
 
   int rows = tabRows(setTab);
-  float rh = std::min(42.0f, (H - 210.0f) / (float)rows);
-  float y0 = 122.0f;
+  // the row block is as wide as the virtual canvas allows, so a big GUI scale does not run off the side
+  float rowW = std::min(920.0f, W - 40.0f);
+  float rowL = (W - rowW) * 0.5f;
+  float rh = std::min(40.0f, (H - 230.0f) / (float)rows);
+  float y0 = 118.0f;
   for(int r = 0; r < rows; r++){
     float y = y0 + r * rh;
-    bool hovRow = hit(W * 0.5f - 460, y - 6, 920, rh - 4);
+    bool hovRow = hit(rowL, y - 6, rowW, rh - 4);
     if(hovRow) setRow = r;
     bool sel = (r == setRow);
-    if(sel) ui.quad(W * 0.5f - 460, y - 6, 920, rh - 4, 0.10f, 0.12f, 0.10f, hovRow ? 0.95f : 0.85f);
+    if(sel) ui.quad(rowL, y - 6, rowW, rh - 4, 0.10f, 0.12f, 0.10f, hovRow ? 0.95f : 0.85f);
     const char* label = "";
     char val[96] = "";
     float slider = -1.0f;   // 0..1 when the row is a slider
     if(setTab == 0){
-      const char* lb[8] = { "QUALITY PRESET", "RENDER SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "FULLSCREEN", "RESET DEFAULTS" };
+      const char* lb[9] = { "QUALITY PRESET", "RENDER SCALE", "GUI SCALE", "VIEW DISTANCE", "FIELD OF VIEW", "BRIGHTNESS", "ANTIALIASING", "FULLSCREEN", "RESET DEFAULTS" };
       label = lb[r];
       if(r == 0) snprintf(val, sizeof val, "%s", PRESET_NAMES[st.preset]);
       else if(r == 1){ snprintf(val, sizeof val, "%d%%", (int)(st.scale * 100 + 0.5f)); slider = (st.scale - 0.40f) / 0.60f; }
-      else if(r == 2){ snprintf(val, sizeof val, "%d m", (int)(st.fogFar + 0.5f)); slider = (st.fogFar - 16.0f) / 44.0f; }
-      else if(r == 3){ snprintf(val, sizeof val, "%d deg", (int)(st.fov + 0.5f)); slider = (st.fov - 60.0f) / 40.0f; }
-      else if(r == 4){ snprintf(val, sizeof val, "%d%%", (int)(st.brightness * 100 + 0.5f)); slider = (st.brightness - 0.50f) / 1.30f; }
-      else if(r == 5) snprintf(val, sizeof val, "%s", st.aa ? "ON (4x MSAA)" : "OFF");
-      else if(r == 6) snprintf(val, sizeof val, "%s", st.full ? "ON (F11)" : "OFF (F11)");
+      else if(r == 2){ snprintf(val, sizeof val, "%d%%", (int)(st.uiScale * 100 + 0.5f)); slider = (st.uiScale - 0.75f) / 0.75f; }
+      else if(r == 3){ snprintf(val, sizeof val, "%d m", (int)(st.fogFar + 0.5f)); slider = (st.fogFar - 16.0f) / 44.0f; }
+      else if(r == 4){ snprintf(val, sizeof val, "%d deg", (int)(st.fov + 0.5f)); slider = (st.fov - 60.0f) / 40.0f; }
+      else if(r == 5){ snprintf(val, sizeof val, "%d%%", (int)(st.brightness * 100 + 0.5f)); slider = (st.brightness - 0.50f) / 1.30f; }
+      else if(r == 6) snprintf(val, sizeof val, "%s", st.aa ? "ON (4x MSAA)" : "OFF");
+      else if(r == 7) snprintf(val, sizeof val, "%s", st.full ? "ON (F11)" : "OFF (F11)");
       else snprintf(val, sizeof val, "CLICK TO RESET");
     } else if(setTab == 1){
       const char* lb[4] = { "MASTER VOLUME", "EFFECTS VOLUME", "MONSTER VOLUME", "PLAY A TEST SOUND" };
@@ -1942,8 +1955,8 @@ void Game::drawSettings(){
       else if(r == 2) snprintf(val, sizeof val, "%s", st.showFps ? "ON" : "OFF");
       else snprintf(val, sizeof val, "ENTER TO RESET");
     }
-    ui.text(W * 0.5f - 440, y + 6, label, 1.5f, sel ? 0.96f : 0.68f, sel ? 0.94f : 0.72f, sel ? 0.86f : 0.76f);
-    float barX = W * 0.5f + 60.0f, barW = 240.0f;
+    ui.text(rowL + 20.0f, y + 6, label, 1.5f, sel ? 0.96f : 0.68f, sel ? 0.94f : 0.72f, sel ? 0.86f : 0.76f);
+    float barW = rowW * 0.26f, barX = rowL + rowW * 0.575f;
     if(slider >= 0.0f){
       ui.quad(barX, y + 8, barW, 12, 0.12f, 0.14f, 0.16f, 1.0f);
       ui.quad(barX, y + 8, barW * clampf(slider, 0.0f, 1.0f), 12, sel ? 0.94f : 0.45f, sel ? 0.65f : 0.50f, sel ? 0.24f : 0.55f, 1.0f);
@@ -1958,7 +1971,7 @@ void Game::drawSettings(){
   }
   if(menuButton(W * 0.5f, H - 66, 200, 40, "BACK", "", 2)){ st.clampAll(); saveCfg(); state = settingsReturn; }
   ui.textTrackedCentered(W * 0.5f, H - 96, "CLICK A ROW TO CHANGE IT  -  ESC TO GO BACK", 0.9f, 1.4f, 0.42f, 0.40f, 0.38f);
-  ui.flush(W, H);
+  ui.flush(RW, RH);
 }
 
 int gameRun(Platform* p, int argc, char** argv){
@@ -1976,6 +1989,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
   bool verifyInteract = false, verifyMap = false, verifyHunter = false;
   bool click2At = false; float click2PX = 0, click2PY = 0;
+  float uiScaleOverride = -1.0f;
   int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -1991,6 +2005,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--settings")) settingsShot = true;
     else if(!strcmp(argv[i], "--settings-tab") && i + 1 < argc) settingsTab = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--scale") && i + 1 < argc) scaleOverride = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--ui-scale") && i + 1 < argc) uiScaleOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--aa")) aaShot = true;
     else if(!strcmp(argv[i], "--dump-steps") && i + 1 < argc) dumpSteps = argv[++i];
     else if(!strcmp(argv[i], "--dump-cues") && i + 1 < argc) dumpCues = argv[++i];
@@ -2020,6 +2035,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--end-sel") && i + 1 < argc) endSelOverride = atoi(argv[++i]);
   }
   if(scaleOverride > 0.0f) g.st.scale = scaleOverride;
+  if(uiScaleOverride > 0.0f) g.st.uiScale = uiScaleOverride;
   if(aaShot) g.st.aa = 1;
   if(seedOverride){ haveSeed = true; g.runSeed = seedOverride; g.buildWorld(seedOverride); }
   if(dumpSteps){
