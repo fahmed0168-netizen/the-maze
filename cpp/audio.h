@@ -17,6 +17,14 @@ struct Audio {
   void creak();                 // distant wooden creak, an ambient event
   void drip();                  // distant water drip, an ambient event
   void breath(float rate);      // a single breath; rate < 1 for the hunter
+  // a hunter you can hear before you see it: panned by direction, quieter and duller with
+  // distance, duller again through a wall (occl 0 clear line, 1 behind a wall)
+  void hunterStep(float dist, float pan, float occl);
+  void hunterBreath(float dist, float pan, float occl);
+  float hunterStepGain(float dist, float occl) const;
+  float hunterStepCutoff(float dist, float occl) const;
+  bool dumpHunter(const char* path);   // offline stereo render of the hunter cues, for measurement
+  void loadAssets(const char* assetDir);   // wavs only, no device (headless verification)
   void setTension(float t);     // 0..1 - growl + heartbeat intensity
   void update(float dt);
   void toggleMute() { muted = !muted; if(muted) setTension(0); }

@@ -86,6 +86,7 @@ struct Voice {
   float pos = 0, rate = 1.0f;
   bool loop = false;
   float lpc = 1.0f, lpS = 0.0f;   // one-pole lowpass on a sample (a crouched step is muffled)
+  float pan = 0.0f;               // -1 hard left .. +1 hard right, equal power, unity at centre
 };
 
 static const int MAXV = 24;
@@ -213,7 +214,7 @@ static void dataCallback(ma_device* dev, void* out, const void* in, ma_uint32 fr
   float* o = (float*)out;
   float dt = 1.0f / g_sr;
   for(ma_uint32 i = 0; i < frames; i++){
-    float s = 0.0f;
+    float sl = 0.0f, sr = 0.0f;
     for(int v = 0; v < MAXV; v++){
       Voice& vo = g_v[v];
       if(!vo.active) continue;
@@ -236,18 +237,21 @@ static void dataCallback(ma_device* dev, void* out, const void* in, ma_uint32 fr
         val = synth(vo, dt);
       }
       if(vo.lpc < 1.0f){ vo.lpS += (val - vo.lpS) * vo.lpc; val = vo.lpS; }
-      s += val * g;
+      { float gv = val * g;
+        sl += gv * std::sqrt(1.0f - vo.pan);
+        sr += gv * std::sqrt(1.0f + vo.pan); }
       vo.t += dt;
       if(vo.loop){ if(vo.t > 1000.0f) vo.t = 0.0f; }
       else if(!vo.smp && vo.t > vo.dur){ vo.active = false; }
     }
-    s = s / (1.0f + std::fabs(s) * 0.4f);      // soft clip
-    o[i * 2 + 0] = s;
-    o[i * 2 + 1] = s;
+    sl = sl / (1.0f + std::fabs(sl) * 0.4f);   // soft clip, per channel so panning survives it
+    sr = sr / (1.0f + std::fabs(sr) * 0.4f);
+    o[i * 2 + 0] = sl;
+    o[i * 2 + 1] = sr;
   }
 }
 
-void Audio::init(const char* assetDir){
+void Audio::loadAssets(const char* assetDir){
   g_dir = assetDir ? assetDir : "";
   if(!g_dir.empty() && g_dir.back() != '/' && g_dir.back() != '\\') g_dir += "/";
   loadWav(g_dir + "sfx-footstep.wav", g_smp[SMP_FOOT]);
@@ -271,6 +275,10 @@ void Audio::init(const char* assetDir){
     }
   }
 
+}
+
+void Audio::init(const char* assetDir){
+  loadAssets(assetDir);
   if(getenv("MAZE_AUDIO_DEBUG")){
     const char* nm[SMP_COUNT] = { "footstep", "key", "growl", "win", "lose", "monster", "heartbeat",
                                    "breath", "door", "creak", "drip", "ambience" };
@@ -471,4 +479,160 @@ void Audio::update(float dt){
       oneShot(CUE_HEART, SMP_HEART, 1.0f, 0.5f + 0.5f * tension);
     }
   } else heartT = 0.0f;
+}
+
+// ---------------------------------------------------------------- hunter cues
+// The hunter is heard before it is seen. Every cue is placed by distance and by bearing
+// relative to the camera, so the player can tell which side of him it is on.
+static inline float clampf2(float v, float a, float b){ return v < a ? a : (v > b ? b : v); }
+float Audio::hunterStepGain(float dist, float occl) const {
+  // loud enough that a hunter 20 m away is unmistakable, dulled but not hidden by a wall
+  float atten = 1.0f / (1.0f + dist * 0.10f);          // 4 m .71, 12 m .45, 24 m .29
+  float wall = (occl > 0.5f) ? 0.72f : 1.0f;
+  float g = 1.60f * atten * wall;
+  return g > 1.0f ? 1.0f : g;
+}
+float Audio::hunterStepCutoff(float dist, float occl) const {
+  // one-pole coefficient: 1 is open, small is muffled. Distance dulls it, a wall dulls it more.
+  float c = 1.0f - clampf2(dist / 30.0f, 0.0f, 1.0f) * 0.55f - (occl > 0.5f ? 0.25f : 0.0f);
+  if(c < 0.10f) c = 0.10f;
+  return c;
+}
+
+void Audio::hunterStep(float dist, float pan, float occl){
+  if(!g_devOk || muted) return;
+  float vol = hunterStepGain(dist, occl);
+  float cut = hunterStepCutoff(dist, occl);
+  Voice* v;
+  if(!g_steps.empty()){
+    v = allocVoice(CUE_STEP_RUN);
+    v->smp = &g_steps[rand() % (int)g_steps.size()];
+    v->rate = 0.80f + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.06f;   // heavier, slower than yours
+    v->dur = 1.0f;
+  } else {
+    v = allocVoice(CUE_STEP_RUN);
+    v->dur = 0.55f;
+  }
+  v->vol = vol; v->pan = pan; v->lpc = cut;
+}
+
+void Audio::hunterBreath(float dist, float pan, float occl){
+  if(!g_devOk || muted) return;
+  float vol = 3.6f / (1.0f + dist * 0.14f);            // 6 m 1.6, 14 m 1.2, 26 m .77
+  if(occl > 0.5f) vol *= 0.72f;
+  if(vol > 1.6f) vol = 1.6f;
+  Voice* v = allocVoice(CUE_BREATH);
+  v->dur = 2.0f; v->vol = vol; v->pan = pan;
+  v->lpc = hunterStepCutoff(dist, occl);
+  if(g_smp[SMP_BREATH].ok){ v->smp = &g_smp[SMP_BREATH]; v->rate = 0.60f; }
+}
+
+static void writeWavStereo(const char* path, const std::vector<float>& inter, int sr){
+  FILE* f = fopen(path, "wb");
+  if(!f) return;
+  unsigned dataBytes = (unsigned)(inter.size() * 2);
+  unsigned char h[44] = {0};
+  memcpy(h, "RIFF", 4);
+  unsigned riff = 36 + dataBytes; memcpy(h + 4, &riff, 4);
+  memcpy(h + 8, "WAVEfmt ", 8);
+  unsigned fmtsz = 16; memcpy(h + 16, &fmtsz, 4);
+  unsigned short pcm = 1, ch = 2; memcpy(h + 20, &pcm, 2); memcpy(h + 22, &ch, 2);
+  unsigned rate = (unsigned)sr; memcpy(h + 24, &rate, 4);
+  unsigned byterate = (unsigned)sr * 4; memcpy(h + 28, &byterate, 4);
+  unsigned short align = 4, bits = 16; memcpy(h + 32, &align, 2); memcpy(h + 34, &bits, 2);
+  memcpy(h + 36, "data", 4); memcpy(h + 40, &dataBytes, 4);
+  fwrite(h, 1, 44, f);
+  for(size_t i = 0; i < inter.size(); i++){
+    float v = inter[i]; if(v > 1.0f) v = 1.0f; if(v < -1.0f) v = -1.0f;
+    short s16 = (short)(v * 32000.0f);
+    fwrite(&s16, 2, 1, f);
+  }
+  fclose(f);
+}
+
+bool Audio::dumpHunter(const char* path){
+  // Offline render through the same synthesis and the same pan law as the live mixer:
+  // the same step at five bearings, then breathing at three distances. Stereo, so the
+  // left/right balance can be measured rather than claimed.
+  const int SR = 22050;
+  std::vector<float> out;
+  const float pans[5] = { -1.0f, -0.5f, 0.0f, 0.5f, 1.0f };
+  const float dists[5] = { 4.0f, 8.0f, 12.0f, 20.0f, 30.0f };
+  for(int k = 0; k < 5; k++){
+    // one step at 12 m, swung across the field
+    float seg = 0.75f;
+    int n = (int)(seg * SR);
+    Voice v; v.cue = CUE_STEP_RUN; v.seed = 7717u + k * 331u; v.t = 0.0f;
+    const Sample* sp = g_steps.empty() ? nullptr : &g_steps[(size_t)k % g_steps.size()];
+    float pos = 0.0f;
+    float vol = hunterStepGain(12.0f, 0.0f), cut = hunterStepCutoff(12.0f, 0.0f);
+    float lpS = 0.0f;
+    float pl = std::sqrt(1.0f - pans[k]), pr = std::sqrt(1.0f + pans[k]);
+    for(int i = 0; i < n; i++){
+      float val;
+      if(sp && !sp->pcm.empty()){
+        size_t i0 = (size_t)pos;
+        if(i0 + 1 >= sp->pcm.size()){ pos = 0.0f; i0 = 0; }
+        float frac = pos - (float)i0;
+        val = sp->pcm[i0] * (1.0f - frac) + sp->pcm[i0 + 1] * frac;
+        pos += 0.80f * (sp->rate / (float)SR);
+      } else val = synth(v, 1.0f / SR);
+      lpS += (val - lpS) * cut;
+      float g = lpS * vol;
+      out.push_back(g * pl); out.push_back(g * pr);
+      v.t += 1.0f / SR;
+    }
+    for(int i = 0; i < (int)(0.35f * SR); i++){ out.push_back(0.0f); out.push_back(0.0f); }
+  }
+  for(int k = 0; k < 5; k++){
+    // the same step at five distances, dead ahead, so the fall-off can be measured
+    int n = (int)(0.75f * SR);
+    Voice v; v.cue = CUE_STEP_RUN; v.seed = 991u + k * 77u; v.t = 0.0f;
+    const Sample* sp = g_steps.empty() ? nullptr : &g_steps[(size_t)k % g_steps.size()];
+    float pos = 0.0f;
+    float vol = hunterStepGain(dists[k], 0.0f), cut = hunterStepCutoff(dists[k], 0.0f);
+    float lpS = 0.0f;
+    for(int i = 0; i < n; i++){
+      float val;
+      if(sp && !sp->pcm.empty()){
+        size_t i0 = (size_t)pos;
+        if(i0 + 1 >= sp->pcm.size()){ pos = 0.0f; i0 = 0; }
+        float frac = pos - (float)i0;
+        val = sp->pcm[i0] * (1.0f - frac) + sp->pcm[i0 + 1] * frac;
+        pos += 0.80f * (sp->rate / (float)SR);
+      } else val = synth(v, 1.0f / SR);
+      lpS += (val - lpS) * cut;
+      float g = lpS * vol;
+      out.push_back(g); out.push_back(g);
+      v.t += 1.0f / SR;
+    }
+    for(int i = 0; i < (int)(0.35f * SR); i++){ out.push_back(0.0f); out.push_back(0.0f); }
+  }
+  for(int k = 0; k < 3; k++){
+    // breathing at 6, 14 and 26 m
+    const float bd[3] = { 6.0f, 14.0f, 26.0f };
+    int n = (int)(2.2f * SR);
+    float vol = 1.0f / (1.0f + bd[k] * 0.19f), cut = hunterStepCutoff(bd[k], 0.0f);
+    float lpS = 0.0f;
+    for(int i = 0; i < n; i++){
+      float val;
+      if(g_smp[SMP_BREATH].ok){
+        const std::vector<float>& pcm = g_smp[SMP_BREATH].pcm;
+        float pos = (float)i * 0.60f * (g_smp[SMP_BREATH].rate / (float)SR);
+        size_t i0 = (size_t)pos;
+        if(i0 + 1 >= pcm.size()) break;
+        float frac = pos - (float)i0;
+        val = pcm[i0] * (1.0f - frac) + pcm[i0 + 1] * frac;
+      } else {
+        Voice v; v.cue = CUE_BREATH; v.seed = 55u + k; v.t = (float)i / SR;
+        val = synth(v, 1.0f / SR);
+      }
+      lpS += (val - lpS) * cut;
+      float g = lpS * vol;
+      out.push_back(g); out.push_back(g);
+    }
+    for(int i = 0; i < (int)(0.3f * SR); i++){ out.push_back(0.0f); out.push_back(0.0f); }
+  }
+  writeWavStereo(path, out, SR);
+  return true;
 }

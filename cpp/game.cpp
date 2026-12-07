@@ -234,10 +234,23 @@ static void generateMaze(Maze& m, uint32_t seed){
   for(int i = 0; i < m.W * m.H; i++) if(m.grid[i] == 0 && dist[i] > 6) floors.push_back(i);
   for(int i = (int)floors.size() - 1; i > 0; i--) std::swap(floors[i], floors[rng.range(0, i)]);
   for(int i = 0; i < 24 && i < (int)floors.size(); i++) m.keyCells.push_back(floors[i]);
+  // hunters: up to six start cells, on the player's side of the maze and spread out, so
+  // three to five of them do not all sit in one corner of a 180 m map
   m.monsterCells.clear();
-  for(int i = 0; i < (int)floors.size() && (int)m.monsterCells.size() < 2; i++){
-    int c = floors[floors.size() - 1 - i];
-    if(dist[c] > 20) m.monsterCells.push_back(c);
+  for(int pass = 0; pass < 3 && (int)m.monsterCells.size() < 6; pass++){
+    int lo = pass == 0 ? 6 : (pass == 1 ? 4 : 3), hi = pass == 0 ? 14 : (pass == 1 ? 20 : 30);
+    int apartMin = pass == 0 ? 9 : (pass == 1 ? 7 : 5);
+    for(int i = 0; i < (int)floors.size() && (int)m.monsterCells.size() < 6; i++){
+      int c = floors[floors.size() - 1 - i];
+      if(dist[c] < lo || dist[c] > hi) continue;
+      bool apart = true;
+      int cx2 = c % m.W, cz2 = c / m.W;
+      for(int other : m.monsterCells){
+        int ox = other % m.W, oz = other / m.W;
+        if(std::abs(ox - cx2) + std::abs(oz - cz2) < apartMin){ apart = false; break; }
+      }
+      if(apart) m.monsterCells.push_back(c);
+    }
   }
 }
 
@@ -354,8 +367,12 @@ static const char* WORLD_FS =
   "  float atten=1.0/(1.0+0.07*d*d);\n"
   "  float spot=max(dot(N,L),0.0)*cone*atten*uTorchOn*4.4;\n"
   "  spot=spot/(1.0+spot*0.45);\n"
-  "  vec3 col=base*(vec3(uAmbient*0.55)+vec3(0.55,0.66,0.85)*moon+vec3(1.0,0.93,0.80)*spot);\n"
-  "  float f=clamp((length(vWorld-uCam)-uFogNear)/(uFogFar-uFogNear),0.0,1.0);\n"
+  "  float dc=length(vWorld-uCam);\n"
+  // no ambient fill to speak of: the beam is the light. A dim pool right around the feet is all
+  // that is left, so the floor is readable at arms length and nothing beyond it is.
+  "  float pool=1.0/(1.0+1.25*dc*dc);\n"
+  "  vec3 col=base*(vec3(uAmbient*0.10)+vec3(0.55,0.66,0.85)*moon*0.16+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.55);\n"
+  "  float f=clamp((dc-uFogNear)/(uFogFar-uFogNear),0.0,1.0);\n"
   "  col=col*1.18*uBright; col=col/(col+0.62);\n"
   "  FragColor=vec4(mix(col,uFogColor,f),1.0);\n"
   "}\n";
@@ -414,11 +431,11 @@ struct Diff {
 // speeds, sight, hearing and hunter patience match the web build's DIFF table
 static const Diff DIFFS[6] = {
   { "PRACTICE",  8, 0, 1.7f, 2.9f,  0.0f, 0.55f, 2.5f,  8.0f, 2.0f, 5.0f, 14, 22, 18.0f },
-  { "EASY",      8, 1, 1.7f, 2.9f,  9.0f, 0.70f, 2.5f,  9.0f, 2.0f, 5.0f, 14, 18, 18.0f },
-  { "NORMAL",   12, 1, 2.1f, 3.7f, 12.0f, 1.00f, 3.5f, 14.0f, 3.0f, 6.0f, 12, 16, 26.0f },
-  { "HARD",     18, 1, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f, 10, 14, 34.0f },
-  { "NIGHTMARE",18, 2, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f,  9, 12, 34.0f },
-  { "HELL",     24, 2, 3.0f, 6.4f, 18.0f, 1.75f, 7.0f, 30.0f, 4.0f, 8.0f,  8, 10, 44.0f },
+  { "EASY",      8, 3, 1.7f, 2.9f,  9.0f, 0.70f, 2.5f,  9.0f, 2.0f, 5.0f, 14, 18, 18.0f },
+  { "NORMAL",   12, 3, 2.1f, 3.7f, 12.0f, 1.00f, 3.5f, 14.0f, 3.0f, 6.0f, 12, 16, 26.0f },
+  { "HARD",     18, 3, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f, 10, 14, 34.0f },
+  { "NIGHTMARE",18, 4, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f,  9, 12, 34.0f },
+  { "HELL",     24, 5, 3.0f, 6.4f, 18.0f, 1.75f, 7.0f, 30.0f, 4.0f, 8.0f,  8, 10, 44.0f },
 };
 
 // noise radii, straight from the web build's NOISE table
@@ -438,6 +455,11 @@ struct Monster {
   float yaw = 0, animT = 0;
   float pauseT = 0, unseenT = 0;
   int goalX = -1, goalZ = -1;   // the cell the current path leads to
+  // searching: it stops where it lost you, listens, then works round the flanks
+  float listenT = 0, searchAng = 0;
+  int searchPts = 0;
+  // its own sound, so you hear it before you see it
+  float stepT = 0, breathT = 0;
 };
 
 struct Can { float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, spin = 0; bool landed = false; float t = 0; };
@@ -802,6 +824,8 @@ void Game::emitNoise(float x, float z, float radius){
     mn.searchT = d.searchTime;
     mn.repathT = 0.0f;
     mn.pauseT = 0.0f;
+    mn.searchPts = 0; mn.listenT = 0.55f;
+    mn.searchAng = std::atan2(x - mn.x, z - mn.z);
   }
 }
 
@@ -1222,21 +1246,100 @@ void Game::updateGame(float dt){
     } else if(mn.state == 1){
       // keep chasing the last known spot for a while before giving up
       mn.unseenT += dt;
-      if(mn.unseenT > d.loseSight){ mn.state = 2; mn.searchT = d.searchTime; mn.repathT = 0.0f; }
+      if(mn.unseenT > d.loseSight){
+        // it has lost you: stop, listen, then search the flanks instead of following your trail
+        mn.state = 2; mn.searchT = d.searchTime; mn.repathT = 0.0f;
+        mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1;
+        mn.searchPts = 0; mn.listenT = 0.9f;
+        mn.searchAng = std::atan2(pos.x - mn.x, pos.z - mn.z);
+      }
     }
-    if(mn.state == 2){ mn.searchT -= dt; if(mn.searchT <= 0) mn.state = 0; }
+    if(mn.state == 2){ mn.searchT -= dt; if(mn.searchT <= 0){ mn.state = 0; mn.listenT = 0.0f; mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1; } }
 
     if(dist < 1.15f && !hidden){ state = 5; endSel = 0; audio.lose(); }
     if(state != 1) return;                      // caught: stop simulating this frame
 
     mn.animT += dt;
+    // ---- its own sound: footsteps while it walks, breathing while it stands, placed in the
+    // stereo field by bearing so the player knows which side it is on before he sees it
+    {
+      float pdx = mn.x - pos.x, pdz = mn.z - pos.z;
+      float pdist = std::sqrt(pdx * pdx + pdz * pdz);
+      float pan = 0.0f;
+      if(pdist > 0.001f){
+        float rx = std::cos(yaw), rz = -std::sin(yaw);          // the camera's right vector
+        pan = clampf((pdx * rx + pdz * rz) / pdist, -1.0f, 1.0f);
+      }
+      float occl = (sees || losClear(maze, mcx, mcz, pcx, pcz)) ? 0.0f : 1.0f;
+      bool walking = (mn.listenT <= 0.0f) && (mn.state != 0 || mn.pauseT <= 0.0f) &&
+                     (mn.pathI < (int)mn.path.size());
+      if(pdist < 34.0f){
+        if(walking){
+          mn.stepT -= dt;
+          if(mn.stepT <= 0.0f){
+            audio.hunterStep(pdist, pan, occl);
+            float spd = (mn.state == 1) ? d.chase : d.patrol;
+            mn.stepT = clampf(1.05f / std::max(0.6f, spd), 0.14f, 1.4f);
+          }
+          mn.breathT = 0.5f;
+        } else {
+          mn.breathT -= dt;
+          if(mn.breathT <= 0.0f){
+            audio.hunterBreath(pdist, pan, occl);
+            mn.breathT = (mn.state == 1) ? 1.25f : (2.1f + ((float)(rand() % 1000) / 1000.0f) * 1.3f);
+          }
+        }
+      }
+    }
     // a hunter that reached its patrol target stands and listens for a moment
     if(mn.state == 0 && mn.pauseT > 0.0f){ mn.pauseT -= dt; continue; }
+    // searching: it stops dead, listens and sweeps its head before moving again
+    if(mn.state == 2 && mn.listenT > 0.0f){
+      mn.listenT -= dt;
+      mn.yaw += dt * 1.25f;
+      if(mn.listenT <= 0.0f) mn.repathT = 0.0f;
+      continue;
+    }
     mn.repathT -= dt;
-    int gtx = pcx, gtz = pcz;
-    if(mn.state == 2){ gtx = (int)(mn.lastSeenX / CELL); gtz = (int)(mn.lastSeenZ / CELL); }
+    // while it can see you it heads for where you are; the moment it cannot, it only knows
+    // where you were last seen and has to go and look there
+    int gtx = sees ? pcx : (int)(mn.lastSeenX / CELL);
+    int gtz = sees ? pcz : (int)(mn.lastSeenZ / CELL);
     bool exhausted = (mn.pathI >= (int)mn.path.size());
-    if(mn.state == 0){
+    if(mn.state == 2){
+      if(exhausted){
+        if(!mn.path.empty()){
+          // reached the search point: listen here, then look somewhere else
+          mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1;
+          mn.searchPts++;
+          mn.listenT = 1.1f + ((float)(rand() % 1000) / 1000.0f) * 1.1f;
+          if(mn.searchPts >= 6) mn.searchT = 0.0f;      // six places, then it gives up
+          continue;
+        }
+        // pick the next place: first where it lost you, then round the flanks - never
+        // straight down the corridor you ran down
+        int sx = -1, sz = -1;
+        for(int attempt = 0; attempt < 24 && sx < 0; attempt++){
+          if(mn.searchPts == 0){
+            sx = (int)(mn.lastSeenX / CELL); sz = (int)(mn.lastSeenZ / CELL);
+          } else {
+            float side = ((float)(rand() % 1000) / 1000.0f) < 0.5f ? -1.0f : 1.0f;
+            float off = side * (0.85f + ((float)(rand() % 1000) / 1000.0f) * 1.15f);
+            float ang = mn.searchAng + off;
+            float rad = (4.0f + ((float)(rand() % 1000) / 1000.0f) * 8.0f) / CELL;
+            sx = (int)(mn.lastSeenX / CELL + std::cos(ang) * rad);
+            sz = (int)(mn.lastSeenZ / CELL + std::sin(ang) * rad);
+          }
+          if(sx < 0 || sz < 0 || sx >= maze.W || sz >= maze.H){ sx = -1; continue; }
+          if(maze.isWall(sx, sz)){ sx = -1; continue; }
+        }
+        bool got = (sx >= 0) && bfsPath(maze, mcx, mcz, sx, sz, mn.path);
+        if(got){
+          mn.pathI = mn.path.size() > 1 ? 1 : 0;
+          mn.goalX = sx; mn.goalZ = sz;
+        } else if(++mn.searchPts >= 6) mn.searchT = 0.0f;   // nowhere left to look
+      }
+    } else if(mn.state == 0){
       // patrol: one destination at a time; on arrival stand and listen, then pick another
       if(exhausted){
         if(!mn.path.empty()){
@@ -1255,6 +1358,7 @@ void Game::updateGame(float dt){
         }
       }
     } else if(exhausted || mn.repathT <= 0.0f || gtx != mn.goalX || gtz != mn.goalZ){
+      // chasing: straight at the player, repathed as he moves
       mn.repathT = 0.45f;
       if(bfsPath(maze, mcx, mcz, gtx, gtz, mn.path)){
         mn.pathI = mn.path.size() > 1 ? 1 : 0;
@@ -1305,7 +1409,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
   glUniform3f(glGetUniformLocation(propProg, "uTorchPos"), pos.x, pos.y - 0.12f, pos.z);
   glUniform3f(glGetUniformLocation(propProg, "uTorchDir"), fwd.x, fwd.y, fwd.z);
   glUniform3f(glGetUniformLocation(propProg, "uMoonDir"), -0.35f, 0.42f, -0.84f);
-  glUniform3f(glGetUniformLocation(propProg, "uFogColor"), 0.043f, 0.086f, 0.133f);
+  glUniform3f(glGetUniformLocation(propProg, "uFogColor"), 0.012f, 0.020f, 0.032f);
   glUniform1f(glGetUniformLocation(propProg, "uTorchOn"), torchOn ? 1.0f : 0.0f);
   glUniform1f(glGetUniformLocation(propProg, "uTorchRange"), 22.0f);
   glUniform1f(glGetUniformLocation(propProg, "uFogNear"), 2.0f);
@@ -1728,7 +1832,7 @@ void Game::render(){
   glUniform3f(glGetUniformLocation(worldProg, "uTorchPos"), torchPos.x, torchPos.y - 0.12f, torchPos.z);
   glUniform3f(glGetUniformLocation(worldProg, "uTorchDir"), fwd.x, fwd.y, fwd.z);
   glUniform3f(glGetUniformLocation(worldProg, "uMoonDir"), moonDir.x, moonDir.y, moonDir.z);
-  glUniform3f(glGetUniformLocation(worldProg, "uFogColor"), 0.043f, 0.086f, 0.133f);
+  glUniform3f(glGetUniformLocation(worldProg, "uFogColor"), 0.012f, 0.020f, 0.032f);
   glUniform1f(glGetUniformLocation(worldProg, "uTorchOn"), (torchOn && state != 0) ? 1.0f : 0.0f);
   glUniform1f(glGetUniformLocation(worldProg, "uTorchRange"), 22.0f);
   glUniform1f(glGetUniformLocation(worldProg, "uFogNear"), 2.0f);
@@ -2216,7 +2320,7 @@ void Game::drawScreenState(float W, float H){
       if(!any) snprintf(line, sizeof line, "NO BEST TIME YET");
       ui.textTrackedCentered(W * 0.5f, by + 4.0f * 56.0f + 26.0f, line, PXS(10.5f), 1.5f, 0.400f, 0.451f, 0.490f);
     }
-    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.15.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.16.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -2255,9 +2359,9 @@ void Game::drawScreenState(float W, float H){
     if(btn3(W * 0.5f, cy + ch + 36.0f, 230, "BACK", "", 2, false)) goScreen(0, false);
   } else if(state == 3){
     screenBg(W, H, 1.0f);
-    static const char* SHORT[6] = { "no monster", "1 monster", "1 monster, faster", "1 monster, very fast", "2 monsters", "2 monsters, faster" };
-    static const char* TAGS[6] = { "No monster. Learn the maze.", "One hunter. Slower than your sprint.", "One hunter, faster. It hears more.",
-                                   "One hunter that almost matches your sprint.", "Two hunters at HARD speed.", "Two hunters faster than you can sprint." };
+    static const char* SHORT[6] = { "no monster", "3 monsters", "3 monsters, faster", "3 monsters, very fast", "4 monsters", "5 monsters" };
+    static const char* TAGS[6] = { "No monster. Learn the maze.", "Three hunters. Slower than your sprint.", "Three hunters, faster. They hear more.",
+                                   "Three hunters that almost match your sprint.", "Four hunters at HARD speed.", "Five hunters faster than you can sprint." };
     float top = H * 0.035f;
     ui.textTrackedCentered(W * 0.5f, top, "SELECT DIFFICULTY", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
     ui.textTrackedCentered(W * 0.5f, top + 24.0f, TAGS[diffSel], PXS(11.5f), 2.6f, 0.576f, 0.631f, 0.678f);
@@ -2766,7 +2870,9 @@ void Game::init(Platform* pl){
   }
   usedAssets = (g_assetRoot.size() > 0);
   ui.loadFont((g_assetRoot + "assets/font.ttf").c_str());
+  // the wavs are loaded either way: the headless verifiers render the hunter cues offline
   if(!getenv("MAZE_NO_AUDIO")) audio.init((g_assetRoot + "assets/audio").c_str());
+  else audio.loadAssets((g_assetRoot + "assets/audio").c_str());
   cfgPath = g_assetRoot + "settings.cfg";
   if(!p->headless()) st.load(cfgPath);
   if(st.full) p->setFullscreen(true);   // remembered from last time
@@ -2982,6 +3088,9 @@ int gameRun(Platform* p, int argc, char** argv){
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
   bool verifyStage5 = false, noteShot = false, mapShot = false, invShot = false, aaShot = false;
   bool verifyKeys = false, verifyBob = false, verifyDoor = false, behindKeyShot = false;
+  bool verifyHunters = false, verifySearch = false, verifyAudio = false, verifyLight = false, torchOffShot = false;
+  std::string audioOut = "/tmp/hunter_audio.wav";
+  int diffOverride = -1;
   float insertShot = -1.0f;
   uint32_t seedOverride = 0; bool haveSeed = false;
   const char* dumpSteps = nullptr;
@@ -2997,7 +3106,7 @@ int gameRun(Platform* p, int argc, char** argv){
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
-    else if(!strcmp(argv[i], "--diff") && i + 1 < argc) g.diffSel = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--diff") && i + 1 < argc){ g.diffSel = atoi(argv[++i]); diffOverride = g.diffSel; }
     else if(!strcmp(argv[i], "--run")) autorun = true;
     else if(!strcmp(argv[i], "--near-key")) nearKey = true;
     else if(!strcmp(argv[i], "--at-vent")) atVent = true;
@@ -3047,6 +3156,12 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-keys")) verifyKeys = true;
     else if(!strcmp(argv[i], "--verify-bob")) verifyBob = true;
     else if(!strcmp(argv[i], "--verify-door")) verifyDoor = true;
+    else if(!strcmp(argv[i], "--verify-hunters")) verifyHunters = true;
+    else if(!strcmp(argv[i], "--verify-search")) verifySearch = true;
+    else if(!strcmp(argv[i], "--verify-audio")) verifyAudio = true;
+    else if(!strcmp(argv[i], "--verify-light")) verifyLight = true;
+    else if(!strcmp(argv[i], "--torch-off")) torchOffShot = true;
+    else if(!strcmp(argv[i], "--audio-out") && i + 1 < argc) audioOut = argv[++i];
     else if(!strcmp(argv[i], "--behind-key")) behindKeyShot = true;
     else if(!strcmp(argv[i], "--insert") && i + 1 < argc) insertShot = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--crouch")) crouchHold = true;
@@ -3092,6 +3207,7 @@ int gameRun(Platform* p, int argc, char** argv){
   if(autorun){ if(haveSeed) g.startRun(true); else g.startRun(); }
   if(autorun){
     if(!shot.empty()){ g.loadT = 0.0f; g.torchOn = true; }   // captures show the game lit, never the loading splash
+    if(torchOffShot) g.torchOn = false;                     // --torch-off: the beam is out
     int cx = (int)(g.pos.x / CELL), cz = (int)(g.pos.z / CELL);
     int best = -1; float bestYaw = 0;
     for(int d = 0; d < 16; d++){
@@ -3419,7 +3535,7 @@ int gameRun(Platform* p, int argc, char** argv){
   }
   for(int k = 0; k < 512; k++) p->in.mousePressed[k % 3] = false;
   if(verifyHunter){
-    g.diffSel = 2;
+    g.diffSel = (diffOverride >= 0) ? diffOverride : 2;
     g.startRun(false);
     // park the player far from the hunters so nothing ends the run, then let the world tick
     g.pos.x = (g.maze.exitX + 0.5f) * CELL; g.pos.z = (g.maze.exitZ + 0.5f) * CELL;
@@ -3562,6 +3678,225 @@ int gameRun(Platform* p, int argc, char** argv){
     int openOnClick = g.doorOpen ? 1 : 0;
     fprintf(stderr, "verify-stage5: notes=%d notesMentionKeys=%d notesMentionCode=%d keysNeeded=%d nearDoor=%d aimedAtDoor=%d doorShutBelowCount=%d keyFlightStarted=%d flightT0=%.2f flightT1=%.2f doorShutMidFlight=%d keysBeforeLanding=%d openOnLastKey=%d keysInserted=%d keysLeftInHand=%d openOnClick=%d\n",
             notes, notesMentionKeys, notesMentionCode, g.keysNeeded, nearDoorA, aimedA, shutBelowCount, flying, t0, t1, doorShutMidFlight, keysBeforeLanding, openOnLastKey, keysInserted, keysLeftInHand, openOnClick);
+    return 0;
+  }
+  if(verifyAudio){
+    // The placement of a hunter's sound: bearing around the player, distance, wall in between.
+    // These are the same numbers the live loop feeds the mixer.
+    fprintf(stderr, "verify-audio: bearing dist pan gain cutoff wall  (yaw 0 = facing -Z, + = right)\n");
+    const float angs[8] = { 0.0f, 45.0f, 90.0f, 135.0f, 180.0f, 225.0f, 270.0f, 315.0f };
+    const float dds[3] = { 4.0f, 12.0f, 24.0f };
+    for(int oi = 0; oi < 2; oi++)
+      for(int di = 0; di < 3; di++)
+        for(int ai = 0; ai < 8; ai++){
+          float a = angs[ai] * 3.14159265f / 180.0f;
+          float dx = std::sin(a), dz = -std::cos(a);          // player at the origin, yaw 0
+          float pan = clampf(dx, -1.0f, 1.0f);                 // right vector is (1,0)
+          float gain = g.audio.hunterStepGain(dds[di], (float)oi);
+          float cut = g.audio.hunterStepCutoff(dds[di], (float)oi);
+          fprintf(stderr, "  %6.0f deg %5.1f m  pan %+5.2f  gain %.3f  cutoff %.2f  wall %d\n",
+                  angs[ai], dds[di], pan, gain, cut, oi);
+        }
+    // the same cues rendered offline through the same synth and pan law, into one stereo wav
+    bool wrote = g.audio.dumpHunter(audioOut.c_str());
+    fprintf(stderr, "verify-audio: stereo render %s -> %s\n", wrote ? "written" : "FAILED", audioOut.c_str());
+    return 0;
+  }
+  if(verifyLight){
+    // What a surface is worth under the old lighting and the new. Same arithmetic as the
+    // fragment shader: base colour 0.5, brightness 1.0.
+    auto lum = [](float base, float amb, float spot, float pool){
+      float col = base * (amb + spot * 0.93f + pool);
+      col = col * 1.18f;
+      return col / (col + 0.62f);
+    };
+    auto poolAt = [](float d){ return 0.55f / (1.0f + 1.25f * d * d) * 0.65f; };
+    auto spotAt = [](float d){ float a = 1.0f / (1.0f + 0.07f * d * d); float sp = a * 4.4f; return sp / (1.0f + sp * 0.45f); };
+    fprintf(stderr, "verify-light A: down the beam, torch on\n  dist   old    new\n");
+    float oldReach = 0, newReach = 0;
+    for(int i = 1; i <= 24; i++){
+      float d = (float)i;
+      float o = lum(0.5f, 0.42f * 0.55f, spotAt(d), 0.0f);
+      float n = lum(0.5f, 0.42f * 0.10f, spotAt(d), poolAt(d));
+      if(i <= 6 || i % 3 == 0) fprintf(stderr, "  %3.0f m  %.3f  %.3f\n", d, o, n);
+      if(o > 0.055f) oldReach = d;
+      if(n > 0.055f) newReach = d;
+    }
+    fprintf(stderr, "verify-light B: a wall beside you, outside the beam\n  dist   old(torch on)  new(torch on)  new(torch off)\n");
+    float oldSide = 0, newSideOn = 0, newSideOff = 0;
+    for(int i = 1; i <= 10; i++){
+      float d = (float)i;
+      float o = lum(0.5f, 0.42f * 0.55f, 0.0f, 0.0f);
+      float nOn = lum(0.5f, 0.42f * 0.10f, 0.0f, poolAt(d));
+      float nOff = nOn;
+      fprintf(stderr, "  %3.0f m   %.3f          %.3f          %.3f\n", d, o, nOn, nOff);
+      if(o > 0.055f) oldSide = d;
+      if(nOn > 0.055f) newSideOn = d;
+      if(nOff > 0.055f) newSideOff = d;
+    }
+    fprintf(stderr, "  beam-lit readable to: old %.0f m, new %.0f m\n", oldReach, newReach);
+    fprintf(stderr, "  off-beam readable to: old %.0f m, new %.0f m (torch off %.0f m)\n", oldSide, newSideOn, newSideOff);
+    fprintf(stderr, "  ambient multiplier: %.3f -> %.3f (%.0f%% of what it was)\n",
+            0.42f * 0.55f, 0.42f * 0.10f, (0.42f * 0.10f) / (0.42f * 0.55f) * 100.0f);
+    return 0;
+  }
+  if(verifySearch){
+    // Break line of sight on a chasing hunter and time what it does next: how long it keeps
+    // going to where it last saw you, where it listens, and how long before it finds you again.
+    // Scenario 1 stands still 6-13 m away with no line of sight; scenario 2 vanishes 30 m off.
+    for(int scenario = 0; scenario < 2; scenario++){
+      g.diffSel = (diffOverride >= 0) ? diffOverride : 2;
+      g.buildWorld(4242);
+      g.startRun(true);
+      g.loadT = 0.0f;
+      g.pos = Vec3((g.maze.spawnX + 0.5f) * CELL, 1.62f, (g.maze.spawnZ + 0.5f) * CELL);
+      g.eyeY = 1.62f; g.hidden = false; g.enc.active = false;
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      if(g.monsters.empty()){ fprintf(stderr, "verify-search: no hunters at this difficulty\n"); return 0; }
+      Monster& mn = g.monsters[0];
+      int pcx = (int)(g.pos.x / CELL), pcz = (int)(g.pos.z / CELL);
+      int bx = -1, bz = -1, bestD = 999;
+      for(int dx = -6; dx <= 6; dx++) for(int dz = -6; dz <= 6; dz++){
+        if(!dx && !dz) continue;
+        int cx = pcx + dx, cz = pcz + dz;
+        if(g.solidAt((cx + 0.5f) * CELL, (cz + 0.5f) * CELL)) continue;
+        if(!losClear(g.maze, cx, cz, pcx, pcz)) continue;
+        int d = std::abs(std::abs(dx) + std::abs(dz) - 5);      // about five cells off
+        if(d < bestD){ bestD = d; bx = cx; bz = cz; }
+      }
+      if(bx < 0){ fprintf(stderr, "verify-search: no open cell with a line to the spawn\n"); return 0; }
+      mn.x = (bx + 0.5f) * CELL; mn.z = (bz + 0.5f) * CELL;
+      mn.state = 1; mn.unseenT = 0.0f; mn.lastSeenX = g.pos.x; mn.lastSeenZ = g.pos.z;
+      mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1; mn.repathT = 0.0f;
+      for(int i = 0; i < 10; i++) g.updateGame(0.05f);        // half a second of real chase
+      fprintf(stderr, "verify-search [%s]: diff=%s hunter %.1f m away, chasing=%d\n",
+              scenario == 0 ? "stand still, no line of sight" : "vanish 30 m away",
+              DIFFS[g.diffSel].label,
+              std::sqrt((mn.x - g.pos.x) * (mn.x - g.pos.x) + (mn.z - g.pos.z) * (mn.z - g.pos.z)),
+              mn.state == 1);
+      int tx = -1, tz = -1;
+      float bestScore = 1e9f;
+      for(int dx = -34; dx <= 34; dx++) for(int dz = -34; dz <= 34; dz++){
+        int cx = pcx + dx, cz = pcz + dz;
+        if(cx < 0 || cz < 0 || cx >= g.maze.W || cz >= g.maze.H) continue;
+        if(g.solidAt((cx + 0.5f) * CELL, (cz + 0.5f) * CELL)) continue;
+        if(losClear(g.maze, cx, cz, (int)(mn.x / CELL), (int)(mn.z / CELL))) continue;
+        float px2 = (cx + 0.5f) * CELL, pz2 = (cz + 0.5f) * CELL;
+        float d = std::sqrt((px2 - mn.x) * (px2 - mn.x) + (pz2 - mn.z) * (pz2 - mn.z));
+        if(scenario == 0){
+          if(d < 6.0f || d > 13.0f) continue;
+          float score = std::fabs(d - 9.0f);
+          if(score < bestScore){ bestScore = score; tx = cx; tz = cz; }
+        } else {
+          if(d < 26.0f || d > 36.0f) continue;
+          float score = std::fabs(d - 30.0f);
+          if(score < bestScore){ bestScore = score; tx = cx; tz = cz; }
+        }
+      }
+      if(tx < 0){ fprintf(stderr, "  no cell to stand in\n"); continue; }
+      g.pos = Vec3((tx + 0.5f) * CELL, 1.62f, (tz + 0.5f) * CELL);
+      g.eyeY = 1.62f;
+      for(size_t oi = 1; oi < g.monsters.size(); oi++){
+        Monster& other = g.monsters[oi];
+        int ox = -1, oz = -1; float obest = 1e9f;
+        for(int dx = -30; dx <= 30; dx += 3) for(int dz = -30; dz <= 30; dz += 3){
+          int cx = tx + dx, cz = tz + dz;
+          if(cx < 1 || cz < 1 || cx >= g.maze.W - 1 || cz >= g.maze.H - 1) continue;
+          if(g.solidAt((cx + 0.5f) * CELL, (cz + 0.5f) * CELL)) continue;
+          float d = std::sqrt((float)(dx * dx + dz * dz));
+          if(d < 22.0f) continue;
+          float sc = std::fabs(d - 24.0f);
+          if(sc < obest){ obest = sc; ox = cx; oz = cz; }
+        }
+        if(ox >= 0){ other.x = (ox + 0.5f) * CELL; other.z = (oz + 0.5f) * CELL;
+                     other.state = 0; other.path.clear(); other.pathI = 0;
+                     other.goalX = other.goalZ = -1; other.pauseT = 999.0f; other.listenT = 0.0f; }
+      }
+      fprintf(stderr, "  moved to cell %d,%d: %.1f m from the hunter, line of sight %d, game state %d\n",
+              tx, tz, std::sqrt((mn.x - g.pos.x) * (mn.x - g.pos.x) + (mn.z - g.pos.z) * (mn.z - g.pos.z)),
+              losClear(g.maze, tx, tz, (int)(mn.x / CELL), (int)(mn.z / CELL)) ? 1 : 0, g.state);
+      float escAng = std::atan2(g.pos.x - mn.x, g.pos.z - mn.z);
+      int prevState = mn.state, prevPts = mn.searchPts;
+      float tSearch = -1.0f, tEnd = -1.0f, tCaught = -1.0f, tReacq = -1.0f;
+      float listenTotal = 0.0f, tListen = -1.0f;
+      for(int i = 0; i < 2400; i++){                           // 120 s
+        g.updateGame(0.05f);
+        float t = (i + 1) * 0.05f;
+        if(tSearch < 0.0f && mn.state == 2) tSearch = t;
+        if(mn.listenT > 0.0f && tListen < 0.0f) tListen = t;
+        if(mn.listenT <= 0.0f && tListen >= 0.0f){ listenTotal += t - tListen; tListen = -1.0f; }
+        if(mn.searchPts != prevPts){
+          float ddx2 = mn.x - mn.lastSeenX, ddz2 = mn.z - mn.lastSeenZ;
+          float bang = std::atan2(mn.x - mn.lastSeenX, mn.z - mn.lastSeenZ) - mn.searchAng;
+          while(bang > 3.14159265f) bang -= 6.2831853f;
+          while(bang < -3.14159265f) bang += 6.2831853f;
+          float dfrom = std::sqrt(ddx2 * ddx2 + ddz2 * ddz2);
+          fprintf(stderr, "  search point %d at %.1f s: hunter %.1f m from where it lost you, %+.0f deg off your trail, listened %.1f s\n",
+                  mn.searchPts, t, dfrom, bang * 180.0f / 3.14159265f, listenTotal);
+          prevPts = mn.searchPts;
+        }
+        if(mn.state == 1 && prevState == 2){ tReacq = t; break; }
+        if(g.state == 5){ tCaught = t; break; }
+        if(prevState == 2 && mn.state == 0){ tEnd = t; break; }
+        prevState = mn.state;
+      }
+      if(tSearch >= 0) fprintf(stderr, "  lost sight -> started searching at %.1f s\n", tSearch);
+      else fprintf(stderr, "  never started searching\n");
+      if(tReacq >= 0){
+        float apAng = std::atan2(mn.x - g.pos.x, mn.z - g.pos.z);
+        float diff = apAng - escAng;
+        while(diff > 3.14159265f) diff -= 6.2831853f;
+        while(diff < -3.14159265f) diff += 6.2831853f;
+        fprintf(stderr, "  saw you again at %.1f s, %.1f m away, from %.0f deg off the line you left by\n",
+                tReacq, std::sqrt((mn.x - g.pos.x) * (mn.x - g.pos.x) + (mn.z - g.pos.z) * (mn.z - g.pos.z)),
+                diff * 180.0f / 3.14159265f);
+      } else if(tCaught >= 0){
+        fprintf(stderr, "  caught you at %.1f s (walked into you while searching)\n", tCaught);
+      } else if(tEnd >= 0){
+        fprintf(stderr, "  gave up at %.1f s after %d search points, back to patrol\n", tEnd, mn.searchPts);
+      } else fprintf(stderr, "  still searching at 120 s (state %d, %d points)\n", mn.state, mn.searchPts);
+    }
+    return 0;
+  }
+  if(verifyHunters){
+    fprintf(stderr, "verify-hunters: diff hunters caughtAfter nearestStart nearest20s hunterMetres20s\n");
+    for(int d = 1; d <= 5; d++){
+      g.diffSel = d;
+      g.buildWorld(700 + d);
+      g.startRun(true);
+      g.loadT = 0.0f;
+      int n = (int)g.monsters.size();
+      // stand where the player actually starts, and do not move
+      float bestClear = 1e9f;
+      g.pos = Vec3((g.maze.spawnX + 0.5f) * CELL, 1.62f, (g.maze.spawnZ + 0.5f) * CELL);
+      for(auto& mn : g.monsters){
+        float dx = mn.x - g.pos.x, dz = mn.z - g.pos.z;
+        bestClear = std::min(bestClear, std::sqrt(dx * dx + dz * dz));
+      }
+      g.eyeY = 1.62f; g.hidden = false; g.enc.active = false;
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      for(int k = 0; k < 3; k++) p->in.mousePressed[k] = false;
+      float nearest0 = bestClear, nearest20 = 0.0f, hunterMetres = 0.0f;
+      float caughtAt = -1.0f;
+      std::vector<float> px0, pz0;
+      for(auto& mn : g.monsters){ px0.push_back(mn.x); pz0.push_back(mn.z); }
+      for(int i = 0; i < 2400; i++){          // up to 120 s standing still
+        g.updateGame(0.05f);
+        if(i == 399){                          // 20 s in
+          nearest20 = 1e9f;
+          for(auto& mn : g.monsters){
+            float dx = mn.x - g.pos.x, dz = mn.z - g.pos.z;
+            nearest20 = std::min(nearest20, std::sqrt(dx * dx + dz * dz));
+          }
+          for(size_t k = 0; k < g.monsters.size(); k++)
+            hunterMetres += std::sqrt((g.monsters[k].x - px0[k]) * (g.monsters[k].x - px0[k]) +
+                                      (g.monsters[k].z - pz0[k]) * (g.monsters[k].z - pz0[k]));
+        }
+        if(g.state == 4 || g.state == 5){ caughtAt = (i + 1) * 0.05f; break; }
+      }
+      fprintf(stderr, "  %-9s hunters=%d caughtAfter=%.1f s nearestStart=%.1f m nearest20s=%.1f m hunterMetres20s=%.1f m\n",
+              DIFFS[d].label, n, caughtAt, nearest0, nearest20, hunterMetres);
+    }
     return 0;
   }
   if(verifyDoor){
