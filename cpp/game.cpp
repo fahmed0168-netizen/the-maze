@@ -477,8 +477,7 @@ struct Game {
   std::vector<Can> cans;
   std::vector<Battery> batteries;
   std::vector<Note> notes;
-  std::string exitCode = "0000", keypadBuf;
-  bool noteOpen = false, mapOpen = false, keypadOpen = false, codeKnown = false;
+  bool noteOpen = false, mapOpen = false;
   int noteIdx = -1;
   float nearNoteD = 1e9f; int nearNote = -1; bool nearDoor = false;
   struct Toast { std::string text; float t = 0.0f; };
@@ -520,11 +519,33 @@ struct Game {
   ObjMesh mKey, mDoor, mBattery, mCan, mGrate, mKeypad, mNote;   // CC0 prop models
   float propT = 0.0f;      // clock for the prop animation
   float doorAnim = 0.0f;   // 0 shut, 1 fully swung open
+  // item 9: keys go in one at a time, each one flown from the hand into the lock plate
+  bool inserting = false, insFreeze = false;
+  float insT = 0.0f, insDur = 0.62f, plateFlash = 0.0f;
+  int dbgKeyDrawn = 0, dbgKeyCulled = 0;   // key markers drawn / hidden by a wall, per frame
+  unsigned dbgKeyMask = 0, dbgKeyCullMask = 0;   // which key indices those were
   float doorYaw = 0.0f;    // turns the whole door assembly to face the corridor
   float grateAnim = 0.0f;  // the vent grille over the player's head, 0 shut 1 lifted
   Settings st;
   std::string cfgPath;
   float fps = 0.0f, bobT = 0.0f, bobOff = 0.0f;
+  // head bob, one curve per movement state
+  float bobPhase = 0.0f, bobY = 0.0f, bobX = 0.0f, bobRoll = 0.0f, landDip = 0.0f, landVel = 0.0f;
+  // carried items and the pickup under the crosshair
+  int invKeys = 0, invBatteries = 0;
+  int lookKey = -1, lookBatt = -1;
+  void drawDevice(float W, float H);
+  bool seesPoint(float x, float z, float maxDist);
+  bool aimedAtNearestVent(){
+    float bestD = 1e9f, bx = 0, bz = 0;
+    for(auto& v : vents){
+      float dx = v.x - pos.x, dz = v.z - pos.z;
+      float dd = dx * dx + dz * dz;
+      if(dd < bestD){ bestD = dd; bx = v.x; bz = v.z; }
+    }
+    if(bestD > 1.25f * 1.25f) return false;
+    return aimedAt(bx, bz, 0.94f);
+  }
   int setTab = 0, setRow = 0, rebindAction = -1, settingsReturn = 0;
   float mouseX = 0, mouseY = 0;    // framebuffer pixels, for the mouse-driven menus
   bool clickNow = false;
@@ -831,6 +852,7 @@ void Game::updatePlayer(float dt){
     eyeY += vy * dt;
     if(eyeY <= targetEye){
       eyeY = targetEye; vy = 0.0f; grounded = true;
+      landVel = -1.05f;                       // the landing dip
       emitNoise(pos.x, pos.z, NOISE_LAND);
     }
   } else {
@@ -873,8 +895,34 @@ void Game::updatePlayer(float dt){
   if(st.pressed(p->in.pressed, p->in.mousePressed, A_FLASH)) torchOn = !torchOn;
   if(p->in.pressed[KEY_M]) audio.toggleMute();
   float moved = std::sqrt(vx * vx + vz * vz) / std::max(dt, 1e-4f);
-  if(st.bob && moved > 0.5f && !hidden){ bobT += dt * (wantSprint ? 11.0f : 8.0f); bobOff = std::sin(bobT) * 0.035f; }
-  else { bobOff *= 0.90f; }
+  // head bob: a step curve per state, driven by distance walked rather than by time, so it
+  // stays in step when you slow down, and it settles when you stop
+  {
+    float moving = (std::fabs(fw) + std::fabs(strafe) > 0.01f) ? 1.0f : 0.0f;
+    bool on = st.bob && moving > 0.5f && !hidden;
+    if(on){
+      float rate = wantCrouch ? 5.6f : (wantSprint ? 10.2f : 7.6f);
+      bobPhase += dt * rate;
+      float amp = wantCrouch ? 0.013f : (wantSprint ? 0.052f : 0.027f);
+      float tgtY = std::sin(bobPhase * 2.0f) * amp;               // two dips per stride
+      float tgtX = std::cos(bobPhase) * amp * 0.62f;              // weight shifting side to side
+      float tgtR = std::cos(bobPhase) * (wantSprint ? 0.017f : 0.009f);
+      bobY += (tgtY - bobY) * clampf(dt * 22.0f, 0.0f, 1.0f);
+      bobX += (tgtX - bobX) * clampf(dt * 18.0f, 0.0f, 1.0f);
+      bobRoll += (tgtR - bobRoll) * clampf(dt * 16.0f, 0.0f, 1.0f);
+    } else {
+      bobY += (0.0f - bobY) * clampf(dt * 9.0f, 0.0f, 1.0f);
+      bobX += (0.0f - bobX) * clampf(dt * 9.0f, 0.0f, 1.0f);
+      bobRoll += (0.0f - bobRoll) * clampf(dt * 9.0f, 0.0f, 1.0f);
+    }
+    bobOff = bobY;
+    // landing: a spring dip that overshoots once and settles
+    if(landVel != 0.0f || landDip != 0.0f){
+      landVel += (-landDip * 220.0f - landVel * 22.0f) * dt;
+      landDip += landVel * dt;
+      if(std::fabs(landDip) < 0.0015f && std::fabs(landVel) < 0.02f){ landDip = 0.0f; landVel = 0.0f; }
+    }
+  }
   if(moved > 0.5f && !hidden){
     stepT -= dt;
     if(stepT <= 0.0f){
@@ -905,13 +953,43 @@ void Game::updatePlayer(float dt){
     break;
   }
   if(hidden && !nearVent) hidden = false;
+  // what the crosshair is on: a key or a battery you can pick up
+  lookKey = -1; lookBatt = -1;
+  {
+    float bestD = 1e9f;
+    for(int i = 0; i < (int)keys.size(); i++){
+      if(keys[i].taken) continue;
+      float kdx = keys[i].x - pos.x, kdz = keys[i].z - pos.z;
+      float dd = std::sqrt(kdx * kdx + kdz * kdz);
+      if(dd > 2.6f || dd >= bestD) continue;
+      if(!aimedAt(keys[i].x, keys[i].z, 0.975f)) continue;
+      bestD = dd; lookKey = i;
+    }
+    bestD = 1e9f;
+    for(int i = 0; i < (int)batteries.size(); i++){
+      if(batteries[i].taken) continue;
+      float bdx = batteries[i].x - pos.x, bdz = batteries[i].z - pos.z;
+      float dd = std::sqrt(bdx * bdx + bdz * bdz);
+      if(dd > 2.6f || dd >= bestD) continue;
+      if(!aimedAt(batteries[i].x, batteries[i].z, 0.975f)) continue;
+      bestD = dd; lookBatt = i;
+    }
+  }
   bool interactNow = st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT);
   if(interactNow && !enc.active && !hidden && nearNote >= 0 && aimedAt(notes[nearNote].x, notes[nearNote].z, 0.966f)){
     noteIdx = nearNote; noteOpen = true;
-    if(notes[noteIdx].code) codeKnown = true;
   } else if(interactNow && !enc.active && !hidden && nearDoor && keysTaken >= keysNeeded && !doorOpen && aimedAt(doorX, doorZ, 0.966f)){
-    keypadOpen = true; keypadBuf.clear();
-  } else if(interactNow && nearVent && !enc.active){
+    doorOpen = true; doorAnim = 0.0f; audio.door();
+    toast("THE DOOR IS OPEN");
+  } else if(interactNow && !enc.active && !hidden && lookKey >= 0){
+    keys[lookKey].taken = true; invKeys++;
+    audio.key();
+    toast("KEY TAKEN");
+  } else if(interactNow && !enc.active && !hidden && lookBatt >= 0){
+    batteries[lookBatt].taken = true; invBatteries++;
+    audio.key();
+    toast("BATTERY TAKEN");
+  } else if(interactNow && nearVent && !enc.active && aimedAtNearestVent()){
     hidden = !hidden;
     emitNoise(pos.x, pos.z, 5.0f);          // the vent grille rattles
     if(hidden){
@@ -931,6 +1009,23 @@ void Game::updatePlayer(float dt){
     eyeY += (1.18f - eyeY) * clampf(dt * 10.0f, 0.0f, 1.0f);
     pos.y = eyeY;
     crouching = true;
+  }
+  // right click uses what you carry: a battery to feed the lamp, a key to the door lock
+  if(p->in.mousePressed[1] && !hidden && !enc.active && !noteOpen){
+    bool atDoor = nearDoor && aimedAt(doorX, doorZ, 0.966f);
+    if(atDoor && invKeys > 0 && keysTaken < keysNeeded && !doorOpen && !inserting){
+      invKeys--; inserting = true; insT = 0.0f; audio.key();
+    } else if(inserting && atDoor){
+      // one key at a time: the flight has to finish before the next one leaves your hand
+    } else if(invBatteries > 0 && battery < 0.98f){
+      invBatteries--; battery = clampf(battery + 0.45f, 0.0f, 1.0f);
+      audio.key();
+      toast("BATTERY IN");
+    } else if(invBatteries > 0){
+      toast("THE LAMP IS FULL");
+    } else if(invKeys > 0 && !atDoor){
+      toast("NOTHING TO USE IT ON HERE");
+    }
   }
   battery = clampf(battery + (torchOn ? -0.006f : 0.002f) * dt, 0.0f, 1.0f);
   if(battery <= 0.0f && torchOn){ torchOn = false; toast("THE TORCH IS DEAD"); }
@@ -1056,15 +1151,29 @@ void Game::updateGame(float dt){
   const Diff& d = DIFFS[diffSel];
   propT += dt;
   doorAnim = doorOpen ? std::min(1.0f, doorAnim + dt * 1.1f) : std::max(0.0f, doorAnim - dt * 2.0f);
-  grateAnim += ((hidden ? 1.0f : 0.0f) - grateAnim) * std::min(1.0f, dt * 7.0f);
-  // key pickup
-  for(auto& k : keys){
-    if(k.taken) continue;
-    float dx = k.x - pos.x, dz = k.z - pos.z;
-    if(dx * dx + dz * dz < 1.5f * 1.5f){ k.taken = true; keysTaken++; audio.key(); }
+  // the key in flight: hand -> lock plate -> turned. The count only ticks when it lands.
+  if(inserting && !insFreeze){
+    insT += dt / insDur;
+    if(insT >= 1.0f){
+      inserting = false; insT = 0.0f;
+      keysTaken++;
+      plateFlash = 1.0f;
+      landVel = -0.42f;                       // the little kick of the lock taking the key
+      if(keysTaken >= keysNeeded){
+        doorOpen = true; doorAnim = 0.0f; audio.door();
+        toast("THE LAST KEY TURNS - THE DOOR OPENS");
+      } else {
+        char tb[64];
+        snprintf(tb, sizeof tb, "KEY IN THE LOCK  %d/%d", keysTaken, keysNeeded);
+        toast(tb);
+      }
+    }
   }
-  // all the keys are in: the door still needs the code from the keypad
-  // battery pickups
+  plateFlash = std::max(0.0f, plateFlash - dt * 3.4f);
+  grateAnim += ((hidden ? 1.0f : 0.0f) - grateAnim) * std::min(1.0f, dt * 7.0f);
+  // keys are not picked up by walking over them: look at one and press the interact key
+  // batteries are carried too, not swallowed on touch
+  if(false)
   for(auto& b : batteries){
     if(b.taken) continue;
     float bdx = b.x - pos.x, bdz = b.z - pos.z;
@@ -1195,11 +1304,17 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
   glBindTexture(GL_TEXTURE_2D, wallTex);
   glBindVertexArray(cubeVao);
   GLint uModel = glGetUniformLocation(propProg, "uModel");
-  // keys: the CC0 key model, turning slowly and floating just off the floor
-  for(auto& k : keys){
+  dbgKeyDrawn = dbgKeyCulled = 0; dbgKeyMask = dbgKeyCullMask = 0;
+  // keys: the CC0 key model, turning slowly and floating just off the floor.
+  // A cell being "in view" is not enough: the key has to be in an unbroken line from the eye,
+  // otherwise it shows through the wall between you and it.
+  for(int ki = 0; ki < (int)keys.size(); ki++){
+    auto& k = keys[(size_t)ki];
     if(k.taken) continue;
-    bool vis = visible[maze.idx((int)(k.x / CELL), (int)(k.z / CELL))];
-    if(!vis) continue;
+    // line of sight is the only test: the old cell-visibility pass hid keys you could
+    // actually see, and drew ones you could not
+    if(!seesPoint(k.x, k.z, 30.0f)){ dbgKeyCulled++; if(ki < 32) dbgKeyCullMask |= (1u << ki); continue; }
+    dbgKeyDrawn++; if(ki < 32) dbgKeyMask |= (1u << ki);
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 2.6f);
     glUniform3f(uTintCol, 1.0f, 0.78f, 0.30f);
     if(mKey.ok){
@@ -1280,6 +1395,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     glUniform3f(uTintCol, 0.55f, 0.85f, 0.45f);
     if(mBattery.ok){
       // the cell model is authored lying down, so it gets stood up and turned slowly on the spot
+      if(!seesPoint(b.x, b.z, 26.0f)) continue;
       float bob = std::sin(propT * 1.7f + b.x) * 0.02f;
       float sc = 0.30f / 0.068f;
       Mat4 m = matT(b.x, 0.04f + bob, b.z) * matRy(propT * 0.9f + b.z) * matRx(-1.5707964f) * matS(sc);
@@ -1340,7 +1456,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
         // the leaf: the model is 0.53 thick, 2.0 tall and 2.14 wide in its own units
         float sX = 0.30f / 0.53f, sY = leaf / 2.0f, sZ = leaf / 2.137f;
         Mat4 full = base * matT(-leaf * 0.5f, 0.0f, 0.0f) * matRy(-doorAnim * 1.55f)
-                  * matT(leaf * 0.5f, 0.0f, 0.0f) * matRy(1.5707964f);
+                  * matT(leaf * 0.5f, 0.0f, 0.0f) * matRy(0.0f);
         full.m[0] *= sX; full.m[1] *= sX; full.m[2] *= sX; full.m[3] *= sX;
         full.m[4] *= sY; full.m[5] *= sY; full.m[6] *= sY; full.m[7] *= sY;
         full.m[8] *= sZ; full.m[9] *= sZ; full.m[10] *= sZ; full.m[11] *= sZ;
@@ -1355,22 +1471,72 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       }
       glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
-      // the keypad beside the door: lit while the code panel is open in front of you
+      // the lock plate beside the door: brightens with each key you turn in it
       if(mKeypad.ok){
         float sc2 = 0.42f / mKeypad.height;
-        float glow = keypadOpen ? 2.2f : 0.85f;
-        Mat4 km = matT(doorX, 0.0f, doorZ) * matRy(doorYaw) * matT(-1.72f, 1.22f, 0.22f) * matS(sc2);
+        float glow = (doorOpen ? 0.35f : (0.85f + 0.5f * (float)keysTaken)) + plateFlash * 2.6f;
+        Mat4 km = matT(doorX, 0.0f, doorZ) * matRy(doorYaw) * matT(0.62f, 1.18f, 0.22f) * matS(sc2);
         glUniformMatrix4fv(uModel, 1, GL_FALSE, km.m);
         glUniform1f(glGetUniformLocation(propProg, "uTint"), glow);
         glUniform3f(uTintCol, 0.62f, 0.86f, 0.70f);
         glBindVertexArray(mKeypad.vao);
         glDrawArrays(GL_TRIANGLES, 0, mKeypad.count);
         glBindVertexArray(cubeVao);
+        // every key you have turned in is still hanging in the lock
+        if(mKey.ok){
+          int kn = std::min(keysTaken, 12);
+          for(int i = 0; i < kn; i++){
+            float a = (float)i * 0.47f;
+            float rr = 0.11f + 0.020f * (float)i;
+            float lx2 = 0.62f + std::cos(a) * rr;
+            float ly2 = 1.18f + 0.02f * (float)(i % 4);
+            float lz2 = 0.20f + 0.06f + 0.012f * (float)(i / 4);
+            Mat4 kk = matT(doorX, 0.0f, doorZ) * matRy(doorYaw) * matT(lx2, ly2, lz2)
+                    * matRy(a * 1.7f) * matRx(0.35f) * matS(0.10f / mKey.height);
+            glUniformMatrix4fv(uModel, 1, GL_FALSE, kk.m);
+            glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.7f);
+            glUniform3f(uTintCol, 0.95f, 0.80f, 0.40f);
+            glBindVertexArray(mKey.vao);
+            glDrawArrays(GL_TRIANGLES, 0, mKey.count);
+            glBindVertexArray(cubeVao);
+          }
+          glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+          glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+        }
         glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
         glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
       }
       glBindTexture(GL_TEXTURE_2D, wallTex);
     }
+  }
+  // the key in flight: from the right hand up to the plate, spinning, then it is gone
+  if(inserting && mKey.ok){
+    Mat4 lm = matT(doorX, 0.0f, doorZ) * matRy(doorYaw) * matT(0.62f, 1.18f, 0.22f);
+    Vec3 lockW(lm.m[12], lm.m[13], lm.m[14]);
+    // the same eye the view uses, rebuilt here because drawProps only gets the forward vector
+    Vec3 r2(std::cos(yaw), 0, -std::sin(yaw));
+    Vec3 u2 = cross(r2, fwd);
+    Vec3 eye2 = pos + r2 * (lean * (hidden ? 0.34f : 0.62f) + (hidden ? 0.0f : bobX));
+    eye2.y += hidden ? 0.0f : (bobY + landDip);
+    Vec3 toEye = eye2 - lockW;
+    float len = std::sqrt(toEye.x * toEye.x + toEye.y * toEye.y + toEye.z * toEye.z);
+    if(len > 1e-4f) lockW = lockW + toEye * (0.10f / len);        // sit just off the plate face
+    Vec3 handW = eye2 + fwd * 0.52f + r2 * 0.30f - u2 * 0.32f;
+    float t = clampf(insT, 0.0f, 1.0f);
+    float e = t * t * (3.0f - 2.0f * t);                            // ease in and out
+    Vec3 ctrl = (handW + lockW) * 0.5f + r2 * 0.26f - u2 * 0.10f;
+    Vec3 P = handW * ((1.0f - e) * (1.0f - e)) + ctrl * (2.0f * (1.0f - e) * e) + lockW * (e * e);
+    float sc = (0.16f - 0.05f * e) / mKey.height;
+    float spin = t * 13.0f;
+    Mat4 km = matT(P.x, P.y - mKey.minY * sc, P.z) * matRy(spin) * matRx(spin * 0.30f) * matS(sc);
+    glUniformMatrix4fv(uModel, 1, GL_FALSE, km.m);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.9f);
+    glUniform3f(uTintCol, 0.98f, 0.85f, 0.46f);
+    glBindVertexArray(mKey.vao);
+    glDrawArrays(GL_TRIANGLES, 0, mKey.count);
+    glBindVertexArray(cubeVao);
+    glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
   // monsters
   int mi = (diffSel >= 4) ? 1 : (diffSel >= 2 ? 0 : 2);   // bats, skeletons, slimes
@@ -1517,9 +1683,9 @@ void Game::render(){
   Vec3 fwd(-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch));
   Vec3 right(std::cos(yaw), 0, -std::sin(yaw));
   Vec3 up0 = cross(right, fwd);
-  Vec3 eye = pos + right * (lean * (hidden ? 0.34f : 0.62f));
-  eye.y += hidden ? 0.0f : bobOff;
-  float roll = -lean * (hidden ? 0.09f : 0.10f);
+  Vec3 eye = pos + right * (lean * (hidden ? 0.34f : 0.62f) + (hidden ? 0.0f : bobX));
+  eye.y += hidden ? 0.0f : (bobY + landDip);
+  float roll = -lean * (hidden ? 0.09f : 0.10f) + (hidden ? 0.0f : bobRoll);
   Vec3 up = up0 * std::cos(roll) + right * std::sin(roll);
   Mat4 view = Mat4::lookAt(eye, eye + fwd, up);
   int rw = (int)((float)p->width * st.scale); if(rw < 320) rw = 320;
@@ -1608,6 +1774,23 @@ void Game::render(){
 }
 
 // ---------------------------------------------------------------- menu chrome
+// unbroken line from the eye to a point on the floor? walls block it
+bool Game::seesPoint(float x, float z, float maxDist){
+  float dx = x - pos.x, dz = z - pos.z;
+  float len = std::sqrt(dx * dx + dz * dz);
+  if(len < 0.01f) return true;
+  if(len > maxDist) return false;
+  float ux = dx / len, uz = dz / len;
+  int lx = -1, lz = -1;
+  for(float t = 0.30f; t < len - 0.20f; t += 0.28f){
+    int cx = (int)((pos.x + ux * t) / CELL), cz = (int)((pos.z + uz * t) / CELL);
+    if(cx == lx && cz == lz) continue;
+    lx = cx; lz = cz;
+    if(maze.isWall(cx, cz)) return false;
+  }
+  return true;
+}
+
 bool Game::aimedAt(float x, float z, float maxCos){
   float dx = x - pos.x, dz = z - pos.z;
   float len = std::sqrt(dx * dx + dz * dz);
@@ -1691,6 +1874,110 @@ void Game::paperBox(float x, float y, float w, float h, float tilt){
   };
   edge(cx, y, w, 1.0f); edge(cx, y + h, w, 1.0f);
   edge(x, cy, 1.0f, h); edge(x + w, cy, 1.0f, h);
+}
+
+
+// ---------------------------------------------------------------------------
+// The handheld unit (TAB): a local scanner, not the whole map. It shows the cells
+// around you, the keys it can see, and an arrow on its edge for every key that is
+// out of range. Keys, batteries and the way out live here now, not on the HUD.
+// ---------------------------------------------------------------------------
+void Game::drawDevice(float W, float H){
+  const float dw = 336.0f, dh = 352.0f;
+  float dx = W - dw - 26.0f, dy = H - dh - 20.0f;
+  // body: dark shell, a lighter rim, a shadow under it
+  for(int k = 7; k >= 1; k--) ui.quad(dx - (float)k * 3.0f, dy + 10.0f - (float)k * 3.0f, dw + (float)k * 6.0f, dh + (float)k * 6.0f, 0, 0, 0, 0.05f);
+  ui.quad(dx, dy, dw, dh, 0.043f, 0.043f, 0.051f, 1.0f);
+  ui.quad(dx + 3, dy + 3, dw - 6, 10, 0.086f, 0.086f, 0.098f, 1.0f);
+  ui.frame(dx, dy, dw, dh, 1.0f, 0.157f, 0.157f, 0.176f, 1.0f);
+  // grip ridges down the left edge, two screws, a speaker grille at the bottom
+  for(int i = 0; i < 7; i++) ui.quad(dx + 6, dy + 70.0f + (float)i * 22.0f, 5.0f, 12.0f, 0.106f, 0.106f, 0.122f, 1.0f);
+  ui.disc(dx + 14, dy + 20, 2.2f, 0.180f, 0.180f, 0.196f, 1.0f, 12);
+  ui.disc(dx + dw - 14, dy + 20, 2.2f, 0.180f, 0.180f, 0.196f, 1.0f, 12);
+  for(int i = 0; i < 9; i++) ui.quad(dx + dw * 0.5f - 36.0f + (float)i * 8.0f, dy + dh - 12.0f, 4.0f, 4.0f, 0.086f, 0.086f, 0.098f, 1.0f);
+  // screen
+  float sx = dx + 16.0f, sy = dy + 34.0f, sw = dw - 32.0f, sh = dh - 84.0f;
+  ui.quad(sx, sy, sw, sh, 0.020f, 0.016f, 0.031f, 1.0f);
+  ui.frame(sx, sy, sw, sh, 1.0f, 0.267f, 0.196f, 0.353f, 1.0f);
+  ui.quad(sx + 1, sy + 1, sw - 2, 1, 0.353f, 0.267f, 0.451f, 0.35f);
+
+  // ---- header: heading arrow, and the two counts
+  float hx = sx + 10.0f, hy = sy + 8.0f;
+  ui.tri(hx + 12.0f, hy + 12.0f, 8.0f, -yaw, 0.855f, 0.318f, 0.251f, 1.0f);
+  char nb[32];
+  snprintf(nb, sizeof nb, "%d", invKeys);
+  ui.textTracked(hx + 34.0f, hy - 2.0f, nb, PXS(26.0f), 1.5f, 0.949f, 0.941f, 0.973f);
+  snprintf(nb, sizeof nb, "/%d", keysNeeded);
+  ui.textTracked(hx + 34.0f + ui.trackedWidth(nb, PXS(11.0f), 1.5f) + 34.0f, hy + 8.0f, nb, PXS(11.0f), 1.5f, 0.545f, 0.478f, 0.612f);
+  // key glyph beside the count
+  ui.quad(hx + 30.0f, hy + 22.0f, 7.0f, 2.0f, 0.949f, 0.784f, 0.376f, 1.0f);
+  ui.quad(hx + 36.0f, hy + 22.0f, 2.0f, 4.0f, 0.949f, 0.784f, 0.376f, 1.0f);
+  // battery count, right side
+  {
+    char bb[16];
+    snprintf(bb, sizeof bb, "%d", invBatteries);
+    float bw2 = ui.textWidth(bb, PXS(15.0f));
+    ui.text(sx + sw - 34.0f - bw2, hy + 2.0f, bb, PXS(15.0f), 0.667f, 0.902f, 0.647f);
+    float bxx = sx + sw - 28.0f, byy = hy + 4.0f;
+    ui.frame(bxx, byy, 18.0f, 10.0f, 1.0f, 0.502f, 0.667f, 0.478f, 1.0f);
+    ui.quad(bxx + 18.0f, byy + 3.0f, 2.0f, 4.0f, 0.502f, 0.667f, 0.478f, 1.0f);
+    ui.quad(bxx + 2.0f, byy + 2.0f, 14.0f * clampf(battery, 0.0f, 1.0f), 6.0f, 0.667f, 0.902f, 0.647f, 1.0f);
+  }
+  ui.quad(sx + 8, sy + 46, sw - 16, 1, 0.204f, 0.157f, 0.278f, 1.0f);
+
+  // ---- the scanner: a window of cells around the player, nothing further
+  const int R = 11;
+  float mx0 = sx + 8.0f, my0 = sy + 52.0f, mw = sw - 16.0f, mh = sh - 76.0f;
+  float cs = std::min(mw / (float)(2 * R + 1), mh / (float)(2 * R + 1));
+  float ox = mx0 + (mw - cs * (float)(2 * R + 1)) * 0.5f;
+  float oy = my0 + (mh - cs * (float)(2 * R + 1)) * 0.5f;
+  int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
+  ui.quad(ox, oy, cs * (float)(2 * R + 1), cs * (float)(2 * R + 1), 0.012f, 0.008f, 0.024f, 1.0f);
+  for(int z = pcz - R; z <= pcz + R; z++)
+    for(int x = pcx - R; x <= pcx + R; x++){
+      if(x < 0 || z < 0 || x >= maze.W || z >= maze.H) continue;
+      if(maze.grid[maze.idx(x, z)] != 1) continue;
+      float px = ox + (float)(x - (pcx - R)) * cs, py = oy + (float)(z - (pcz - R)) * cs;
+      ui.quad(px, py, cs + 0.4f, cs + 0.4f, 0.416f, 0.278f, 0.545f, 1.0f);
+    }
+  // the player, a small arrow at the middle
+  float ccx = ox + cs * (float)R + cs * 0.5f, ccy = oy + cs * (float)R + cs * 0.5f;
+  ui.tri(ccx, ccy, cs * 0.55f, -yaw, 0.976f, 0.973f, 0.988f, 1.0f);
+  // keys: a dot in range, an arrow on the edge when out of range
+  float edge = std::min(mw, mh) * 0.5f - 8.0f;
+  int arrows = 0;
+  for(auto& k : keys){
+    if(k.taken) continue;
+    int kx = (int)(k.x / CELL), kz = (int)(k.z / CELL);
+    if(std::abs(kx - pcx) <= R && std::abs(kz - pcz) <= R){
+      float px = ox + (float)(kx - (pcx - R)) * cs + cs * 0.5f;
+      float py = oy + (float)(kz - (pcz - R)) * cs + cs * 0.5f;
+      ui.disc(px, py, std::max(2.0f, cs * 0.30f), 0.976f, 0.792f, 0.361f, 1.0f, 12);
+    } else if(arrows < 10){
+      float ax = k.x - pos.x, az = k.z - pos.z;
+      float ang = std::atan2(ax, -az);        // 0 = straight ahead on the screen's up axis
+      float rr = edge;
+      ui.tri(ccx + std::sin(ang) * rr, ccy - std::cos(ang) * rr, 6.0f, ang, 0.976f, 0.792f, 0.361f, 0.95f);
+      arrows++;
+    }
+  }
+  // the way out: red dot in range, red arrow on the edge when it is not
+  {
+    int ex = maze.exitX, ez = maze.exitZ;
+    if(std::abs(ex - pcx) <= R && std::abs(ez - pcz) <= R){
+      float px = ox + (float)(ex - (pcx - R)) * cs + cs * 0.5f;
+      float py = oy + (float)(ez - (pcz - R)) * cs + cs * 0.5f;
+      ui.quad(px - cs * 0.4f, py - cs * 0.4f, cs * 0.8f, cs * 0.8f, 0.855f, 0.216f, 0.157f, 1.0f);
+    } else {
+      float ax = (maze.exitX + 0.5f) * CELL - pos.x, az = (maze.exitZ + 0.5f) * CELL - pos.z;
+      float ang = std::atan2(ax, -az);
+      ui.tri(ccx + std::sin(ang) * (edge - 11.0f), ccy - std::cos(ang) * (edge - 11.0f), 6.5f, ang, 0.855f, 0.216f, 0.157f, 0.95f);
+    }
+  }
+  // ---- footer
+  char fb[64];
+  snprintf(fb, sizeof fb, "KEYS %d/%d   -   TAB - PUT IT AWAY", keysTaken, keysNeeded);
+  ui.textTrackedCentered(dx + dw * 0.5f, dy + dh - 44.0f, fb, PXS(9.0f), 1.4f, 0.396f, 0.353f, 0.451f);
 }
 
 void Game::statChip(float x, float y, float w, const char* val, const char* lab){
@@ -1926,7 +2213,7 @@ void Game::drawScreenState(float W, float H){
       if(!any) snprintf(line, sizeof line, "NO BEST TIME YET");
       ui.textTrackedCentered(W * 0.5f, by + 4.0f * 56.0f + 26.0f, line, PXS(10.5f), 1.5f, 0.400f, 0.451f, 0.490f);
     }
-    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.14.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 168, H - 26, "THE MAZE  v3.15.0", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -2093,50 +2380,8 @@ void Game::drawScreenState(float W, float H){
         ui.quad(VW, H - d - VS, W - 2.0f * VW, VS + 0.6f, 0.55f, 0.03f, 0.02f, al);
       }
     }
-    // ---- left column: #keysHud, #objective, #hudTimeCard, #codeHud
-    float lx = 16.0f, ly = 16.0f;
-    {
-      int cols = 12, krows = (keysNeeded + cols - 1) / cols;
-      float kh = 30.0f + (float)krows * 19.0f + 18.0f;
-      cardBox(lx, ly, 164.0f, kh);
-      ui.textTracked(lx + 13, ly + 8, "KEYS", PXS(9.0f), 2.4f, DIM_R, DIM_G, DIM_B);
-      for(int i = 0; i < keysNeeded; i++){
-        int r = i / cols, c = i % cols;
-        float px2 = lx + 13 + (float)c * 12.6f, py2 = ly + 24 + (float)r * 19.0f;
-        bool got = i < keysTaken;
-        ui.quad(px2, py2, 11, 15, got ? AMB_R : 0.0f, got ? AMB_G : 0.0f, got ? AMB_B : 0.0f, got ? 1.0f : 0.45f);
-        ui.frame(px2, py2, 11, 15, 1.0f, got ? 0.969f : 0.239f, got ? 0.780f : 0.278f, got ? 0.400f : 0.314f, 1.0f);
-      }
-      snprintf(buf, sizeof buf, "%d / %d", keysTaken, keysNeeded);
-      ui.textTracked(lx + 13, ly + kh - 20, buf, PXS(10.0f), 1.4f, 0.878f, 0.663f, 0.306f);
-      ly += kh + 8.0f;
-    }
-    {
-      bool allKeys = keysTaken >= keysNeeded;
-      float oh = allKeys ? 50.0f : 72.0f;
-      cardBox(lx, ly, 250.0f, oh);
-      ui.quad(lx, ly, 2.0f, oh, AMB_R, AMB_G, AMB_B, 1.0f);
-      if(allKeys){
-        ui.text(lx + 13, ly + 10, "All keys found.", PXS(10.5f), 0.851f, 0.788f, 0.714f);
-        ui.text(lx + 13, ly + 28, "Reach the exit door.", PXS(10.5f), 0.663f, 0.627f, 0.588f);
-      } else {
-        snprintf(buf, sizeof buf, "Keys: %d/%d", keysTaken, keysNeeded);
-        ui.text(lx + 13, ly + 8, buf, PXS(10.5f), 0.851f, 0.788f, 0.714f);
-        ui.text(lx + 13, ly + 27, "Search the maze.", PXS(10.5f), 0.663f, 0.627f, 0.588f);
-        ui.text(lx + 13, ly + 46, "Then reach the exit door.", PXS(10.5f), 0.663f, 0.627f, 0.588f);
-      }
-      ly += oh + 8.0f;
-    }
-    cardBox(lx, ly, 96.0f, 46.0f);
-    ui.textTracked(lx + 13, ly + 6, "TIME", PXS(9.0f), 2.4f, DIM_R, DIM_G, DIM_B);
-    snprintf(buf, sizeof buf, "%02d:%02d", (int)timeSec / 60, (int)timeSec % 60);
-    ui.textTracked(lx + 13, ly + 21, buf, PXS(15.0f), 1.4f, 0.875f, 0.902f, 0.925f);
-    ly += 54.0f;
-    if(codeKnown){
-      cardBox(lx, ly, 132.0f, 46.0f);
-      ui.textTracked(lx + 13, ly + 6, "CODE", PXS(9.0f), 2.4f, DIM_R, DIM_G, DIM_B);
-      ui.textTracked(lx + 13, ly + 20, exitCode.c_str(), PXS(19.0f), 3.0f, 0.910f, 0.784f, 0.376f);
-    }
+    // ---- left column: the exit code, once a note has taught it to you.
+    // The keys, the objective and the clock moved onto the handheld unit (TAB).
     // ---- #batteryHud top right
     {
       float bx = W - 166.0f;
@@ -2177,8 +2422,9 @@ void Game::drawScreenState(float W, float H){
     }
     // ---- #crosshair, with the .hot state when the crosshair is on something usable
     if(st.crosshair){
-      bool hot = (nearNote >= 0 && !noteOpen && !hidden) || (nearVent && !enc.active) ||
-                 (nearDoor && keysTaken >= keysNeeded && !doorOpen && !keypadOpen);
+      bool hot = (nearNote >= 0 && !noteOpen && !hidden) || (nearVent && !enc.active) || lookKey >= 0 || lookBatt >= 0 ||
+                 (nearDoor && invKeys > 0 && !doorOpen) ||
+                 (nearDoor && keysTaken >= keysNeeded && !doorOpen && aimedAt(doorX, doorZ, 0.966f));
       float hv = animStep(2001, hot, 20.0f);              // transform .15s
       float cr = 2.5f * (1.0f + 0.9f * hv);
       ui.disc(W * 0.5f, H * 0.5f, cr, 1.0f,
@@ -2193,7 +2439,9 @@ void Game::drawScreenState(float W, float H){
       const char* pr = nullptr;
       if(nearVent && !enc.active) pr = hidden ? "CLICK - LEAVE THE VENT" : "CLICK - HIDE IN THE VENT";
       else if(nearNote >= 0 && !noteOpen && !hidden) pr = "CLICK - READ THE NOTE";
-      else if(nearDoor && keysTaken >= keysNeeded && !doorOpen && !keypadOpen) pr = "CLICK - ENTER THE CODE";
+      else if(nearDoor && inserting) pr = "TURNING THE KEY";
+      else if(nearDoor && keysTaken >= keysNeeded && !doorOpen) pr = "CLICK - OPEN THE DOOR";
+      else if(nearDoor && invKeys > 0 && !doorOpen) pr = "RIGHT CLICK - TURN THE KEY";
       if(pr){
         float pw2 = ui.trackedWidth(pr, PXS(12.5f), 2.0f) + 36.0f;
         float pxx = W * 0.5f - pw2 * 0.5f, pyy = H * 0.81f - 34.0f;
@@ -2237,62 +2485,8 @@ void Game::drawScreenState(float W, float H){
       ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 28.0f, "CLICK OR ESC - PUT IT DOWN", PXS(10.5f), 1.2f, 0.416f, 0.376f, 0.314f);
     }
     ui.flush(p->width, p->height);
-    if(mapOpen){
-      ui.quad(0, 0, (float)W, (float)H, 0, 0, 0, 0.78f);
-      float msz = std::min((float)H - 190.0f, (float)W - 380.0f);
-      float ps2 = msz / (float)std::max(maze.W, maze.H);
-      float pw2 = maze.W * ps2 + 44.0f, ph2 = maze.H * ps2 + 86.0f;
-      float pxx = (W - pw2) * 0.5f, pyy = (H - ph2) * 0.5f;
-      paperBox(pxx, pyy, pw2, ph2);
-      ui.textTrackedCentered(W * 0.5f, pyy + 18.0f, "MAZE MAP", PXS(10.5f), 3.4f, 0.227f, 0.196f, 0.149f);
-      float mx0 = pxx + 22.0f, my0 = pyy + 40.0f;
-      for(int z = 0; z < maze.H; z++)
-        for(int x = 0; x < maze.W; x++){
-          if(maze.grid[maze.idx(x, z)] != 1) continue;
-          ui.quad(mx0 + x * ps2, my0 + z * ps2, ps2 + 0.5f, ps2 + 0.5f, 0.227f, 0.196f, 0.149f, 1.0f);
-        }
-      for(auto& k : keys) if(!k.taken)
-        ui.quad(mx0 + (k.x / CELL) * ps2, my0 + (k.z / CELL) * ps2, ps2, ps2, AMB_R, AMB_G, AMB_B, 1.0f);
-      ui.quad(mx0 + maze.exitX * ps2 - 1, my0 + maze.exitZ * ps2 - 1, ps2 * 2.0f, ps2 * 2.0f, 0.706f, 0.157f, 0.118f, 1.0f);
-      ui.disc(mx0 + (pos.x / CELL) * ps2 + ps2 * 0.5f, my0 + (pos.z / CELL) * ps2 + ps2 * 0.5f, std::max(2.5f, ps2 * 0.45f), 0.067f, 0.067f, 0.067f, 1.0f, 16);
-      ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 26.0f, "TAB OR ESC - FOLD IT UP   -   YOU KEEP MOVING", PXS(10.5f), 1.2f, 0.416f, 0.376f, 0.314f);
-    }
+    if(mapOpen) drawDevice(W, H);
     ui.flush(p->width, p->height);
-    if(keypadOpen){
-      ui.quad(0, 0, (float)W, (float)H, 0, 0, 0, 0.80f);
-      float pw2 = 260, ph2 = 400, pxx = (W - pw2) * 0.5f, pyy = (H - ph2) * 0.5f;
-      ui.quad(pxx, pyy, pw2, ph2, 0.157f, 0.149f, 0.165f, 1.0f);
-      ui.quad(pxx, pyy + ph2 * 0.5f, pw2, ph2 * 0.5f, 0.082f, 0.075f, 0.090f, 1.0f);
-      ui.frame(pxx, pyy, pw2, ph2, 1.0f, 0.290f, 0.259f, 0.290f, 1.0f);
-      ui.textTrackedCentered(W * 0.5f, pyy + 20.0f, "EXIT DOOR KEYPAD", PXS(10.0f), 3.4f, 0.545f, 0.510f, 0.478f);
-      ui.quad(pxx + 20, pyy + 44, pw2 - 40, 46, 0, 0, 0, 0.55f);
-      ui.frame(pxx + 20, pyy + 44, pw2 - 40, 46, 1.0f, 0.239f, 0.208f, 0.239f, 1.0f);
-      if(keypadBuf.empty()){
-        for(int d2 = 0; d2 < 4; d2++) ui.disc(W * 0.5f - 30.0f + (float)d2 * 20.0f, pyy + 67.0f, 2.5f, 0.847f, 0.706f, 0.416f, 1.0f, 14);
-      } else {
-        ui.textTrackedCentered(W * 0.5f, pyy + 53.0f, keypadBuf.c_str(), PXS(30.0f), 6.0f, 0.847f, 0.706f, 0.416f);
-      }
-      const char* kl[4] = { "1", "2", "3" };
-      for(int r = 0; r < 4; r++)
-        for(int c = 0; c < 3; c++){
-          const char* lbl = (r == 3) ? (c == 0 ? "CLEAR" : (c == 1 ? "0" : "ENTER")) : kl[c];
-          if(r < 3) lbl = kl[(r * 3 + c)];
-          char one[2] = { (char)('1' + r * 3 + c), 0 };
-          const char* txt = (r < 3) ? one : lbl;
-          float bx2 = W * 0.5f - 95.0f + (float)c * 66.0f, by2 = pyy + 108.0f + (float)r * 56.0f;
-          bool hov = hit(bx2, by2, 58, 48);
-          ui.quad(bx2, by2, 58, 48, 0.200f, 0.180f, 0.212f, 1.0f);
-          ui.quad(bx2, by2 + 26, 58, 22, 0.114f, 0.102f, 0.125f, 1.0f);
-          ui.frame(bx2, by2, 58, 48, 1.0f, hov ? AMB_R : 0.290f, hov ? AMB_G : 0.259f, hov ? AMB_B : 0.290f, 1.0f);
-          ui.textTrackedCentered(bx2 + 29, by2 + 15, txt, (r < 3 ? PXS(16.0f) : PXS(11.0f)), 1.2f, 0.812f, 0.769f, 0.722f);
-          if(hov && clickNow){
-            if(r == 3 && c == 0) keypadBuf.clear();
-            else if(r == 3 && c == 2){ /* ENTER handled by the keyboard path */ }
-            else if(keypadBuf.size() < 4) keypadBuf.push_back((char)('0' + (r < 3 ? (r * 3 + c) : 0)));
-          }
-        }
-      ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 28.0f, "ESC - STEP BACK", PXS(10.5f), 1.2f, 0.545f, 0.510f, 0.478f);
-    }
     // ---- #breathOverlay
     ui.flush(p->width, p->height);
     if(enc.active){
@@ -2460,13 +2654,12 @@ void Game::startRun(bool keepMaze){
       batteries.push_back(Battery{ (x + 0.5f) * CELL, (z + 0.5f) * CELL, false });
     }
   }
-  // notes on the floor; one of them carries the exit code
+  // notes on the floor; one of them tells you the door takes keys
   notes.clear();
-  exitCode = std::to_string(1000 + rand() % 9000);
-  codeKnown = false; noteOpen = mapOpen = keypadOpen = false; noteIdx = -1; keypadBuf.clear();
+  noteOpen = mapOpen = false; noteIdx = -1;
   {
     char cb[128];
-    snprintf(cb, sizeof cb, "THE EXIT CODE IS %s.\n\nFOUR DIGITS ON THE KEYPAD BESIDE THE DOOR.\nNO CODE, NO WAY OUT.", exitCode.c_str());
+    snprintf(cb, sizeof cb, "THE DOOR TAKES KEYS, NOT CODES.\n\nFIND EVERY ONE OF THEM, CARRY THEM TO\nTHE LOCK AND TURN THEM IN. NO KEY, NO WAY OUT.");
     const char* other[2] = {
       "DAY 11.\n\nIT DOES NOT SEE WELL IN THE DARK,\nBUT IT HEARS EVERY STEP YOU TAKE.\n\nWALK SLOWLY. CROUCH WHEN YOU CAN.",
       "DAY 19.\n\nTHE VENTS ARE SAFE UNTIL IT STOPS\nAND LISTENS. THEN HOLD YOUR BREATH\nAND DO NOT MOVE A MUSCLE."
@@ -2781,7 +2974,9 @@ int gameRun(Platform* p, int argc, char** argv){
   bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
   bool controlsShot = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
-  bool verifyStage5 = false, noteShot = false, mapShot = false, keypadShot = false, aaShot = false;
+  bool verifyStage5 = false, noteShot = false, mapShot = false, invShot = false, aaShot = false;
+  bool verifyKeys = false, verifyBob = false, behindKeyShot = false;
+  float insertShot = -1.0f;
   uint32_t seedOverride = 0; bool haveSeed = false;
   const char* dumpSteps = nullptr;
   const char* dumpCues = nullptr;
@@ -2842,7 +3037,11 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--at-door")) atDoorShot = true;
     else if(!strcmp(argv[i], "--door-open")) doorOpenShot = true;
     else if(!strcmp(argv[i], "--map")) mapShot = true;
-    else if(!strcmp(argv[i], "--keypad")) keypadShot = true;
+    else if(!strcmp(argv[i], "--inv")) invShot = true;
+    else if(!strcmp(argv[i], "--verify-keys")) verifyKeys = true;
+    else if(!strcmp(argv[i], "--verify-bob")) verifyBob = true;
+    else if(!strcmp(argv[i], "--behind-key")) behindKeyShot = true;
+    else if(!strcmp(argv[i], "--insert") && i + 1 < argc) insertShot = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--crouch")) crouchHold = true;
     else if(!strcmp(argv[i], "--in-vent")) inVent = true;
     else if(!strcmp(argv[i], "--encounter")) encounterShot = true;
@@ -2885,6 +3084,7 @@ int gameRun(Platform* p, int argc, char** argv){
   if(endSelOverride >= 0) g.endSel = endSelOverride;
   if(autorun){ if(haveSeed) g.startRun(true); else g.startRun(); }
   if(autorun){
+    if(!shot.empty()){ g.loadT = 0.0f; g.torchOn = true; }   // captures show the game lit, never the loading splash
     int cx = (int)(g.pos.x / CELL), cz = (int)(g.pos.z / CELL);
     int best = -1; float bestYaw = 0;
     for(int d = 0; d < 16; d++){
@@ -2961,7 +3161,7 @@ int gameRun(Platform* p, int argc, char** argv){
                 g.notes[0].x, g.notes[0].z, cidx, cidx >= 0 && cidx < (int)g.visible.size() ? g.visible[cidx] : -1, (int)g.mNote.ok);
       }
     }
-    if(atDoorShot || doorOpenShot){
+    if(atDoorShot || doorOpenShot || insertShot >= 0.0f){
       g.keysTaken = g.keysNeeded;
       int dx0 = (int)(g.doorX / CELL), dz0 = (int)(g.doorZ / CELL);
       // walk the corridor out from the exit cell and stand as far back as the maze allows
@@ -2998,13 +3198,35 @@ int gameRun(Platform* p, int argc, char** argv){
       g.yaw = std::atan2(-(g.doorX - g.pos.x), -(g.doorZ - g.pos.z));
       g.pitch = -0.04f;
       if(doorOpenShot){ g.doorOpen = true; g.doorAnim = 1.0f; }
+      if(insertShot >= 0.0f){
+        g.keysTaken = 3; g.invKeys = 1; g.doorOpen = false; g.doorAnim = 0.0f;
+        g.inserting = true; g.insT = insertShot; g.insFreeze = true;
+      }
     }
-    if(noteShot && !g.notes.empty()){ g.noteIdx = 0; g.noteOpen = true; g.codeKnown = true; }
+    if(behindKeyShot){
+      g.loadT = 0.0f;
+      int picked = -1;
+      for(int ki = 0; ki < (int)g.keys.size() && picked < 0; ki++){
+        const Key& k = g.keys[ki];
+        int kx = (int)(k.x / CELL), kz = (int)(k.z / CELL);
+        for(int r = 1; r <= 5 && picked < 0; r++)
+          for(int dz = -r; dz <= r && picked < 0; dz++)
+            for(int dx = -r; dx <= r && picked < 0; dx++){
+              int x = kx + dx, z = kz + dz;
+              if(g.maze.isWall(x, z)) continue;
+              g.pos = Vec3((x + 0.5f) * CELL, 1.62f, (z + 0.5f) * CELL);
+              g.eyeY = 1.62f;
+              if(g.seesPoint(k.x, k.z, 8.0f)) continue;      // we want a wall in the way
+              g.yaw = std::atan2(-(k.x - g.pos.x), -(k.z - g.pos.z));
+              g.pitch = 0.0f;
+              picked = ki;
+            }
+      }
+      fprintf(stderr, "behind-key: key=%d pos=%.1f,%.1f wallBetween=1\n", picked, g.pos.x, g.pos.z);
+    }
+    if(noteShot && !g.notes.empty()){ g.noteIdx = 0; g.noteOpen = true; }
     if(mapShot) g.mapOpen = true;
-    if(keypadShot){
-      g.keysTaken = g.keysNeeded;
-      g.keypadOpen = true; g.keypadBuf = "12";
-    }
+    if(invShot){ g.keysTaken = 2; g.invKeys = 2; g.invBatteries = 1; g.toast("KEY TAKEN"); }
     if(inVent || encounterShot){
       if(!g.vents.empty()){
         const Vent& v = g.vents[0];
@@ -3277,23 +3499,146 @@ int gameRun(Platform* p, int argc, char** argv){
   if(verifyStage5){
     g.diffSel = 2;
     g.startRun(false);
-    int codeNotes = 0;
-    bool textHasCode = false;
-    for(auto& n : g.notes){
-      if(n.code){ codeNotes++; if(n.text.find(g.exitCode) != std::string::npos) textHasCode = true; }
+    int notes = (int)g.notes.size(), notesMentionKeys = 0, notesMentionCode = 0;
+    for(auto& nt : g.notes){
+      if(nt.text.find("KEY") != std::string::npos) notesMentionKeys++;
+      if(nt.text.find("CODE IS") != std::string::npos || nt.text.find("KEYPAD") != std::string::npos) notesMentionCode++;
     }
-    // collecting every key must not open the door any more
-    g.keysTaken = g.keysNeeded;
-    g.updateGame(0.1f);
-    bool doorAfterKeys = g.doorOpen;
-    // wrong code keeps it shut
-    g.keypadBuf = "0000";
-    if(g.exitCode == "0000") g.keypadBuf = "1111";
-    bool wrong = (g.keypadBuf == g.exitCode);
-    g.keypadBuf = g.exitCode;
-    bool rightMatches = (g.keypadBuf == g.exitCode);
-    fprintf(stderr, "verify-stage5: exitCode=%s notes=%d codeNotes=%d textHasCode=%d doorOpensOnKeysAlone=%d wrongCodeMatches=%d rightCodeMatches=%d\n",
-            g.exitCode.c_str(), (int)g.notes.size(), codeNotes, textHasCode ? 1 : 0, doorAfterKeys ? 1 : 0, wrong ? 1 : 0, rightMatches ? 1 : 0);
+    // stand at the door, looking at it
+    auto faceDoor = [&](){
+      g.pos = Vec3(g.doorX + std::sin(g.doorYaw) * 1.7f, 1.62f, g.doorZ + std::cos(g.doorYaw) * 1.7f);
+      g.eyeY = 1.62f; g.pitch = 0.0f; g.hidden = false; g.enc.active = false;
+      g.yaw = std::atan2(-(g.doorX - g.pos.x), -(g.doorZ - g.pos.z));
+      g.updatePlayer(0.01f);
+    };
+    auto rightClick = [&](){
+      p->in.mousePressed[1] = true; g.updatePlayer(0.016f); g.updateGame(0.016f); p->in.mousePressed[1] = false;
+    };
+    // a) one key short, nothing carried: the door stays shut
+    faceDoor();
+    g.doorOpen = false; g.doorAnim = 0.0f;
+    g.keysTaken = g.keysNeeded - 1; g.invKeys = 0;
+    int nearDoorA = g.nearDoor ? 1 : 0, aimedA = g.aimedAt(g.doorX, g.doorZ, 0.966f) ? 1 : 0;
+    rightClick();
+    int shutBelowCount = g.doorOpen ? 0 : 1;
+    // b) one key short, carrying the last key: it flies in, then the door opens
+    faceDoor();
+    g.doorOpen = false; g.doorAnim = 0.0f;
+    g.keysTaken = g.keysNeeded - 1; g.invKeys = 1;
+    rightClick();
+    int flying = g.inserting ? 1 : 0;
+    float t0 = g.insT;
+    g.updateGame(0.20f);
+    int doorShutMidFlight = g.doorOpen ? 0 : 1;
+    int keysBeforeLanding = g.keysTaken;
+    float t1 = g.insT;
+    for(int i = 0; i < 40; i++) g.updateGame(0.02f);   // let the flight finish
+    int openOnLastKey = g.doorOpen ? 1 : 0;
+    int keysInserted = g.keysTaken, keysLeftInHand = g.invKeys;
+    // c) with every key already turned, a click on the door opens it
+    faceDoor();
+    g.doorOpen = false; g.doorAnim = 0.0f;
+    g.keysTaken = g.keysNeeded; g.invKeys = 0;
+    // interact is on the left mouse button by default, so drive it there
+    int ib = g.st.keys[A_INTERACT] < 0 ? (-g.st.keys[A_INTERACT] - 1) : -1;
+    if(ib >= 0 && ib < 3) p->in.mousePressed[ib] = true;
+    else if(ib < 0) p->in.pressed[g.st.keys[A_INTERACT]] = true;
+    g.updatePlayer(0.016f); g.updateGame(0.016f);
+    p->in.mousePressed[0] = p->in.mousePressed[1] = p->in.mousePressed[2] = false;
+    for(int k = 0; k < 512; k++) p->in.pressed[k] = false;
+    int openOnClick = g.doorOpen ? 1 : 0;
+    fprintf(stderr, "verify-stage5: notes=%d notesMentionKeys=%d notesMentionCode=%d keysNeeded=%d nearDoor=%d aimedAtDoor=%d doorShutBelowCount=%d keyFlightStarted=%d flightT0=%.2f flightT1=%.2f doorShutMidFlight=%d keysBeforeLanding=%d openOnLastKey=%d keysInserted=%d keysLeftInHand=%d openOnClick=%d\n",
+            notes, notesMentionKeys, notesMentionCode, g.keysNeeded, nearDoorA, aimedA, shutBelowCount, flying, t0, t1, doorShutMidFlight, keysBeforeLanding, openOnLastKey, keysInserted, keysLeftInHand, openOnClick);
+    return 0;
+  }
+  if(verifyKeys){
+    g.diffSel = 2;
+    g.buildWorld(4242); g.startRun(true);
+    g.loadT = 0.0f;                                   // no loading splash: the world pass must run
+    // for every key: one stand with a clear line to it, one stand with a wall in between
+    int losSpots = 0, losDrawn = 0, wallSpots = 0, wallDrawn = 0, wallCulled = 0;
+    for(int ki = 0; ki < (int)g.keys.size(); ki++){
+      const Key& k = g.keys[(size_t)ki];
+      int kx = (int)(k.x / CELL), kz = (int)(k.z / CELL);
+      bool haveLos = false, haveWall = false;
+      for(int r = 2; r <= 6 && !(haveLos && haveWall); r++)
+        for(int dz = -r; dz <= r && !(haveLos && haveWall); dz++)
+          for(int dx = -r; dx <= r && !(haveLos && haveWall); dx++){
+            int x = kx + dx, z = kz + dz;
+            if(g.maze.isWall(x, z)) continue;
+            g.pos = Vec3((x + 0.5f) * CELL, 1.62f, (z + 0.5f) * CELL);
+            g.eyeY = 1.62f;
+            g.yaw = std::atan2(-(k.x - g.pos.x), -(k.z - g.pos.z));
+            g.pitch = 0.0f;
+            g.updatePlayer(0.0001f);                 // keep the player state settled for the render
+            bool los = g.seesPoint(k.x, k.z, 30.0f);
+            g.render();
+            unsigned bit = (ki < 32) ? (1u << ki) : 0u;
+            if(los && !haveLos){ losSpots++; losDrawn += (g.dbgKeyMask & bit) ? 1 : 0; haveLos = true; }
+            if(!los && !haveWall){ wallSpots++; wallDrawn += (g.dbgKeyMask & bit) ? 1 : 0;
+                                   wallCulled += (g.dbgKeyCullMask & bit) ? 1 : 0; haveWall = true; }
+          }
+    }
+    fprintf(stderr, "verify-keys: keys=%d clearLineSpots=%d targetMarkersDrawn=%d wallInTheWaySpots=%d targetMarkersDrawnThroughWall=%d targetsHiddenByWall=%d\n",
+            (int)g.keys.size(), losSpots, losDrawn, wallSpots, wallDrawn, wallCulled);
+    return 0;
+  }
+  if(verifyBob){
+    g.diffSel = 2;
+    g.startRun(false);
+    g.loadT = 0.0f;
+    int bx = 1, bz = 1, bw = 0, bh = 0;
+    for(auto& r : g.maze.rooms) if(r.w * r.h > bw * bh){ bx = r.x; bz = r.z; bw = r.w; bh = r.h; }
+    auto place = [&](){
+      g.pos = Vec3((bx + bw * 0.5f) * CELL, 1.62f, (bz + bh * 0.5f) * CELL);
+      g.eyeY = 1.62f; g.yaw = 0.0f; g.pitch = 0.0f; g.vy = 0.0f;
+      g.bobY = g.bobX = g.bobRoll = 0.0f; g.bobPhase = 0.0f; g.landDip = g.landVel = 0.0f;
+      g.lean = 0.0f;
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+      for(int k = 0; k < 512; k++) p->in.pressed[k] = false;
+    };
+    // walk a slow circle inside the biggest hall so the stride never stops against a wall
+    auto walk = [&](const char* name, bool crouch, bool run, float secs){
+      place();
+      p->in.down[g.st.keys[A_FWD]] = true;
+      if(crouch) p->in.down[g.st.keys[A_CROUCH]] = true;
+      if(run) p->in.down[g.st.keys[A_RUN]] = true;
+      float mnY = 1e9f, mxY = -1e9f, mnX = 1e9f, mxX = -1e9f, mnR = 1e9f, mxR = -1e9f;
+      for(int i = 0; i < (int)(secs / 0.016f); i++){
+        g.yaw += 0.016f * 1.05f;
+        g.updatePlayer(0.016f);
+        mnY = std::min(mnY, g.bobY); mxY = std::max(mxY, g.bobY);
+        mnX = std::min(mnX, g.bobX); mxX = std::max(mxX, g.bobX);
+        mnR = std::min(mnR, g.bobRoll); mxR = std::max(mxR, g.bobRoll);
+      }
+      fprintf(stderr, "verify-bob %s: bobY %.1f..%.1f mm  sway %.1f..%.1f mm  roll %.2f..%.2f deg\n",
+              name, mnY * 1000.0f, mxY * 1000.0f, mnX * 1000.0f, mxX * 1000.0f, mnR * 57.3f, mxR * 57.3f);
+      for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    };
+    walk("crouch", true, false, 2.0f);
+    walk("walk", false, false, 2.0f);
+    walk("run", false, true, 2.0f);
+    // jump: peak height, then the landing dip and its one rebound
+    place();
+    p->in.pressed[g.st.keys[A_JUMP]] = true;
+    g.updatePlayer(0.016f);
+    p->in.pressed[g.st.keys[A_JUMP]] = false;
+    float peak = g.pos.y, dipMin = 0.0f, dipMax = 0.0f;
+    for(int i = 0; i < 200; i++){
+      g.updatePlayer(0.016f);
+      peak = std::max(peak, g.pos.y);
+      dipMin = std::min(dipMin, g.landDip); dipMax = std::max(dipMax, g.landDip);
+    }
+    fprintf(stderr, "verify-bob jump: peak %.2f m  landing dip %.0f mm  rebound %.0f mm\n",
+            peak, dipMin * 1000.0f, dipMax * 1000.0f);
+    // peek: the lean, how far the camera slides and how far it rolls
+    place();
+    p->in.down[g.st.keys[A_PEEK_R]] = true;
+    float leanMn = 0.0f, leanMx = 0.0f;
+    for(int i = 0; i < 120; i++){ g.updatePlayer(0.016f); leanMn = std::min(leanMn, g.lean); leanMx = std::max(leanMx, g.lean); }
+    fprintf(stderr, "verify-bob peek: lean %.2f..%.2f  camera slides %.0f mm  rolls %.2f deg\n",
+            leanMn, leanMx, leanMx * 0.62f * 1000.0f, leanMx * 0.10f * 57.3f);
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
     return 0;
   }
   if(benchFrames > 0){
@@ -3352,22 +3697,10 @@ int gameRun(Platform* p, int argc, char** argv){
       if(p->in.pressed[KEY_ESC]) g.goScreen(9, false);
     } else if(g.state == 1){
       // the paper map is an overlay, not a pause: TAB folds it out and you keep playing
-      if(p->in.pressed[KEY_TAB] && !g.keypadOpen && !g.noteOpen) g.mapOpen = !g.mapOpen;
+      if(p->in.pressed[KEY_TAB] && !g.noteOpen) g.mapOpen = !g.mapOpen;
       if(g.mapOpen && p->in.pressed[KEY_ESC]){ g.mapOpen = false; p->in.pressed[KEY_ESC] = false; }
-      if(g.noteOpen || g.keypadOpen){
-        if(g.noteOpen && (p->in.pressed[KEY_ESC] || p->in.pressed[KEY_E] || p->in.pressed[KEY_ENTER])) g.noteOpen = false;
-        if(g.keypadOpen){
-          for(int dk = 0; dk < 10; dk++)
-            if(p->in.pressed['0' + dk] && g.keypadBuf.size() < 4) g.keypadBuf.push_back((char)('0' + dk));
-          if(p->in.pressed['C']) g.keypadBuf.clear();
-          if(p->in.pressed[KEY_ESC]){ g.keypadOpen = false; g.keypadBuf.clear(); }
-          if(p->in.pressed[KEY_ENTER]){
-            if(g.keypadBuf == g.exitCode){
-              g.doorOpen = true; g.keypadOpen = false; g.keypadBuf.clear(); g.audio.door();
-              g.toast("CODE ACCEPTED - THE DOOR OPENS");
-            } else { g.keypadBuf.clear(); g.audio.lose(); g.toast("WRONG CODE"); }
-          }
-        }
+      if(g.noteOpen){
+        if(p->in.pressed[KEY_ESC] || p->in.pressed[KEY_E] || p->in.pressed[KEY_ENTER]) g.noteOpen = false;
       } else {
       if(crouchHold) p->in.down[g.st.keys[A_CROUCH]] = true;
       if((inVent || encounterShot) && !g.vents.empty()){
@@ -3400,7 +3733,7 @@ int gameRun(Platform* p, int argc, char** argv){
     }
     {
       bool playing = (g.state == 1 || g.state == 2);
-      bool paper = (g.noteOpen || g.keypadOpen);
+      bool paper = g.noteOpen;
       p->setCursorVisible(!playing || paper || g.state == 2);
     }
     g.fps = (g.fps > 0.0f) ? (g.fps * 0.90f + (float)(1.0 / std::max(p->dt, 1e-4)) * 0.10f) : (float)(1.0 / std::max(p->dt, 1e-4));

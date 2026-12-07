@@ -182,6 +182,16 @@ struct UiBatch {
     }
   }
 
+  // a triangle pointing along angle (0 = up), for the compass arrows
+  void tri(float cx, float cy, float size, float ang, float r, float g, float b, float a = 1.0f){
+    float c = std::cos(ang), sn = std::sin(ang);
+    auto put = [&](float lx, float ly){
+      float px = lx * c - ly * sn, py = lx * sn + ly * c;
+      v.push_back(UiVert{cx + px, cy + py, r, g, b, a});
+    };
+    put(0, -size); put(size * 0.62f, size * 0.7f); put(-size * 0.62f, size * 0.7f);
+  }
+
   // a diamond, as the web build's rule marker
   void diamond(float cx, float cy, float r, float g, float b, float a = 1.0f, float rad = 4.0f){
     UiVert p0{cx, cy - rad, r, g, b, a}, p1{cx + rad, cy, r, g, b, a}, p2{cx, cy + rad, r, g, b, a}, p3{cx - rad, cy, r, g, b, a};
