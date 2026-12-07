@@ -19,7 +19,7 @@
 enum Cue { CUE_FOOT = 0, CUE_KEY, CUE_DOOR, CUE_WIN, CUE_LOSE, CUE_HEART, CUE_GROWL, CUE_AMBIENCE,
             CUE_CREAK, CUE_DRIP, CUE_BREATH, CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH, CUE_ZOOM, CUE_COUNT };
 enum { SMP_FOOT = 0, SMP_KEY, SMP_GROWL, SMP_WIN, SMP_LOSE, SMP_MONSTER, SMP_HEART, SMP_BREATH,
-            SMP_DOOR, SMP_CREAK, SMP_DRIP, SMP_AMBIENCE, SMP_COUNT };
+            SMP_DOOR, SMP_CREAK, SMP_DRIP, SMP_AMBIENCE, SMP_ZOOM, SMP_COUNT };
 
 struct Sample {
   std::vector<float> pcm;
@@ -284,6 +284,7 @@ void Audio::loadAssets(const char* assetDir){
   loadWav(g_dir + "sfx-creak.wav", g_smp[SMP_CREAK]);
   loadWav(g_dir + "sfx-drip.wav", g_smp[SMP_DRIP]);
   loadWav(g_dir + "sfx-ambience.wav", g_smp[SMP_AMBIENCE]);
+  loadWav(g_dir + "sfx-zoom.wav", g_smp[SMP_ZOOM]);   // a real recorded lens motor, CC0: assets/CREDITS-zoom.txt
   {
     // CC0 recorded footsteps, six takes: see assets/CREDITS-steps.txt
     const char* stepNames[6] = { "steps/step1.wav", "steps/step2.wav", "steps/step3.wav",
@@ -300,7 +301,7 @@ void Audio::init(const char* assetDir){
   loadAssets(assetDir);
   if(getenv("MAZE_AUDIO_DEBUG")){
     const char* nm[SMP_COUNT] = { "footstep", "key", "growl", "win", "lose", "monster", "heartbeat",
-                                   "breath", "door", "creak", "drip", "ambience" };
+                                   "breath", "door", "creak", "drip", "ambience", "zoom" };
     for(int i = 0; i < SMP_COUNT; i++)
       fprintf(stderr, "[audio] %s: %s (%d frames @ %.0f Hz)\n", nm[i], g_smp[i].ok ? "loaded" : "synthesised",
               (int)g_smp[i].pcm.size(), g_smp[i].rate);
@@ -463,7 +464,10 @@ bool Audio::dumpCues(const char* path){
   fclose(f);
   return true;
 }
-void Audio::zoom(){ if(!muted) oneShot(CUE_ZOOM, -1, 0.55f, 0.80f); }
+void Audio::zoom(){
+  // the recorded lens motor when the file is there, and the synthesised servo only as a fallback
+  if(!muted) oneShot(CUE_ZOOM, g_smp[SMP_ZOOM].ok ? (int)SMP_ZOOM : -1, 1.10f, 0.85f);
+}
 void Audio::key(){ if(!muted) oneShot(CUE_KEY, SMP_KEY, 1.2f, 0.9f); }
 void Audio::door(){ if(!muted) oneShot(CUE_DOOR, SMP_DOOR, 2.2f, 1.0f); }
 void Audio::win(){ if(!muted) oneShot(CUE_WIN, SMP_WIN, 2.5f, 0.9f); }

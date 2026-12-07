@@ -2389,6 +2389,20 @@ void Game::render(){
     drawDevice3D();
   }
 
+  // The pack bar belongs in the picture, not on top of it: it is drawn into the scene image here,
+  // before the multisample resolve and before the effect pass, so the grain, the wobble, the
+  // scanlines and the colour bleed land on it exactly the way they land on the device.
+  if(state == 1){
+    glViewport(0, 0, rw, rh);
+    glDisable(GL_DEPTH_TEST);
+    ui.setScale(1.0f);
+    ui.totalVerts = 0;
+    drawInventory((float)rw, (float)rh);
+    ui.flush(rw, rh);
+    ui.setScale(uiScaleNow());
+    glEnable(GL_DEPTH_TEST);
+  }
+
   // resolve the multisample target first when antialiasing is on
   if(st.aa){
     glBindFramebuffer(GL_READ_FRAMEBUFFER, msFbo);
@@ -2654,12 +2668,12 @@ void Game::updateRoomItems(float dt){
 void Game::drawInventory(float W, float H){
   float cw = 74.0f, chh = 74.0f, gap = 8.0f;
   float total = cw * 4.0f + gap * 3.0f;
-  float x0 = (W - total) * 0.5f, y0 = H - 96.0f;
+  float x0 = (W - total) * 0.5f, y0 = H - 162.0f;
   for(int i = 0; i < 4; i++){
     float x = x0 + (float)i * (cw + gap);
     bool sel = (i == invSel);
-    ui.quad(x, y0, cw, chh, 0.020f, 0.026f, 0.034f, 0.90f);
-    ui.frame(x, y0, cw, chh, sel ? 3.0f : 2.0f, sel ? 1.0f : 0.55f, sel ? 0.78f : 0.60f, sel ? 0.34f : 0.72f, 1.0f);
+    ui.quad(x, y0, cw, chh, 0.075f, 0.088f, 0.105f, 0.97f);
+    ui.frame(x, y0, cw, chh, sel ? 3.5f : 2.5f, sel ? 1.00f : 0.70f, sel ? 0.86f : 0.78f, sel ? 0.40f : 0.88f, 1.0f);
     char nb[8]; snprintf(nb, sizeof nb, "%d", i + 1);
     ui.text(x + 6.0f, y0 + 4.0f, nb, PXS(11.0f), 0.80f, 0.86f, 0.94f);
     int it = inv[i];
@@ -2669,7 +2683,7 @@ void Game::drawInventory(float W, float H){
     float tg = (it == IT_FLASH) ? 0.42f : (it == IT_ENERGY ? 0.85f : (it == IT_BOTTLE ? 0.75f : 0.85f));
     float tb = (it == IT_FLASH) ? 1.00f : (it == IT_ENERGY ? 0.35f : (it == IT_BOTTLE ? 0.55f : 0.55f));
     ui.disc(x + cw * 0.5f, y0 + 26.0f, 13.0f, tr, tg, tb, 0.95f, 16);
-    ui.textTrackedCentered(x + cw * 0.5f, y0 + 46.0f, nm, PXS(8.5f), 1.2f, 1.00f, 1.00f, 1.00f);
+    ui.textTrackedCentered(x + cw * 0.5f, y0 + 44.0f, nm, PXS(9.5f), 1.2f, 1.00f, 1.00f, 1.00f);
   }
   if(boostT > 0.0f){
     char bb[32]; snprintf(bb, sizeof bb, "ENERGY %ds", (int)(boostT + 0.5f));
@@ -3075,7 +3089,7 @@ void Game::drawHud(){
   }
   ui.offX = 0.0f; ui.offY = slideY; ui.mulA = slideA;
   drawScreenState(W, H);
-  if(state == 1) drawInventory(W, H);
+
   if(state == 1){
     // the search prompt and its progress, right under the crosshair
     if(searchIdx >= 0){
