@@ -160,8 +160,9 @@ struct Settings {
     keys[action] = code;
   }
 
-  void recordTime(int diffIdx, float t){
-    if(diffIdx < 0 || diffIdx >= 6) return;
-    if(!bestSet[diffIdx] || t < best[diffIdx]){ best[diffIdx] = t; bestSet[diffIdx] = true; }
+  bool recordTime(int diffIdx, float t){
+    if(diffIdx < 0 || diffIdx >= 6) return false;
+    if(!bestSet[diffIdx] || t < best[diffIdx]){ best[diffIdx] = t; bestSet[diffIdx] = true; return true; }
+    return false;
   }
 };

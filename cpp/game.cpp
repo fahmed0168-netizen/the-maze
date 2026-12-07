@@ -323,7 +323,10 @@ struct Game {
   std::vector<Monster> monsters;
   float doorX = 0, doorZ = 0;
   bool doorOpen = false;
-  int menuSel = 0;                 // 0 PLAY, 1 CONTROLS, 2 QUIT
+  int menuSel = 0;                 // 0 PLAY, 1 SETTINGS, 2 CONTROLS, 3 QUIT
+  int modeSel = 0, pauseSel = 0, endSel = 0;
+  bool newBest = false;
+  uint32_t runSeed = 0;
   int diffSel = 2;
   float lean = 0;                  // -1 left, +1 right
   bool hidden = false;
@@ -352,12 +355,22 @@ struct Game {
   void render();
   void drawHud();
   bool solidAt(float x, float z);
-  void startRun();
+  void startRun(bool keepMaze = false);
+  void buildPreview();
   void ensureSceneTarget(int w, int h);
   void settingsInput();
   void saveCfg();
   void drawSettings();
 };
+
+static uint32_t gridHash(const Maze& m){
+  uint32_t h = 2166136261u;
+  for(size_t i = 0; i < m.grid.size(); i++){ h ^= (uint32_t)(unsigned char)m.grid[i]; h *= 16777619u; }
+  h ^= (uint32_t)m.spawnX * 31u; h ^= (uint32_t)m.spawnZ * 131u;
+  h ^= (uint32_t)m.exitX * 17u; h ^= (uint32_t)m.exitZ * 71u;
+  for(size_t i = 0; i < m.keyCells.size(); i++){ h ^= (uint32_t)m.keyCells[i] + 0x9e3779b9u + (h << 6) + (h >> 2); }
+  return h;
+}
 
 bool Game::solidAt(float x, float z){
   int cx = (int)std::floor(x / CELL), cz = (int)std::floor(z / CELL);
@@ -590,14 +603,14 @@ void Game::updateGame(float dt){
         mn.yaw += dy * clampf(dt * 7.0f, 0.0f, 1.0f);
       }
     }
-    if(dist < 1.15f && !hidden){ state = 5; audio.lose(); }
+    if(dist < 1.15f && !hidden){ state = 5; endSel = 0; audio.lose(); }
   }
 
   // exit
   float ddx = doorX - pos.x, ddz = doorZ - pos.z;
   if(doorOpen && ddx * ddx + ddz * ddz < 2.2f * 2.2f){
-    state = 4; audio.win();
-    st.recordTime(diffSel, timeSec);
+    state = 4; endSel = 0; audio.win();
+    newBest = st.recordTime(diffSel, timeSec);
     saveCfg();
   }
 
@@ -860,7 +873,29 @@ void Game::drawHud(){
         ui.text(bx + 170, y, tb, 1.3f, st.bestSet[i] ? 0.92f : 0.40f, st.bestSet[i] ? 0.78f : 0.42f, st.bestSet[i] ? 0.42f : 0.46f);
       }
     }
-    ui.text(W - 250, H - 24, "THE MAZE - v3.1.2-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
+    ui.text(W - 250, H - 24, "THE MAZE - v3.1.3-cpp", 1.2f, 0.30f, 0.33f, 0.36f);
+  } else if(state == 9){
+    ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
+    ui.textCentered(W * 0.5f, 54, "SELECT MODE", 2.4f, 0.86f, 0.89f, 0.93f);
+    float cw = 360, ch = 236, gap = 28;
+    float x0 = (W - (2 * cw + gap)) * 0.5f, cy = (H - ch) * 0.5f - 26.0f;
+    for(int i = 0; i < 2; i++){
+      float x = x0 + i * (cw + gap);
+      bool sel = (modeSel == i), locked = (i == 1);
+      ui.quad(x, cy, cw, ch, sel ? 0.15f : 0.06f, sel ? 0.12f : 0.07f, sel ? 0.06f : 0.08f, 0.96f);
+      ui.frame(x, cy, cw, ch, 2, sel ? 0.94f : 0.18f, sel ? 0.65f : 0.21f, sel ? 0.24f : 0.24f);
+      ui.textCentered(x + cw * 0.5f, cy + 22, locked ? "UNDER CONSTRUCTION" : "FIND KEYS", locked ? 1.8f : 2.2f,
+                      locked ? 0.55f : (sel ? 0.96f : 0.70f), locked ? 0.58f : (sel ? 0.80f : 0.74f), locked ? 0.62f : (sel ? 0.48f : 0.78f));
+      const char* lines[3];
+      if(locked){ lines[0] = "THIS MODE IS STILL"; lines[1] = "BEING BUILT. IT OPENS"; lines[2] = "IN A LATER UPDATE."; }
+      else { lines[0] = "KEYS ARE SCATTERED ACROSS A"; lines[1] = "HUGE MAZE. COLLECT EVERY ONE,"; lines[2] = "THEN REACH THE DOOR."; }
+      for(int l = 0; l < 3; l++)
+        ui.textCentered(x + cw * 0.5f, cy + 86 + l * 26, lines[l], 1.25f, locked ? 0.38f : 0.56f, locked ? 0.40f : 0.60f, locked ? 0.44f : 0.66f);
+      ui.textCentered(x + cw * 0.5f, cy + ch - 44, locked ? "LOCKED" : "PLAY", 1.6f,
+                      locked ? 0.34f : (sel ? 0.96f : 0.55f), locked ? 0.36f : (sel ? 0.78f : 0.58f), locked ? 0.40f : (sel ? 0.45f : 0.62f));
+    }
+    ui.textCentered(W * 0.5f, H - 74, "LEFT / RIGHT TO CHOOSE - ENTER TO PLAY", 1.35f, 0.50f, 0.55f, 0.60f);
+    ui.textCentered(W * 0.5f, H - 44, "ESC - BACK", 1.4f, 0.55f, 0.60f, 0.66f);
   } else if(state == 3){
     ui.quad(0, 0, (float)W, (float)H, 0.012f, 0.016f, 0.022f, 0.90f);
     ui.textCentered(W * 0.5f, 26, "SELECT DIFFICULTY", 2.2f, 0.85f, 0.88f, 0.92f);
@@ -945,25 +980,51 @@ void Game::drawHud(){
       ui.quad(W * 0.5f - 7, H * 0.5f - 1, 14, 2, 0.85f, 0.87f, 0.9f, 0.8f);
     }
     if(state == 2){
-      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.03f, 0.04f, 0.74f);
-      ui.textCentered(W * 0.5f, H * 0.34f, "PAUSED", 4.0f, 0.92f, 0.94f, 0.96f);
-      ui.textCentered(W * 0.5f, H * 0.44f, "ESC OR ENTER TO RESUME", 1.5f, 0.55f, 0.60f, 0.66f);
+      ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.03f, 0.04f, 0.80f);
+      ui.textCentered(W * 0.5f, H * 0.22f, "PAUSED", 4.0f, 0.92f, 0.94f, 0.96f);
+      const char* pitems[4] = { "RESUME", "SETTINGS", "RESTART", "MAIN MENU" };
+      for(int i = 0; i < 4; i++){
+        float y = H * 0.36f + i * 62.0f;
+        bool sel = (pauseSel == i);
+        ui.quad(W * 0.5f - 170, y, 340, 50, sel ? 0.20f : 0.09f, sel ? 0.15f : 0.10f, sel ? 0.06f : 0.11f, 0.95f);
+        ui.frame(W * 0.5f - 170, y, 340, 50, 2, sel ? 0.94f : 0.22f, sel ? 0.65f : 0.25f, sel ? 0.24f : 0.27f);
+        ui.textCentered(W * 0.5f, y + 18, pitems[i], 2.0f, sel ? 0.96f : 0.60f, sel ? 0.78f : 0.64f, sel ? 0.45f : 0.68f);
+      }
+      ui.textCentered(W * 0.5f, H - 44, "UP / DOWN - ENTER", 1.3f, 0.45f, 0.50f, 0.55f);
     }
   } else {
-    ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.03f, 0.04f, 0.82f);
+    ui.quad(0, 0, (float)W, (float)H, 0.02f, 0.03f, 0.04f, 0.86f);
     bool win = (state == 4);
-    ui.textCentered(W * 0.5f, H * 0.30f, win ? "YOU MADE IT OUT" : "CAUGHT", 5.0f,
-                    win ? 0.90f : 0.85f, win ? 0.85f : 0.25f, win ? 0.55f : 0.20f);
-    snprintf(buf, sizeof buf, "%s - %d/%d KEYS - %02d:%02d", DIFFS[diffSel].label, keysTaken, keysNeeded,
-             (int)timeSec / 60, (int)timeSec % 60);
-    ui.textCentered(W * 0.5f, H * 0.42f, buf, 1.8f, 0.62f, 0.66f, 0.70f);
-    ui.textCentered(W * 0.5f, H * 0.56f, "ENTER FOR THE MAIN MENU", 1.6f, 0.94f, 0.65f, 0.24f);
+    ui.textCentered(W * 0.5f, H * 0.20f, win ? "YOU ESCAPED" : "IT FOUND YOU", 5.0f,
+                    win ? 0.55f : 0.85f, win ? 0.92f : 0.25f, win ? 0.55f : 0.20f);
+    snprintf(buf, sizeof buf, "TIME %02d:%02d", (int)timeSec / 60, (int)timeSec % 60);
+    ui.textCentered(W * 0.5f, H * 0.33f, buf, 2.0f, 0.92f, 0.93f, 0.94f);
+    snprintf(buf, sizeof buf, "DIFFICULTY %s", DIFFS[diffSel].label);
+    ui.textCentered(W * 0.5f, H * 0.385f, buf, 1.5f, 0.62f, 0.66f, 0.70f);
+    snprintf(buf, sizeof buf, "KEYS %d / %d", keysTaken, keysNeeded);
+    ui.textCentered(W * 0.5f, H * 0.425f, buf, 1.5f, 0.62f, 0.66f, 0.70f);
+    if(win && newBest) ui.textCentered(W * 0.5f, H * 0.475f, "NEW BEST TIME", 1.6f, 0.95f, 0.78f, 0.35f);
+    const char* eitems[2] = { win ? "PLAY AGAIN" : "RESTART", "MAIN MENU" };
+    for(int i = 0; i < 2; i++){
+      float y = H * 0.55f + i * 62.0f;
+      bool sel = (endSel == i);
+      ui.quad(W * 0.5f - 170, y, 340, 50, sel ? 0.20f : 0.09f, sel ? 0.15f : 0.10f, sel ? 0.06f : 0.11f, 0.95f);
+      ui.frame(W * 0.5f - 170, y, 340, 50, 2, sel ? 0.94f : 0.22f, sel ? 0.65f : 0.25f, sel ? 0.24f : 0.27f);
+      ui.textCentered(W * 0.5f, y + 18, eitems[i], 2.0f, sel ? 0.96f : 0.60f, sel ? 0.78f : 0.64f, sel ? 0.45f : 0.68f);
+    }
   }
   ui.flush(W, H);
 }
 
-void Game::startRun(){
-  buildWorld(0xC0FFEEu + (uint32_t)(time(nullptr) & 0xffff));
+void Game::buildPreview(){
+  // the maze the difficulty screen shows is the maze the run uses
+  runSeed = 0xC0FFEEu + (uint32_t)(time(nullptr) & 0xffff);
+  buildWorld(runSeed);
+  state = 3;
+}
+
+void Game::startRun(bool keepMaze){
+  if(!keepMaze){ runSeed = 0xC0FFEEu + (uint32_t)(time(nullptr) & 0xffff); buildWorld(runSeed); }
   const Diff& d = DIFFS[diffSel];
   keysNeeded = d.keys; keysTaken = 0;
   keys.clear();
@@ -1197,7 +1258,8 @@ int gameRun(Platform* p, int argc, char** argv){
   std::string shot;
   int frames = 0;
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false;
-  bool settingsShot = false; int settingsTab = 0; float scaleOverride = -1.0f;
+  bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false;
+  int settingsTab = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -1212,10 +1274,21 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--settings")) settingsShot = true;
     else if(!strcmp(argv[i], "--settings-tab") && i + 1 < argc) settingsTab = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--scale") && i + 1 < argc) scaleOverride = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--modes")) modesShot = true;
+    else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
+    else if(!strcmp(argv[i], "--win")) winShot = true;
+    else if(!strcmp(argv[i], "--lose")) loseShot = true;
+    else if(!strcmp(argv[i], "--pause-sel") && i + 1 < argc) pauseSelOverride = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--end-sel") && i + 1 < argc) endSelOverride = atoi(argv[++i]);
   }
   if(scaleOverride > 0.0f) g.st.scale = scaleOverride;
   if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = 0; g.settingsReturn = 0; }
   if(diffScreen) g.state = 3;
+  if(modesShot) g.state = 9;
+  if(winShot){ g.state = 4; g.timeSec = 187.0f; g.keysNeeded = DIFFS[g.diffSel].keys; g.keysTaken = g.keysNeeded; g.newBest = true; }
+  if(loseShot){ g.state = 5; g.timeSec = 94.0f; }
+  if(pauseSelOverride >= 0) g.pauseSel = pauseSelOverride;
+  if(endSelOverride >= 0) g.endSel = endSelOverride;
   if(autorun) g.startRun();
   if(autorun){
     int cx = (int)(g.pos.x / CELL), cz = (int)(g.pos.z / CELL);
@@ -1283,6 +1356,17 @@ int gameRun(Platform* p, int argc, char** argv){
     if(lookDown) g.pitch = -0.55f;
     if(wantPause) g.state = 2;
   }
+  if(verifyPreview){
+    g.buildPreview();
+    uint32_t a1 = gridHash(g.maze);
+    int keys1 = (int)g.maze.keyCells.size(), mon1 = (int)g.maze.monsterCells.size();
+    g.startRun(true);
+    uint32_t a2 = gridHash(g.maze);
+    fprintf(stderr, "verify-preview: preview=%08x run=%08x match=%s keys=%d/%d monsters=%d/%d state=%d\n",
+            a1, a2, a1 == a2 ? "YES" : "NO", keys1, (int)g.maze.keyCells.size(),
+            mon1, (int)g.maze.monsterCells.size(), g.state);
+    return 0;
+  }
   if(p->headless() && frames <= 0) frames = 4;
   int frame = 0;
   while(p->alive()){
@@ -1291,7 +1375,7 @@ int gameRun(Platform* p, int argc, char** argv){
       if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.menuSel = (g.menuSel + 1) % 4;
       if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.menuSel = (g.menuSel + 3) % 4;
       if(p->in.pressed[KEY_ENTER]){
-        if(g.menuSel == 0) g.state = 3;
+        if(g.menuSel == 0){ g.modeSel = 0; g.state = 9; }
         else if(g.menuSel == 1){ g.setTab = 0; g.setRow = 0; g.rebindAction = -1; g.settingsReturn = 0; g.state = 6; }
         else if(g.menuSel == 2) g.state = 8;
         else if(g.menuSel == 3 && !p->headless()) break;
@@ -1301,19 +1385,39 @@ int gameRun(Platform* p, int argc, char** argv){
       g.settingsInput();
     } else if(g.state == 8){
       if(p->in.pressed[KEY_ESC] || p->in.pressed[KEY_ENTER]) g.state = 0;
+    } else if(g.state == 9){
+      if(p->in.pressed[KEY_RIGHT] || p->in.pressed[KEY_D] || p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.modeSel = 1;
+      if(p->in.pressed[KEY_LEFT] || p->in.pressed[KEY_A] || p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.modeSel = 0;
+      if(p->in.pressed[KEY_ENTER] && g.modeSel == 0) g.buildPreview();
+      if(p->in.pressed[KEY_ESC]) g.state = 0;
     } else if(g.state == 3){
       if(p->in.pressed[KEY_RIGHT] || p->in.pressed[KEY_D]) g.diffSel = (g.diffSel + 1) % 6;
       if(p->in.pressed[KEY_LEFT] || p->in.pressed[KEY_A]) g.diffSel = (g.diffSel + 5) % 6;
-      if(p->in.pressed[KEY_ENTER]) g.startRun();
-      if(p->in.pressed[KEY_ESC]) g.state = 0;
+      if(p->in.pressed[KEY_ENTER]) g.startRun(true);
+      if(p->in.pressed[KEY_ESC]) g.state = 9;
     } else if(g.state == 1){
       g.updatePlayer((float)p->dt);
       g.updateGame((float)p->dt);
       if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE)) g.state = 2;
     } else if(g.state == 2){
-      if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE) || p->in.pressed[KEY_ENTER]) g.state = 1;
+      if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE)) g.state = 1;
+      else {
+        if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.pauseSel = (g.pauseSel + 1) % 4;
+        if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.pauseSel = (g.pauseSel + 3) % 4;
+        if(p->in.pressed[KEY_ENTER]){
+          if(g.pauseSel == 0) g.state = 1;
+          else if(g.pauseSel == 1){ g.setTab = 0; g.setRow = 0; g.rebindAction = -1; g.settingsReturn = 2; g.state = 6; }
+          else if(g.pauseSel == 2) g.startRun(false);
+          else g.state = 0;
+        }
+      }
     } else if(g.state == 4 || g.state == 5){
-      if(p->in.pressed[KEY_ENTER] || p->in.pressed[KEY_ESC]) g.state = 0;
+      if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S] || p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.endSel = (g.endSel + 1) % 2;
+      if(p->in.pressed[KEY_ENTER]){
+        if(g.endSel == 0) g.startRun(false);
+        else g.state = 0;
+      }
+      if(p->in.pressed[KEY_ESC]) g.state = 0;
     }
     g.fps = (g.fps > 0.0f) ? (g.fps * 0.90f + (float)(1.0 / std::max(p->dt, 1e-4)) * 0.10f) : (float)(1.0 / std::max(p->dt, 1e-4));
     g.render();
