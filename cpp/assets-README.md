@@ -73,6 +73,8 @@ hot-linked; the files ship in `assets/` and are loaded from disk next to the exe
 | `assets/models/note.obj` | Newspaper, https://grab3d.com/models/props/newspaper/ | Grab3D | CC0 1.0 |
 | `assets/models/hunter.skel` | KayKit Character Pack: Skeletons, https://kaylousberg.itch.io/kaykit-skeletons - the Skeleton_Warrior character, converted offline to a skinned binary (mesh, 41-joint rig, Idle/Walking_A/Running_A) | Kay Lousberg (kaylousberg.com) | CC0 1.0 |
 | `assets/models/hunter.png` | the same pack's character texture atlas | Kay Lousberg (kaylousberg.com) | CC0 1.0 |
+| `assets/models/bat.skel` | Bat, https://poly.pizza/m/hNO9XvjlKa - the same model from Quaternius' LowPoly Animated Monsters pack, https://quaternius.itch.io/lowpoly-animated-monsters, converted offline to a skinned binary (23 joints, Bat_Flying) | Quaternius (quaternius.com) | CC0 1.0 |
+| `assets/models/slime.skel` | Slime, https://poly.pizza/m/LyjSUKHKnh - same pack, converted offline (12 joints, Slime_Idle and Slime_Walk) | Quaternius (quaternius.com) | CC0 1.0 |
 
 The pack's own licence text ships alongside them as `assets/models/LICENSE-Quaternius.txt`.
 Only the static OBJ meshes are used: the hunters bob and turn as they walk (procedural motion),
@@ -80,10 +82,17 @@ they are not skinned to the pack's animation clips.
 
 The pack's own licence text ships as `assets/models/LICENSE-KayKit.txt`.
 
-The hunter is a real skinned mesh: 6117 vertices, 5934 triangles, a 41-joint rig, and three clips
-(Idle, Walking_A, Running_A) sampled at 24 fps. It is skinned on the CPU and drawn through the same
-shader as everything else. The other two hunters (bat and slime) are still the Quaternius static
-meshes with procedural motion, because the KayKit pack has no bat or slime.
+All three monsters are real skinned meshes, skinned on the CPU and drawn through the same shader as
+everything else, at 24 fps:
+
+- Skeleton hunter: 6117 vertices, 5934 triangles, 41-joint rig, clips Idle / Walking_A / Running_A,
+  textured with the KayKit atlas.
+- Bat: 2330 vertices, 1046 triangles, 23-joint rig, clip Bat_Flying. Flat colour, no texture.
+- Slime: 2912 vertices, 1440 triangles, 12-joint rig, clips Slime_Idle and Slime_Walk. Flat colour,
+  no texture.
+
+The bat and the slime carry their material colours as vertex colours (body, eyes, belly, nose), so
+they are flat-shaded colours rather than painted surfaces. Their source pack has no textures.
 
 The prop models (key, door, can, battery, grate, keypad, note) are all CC0 and all static meshes;
 their motion is procedural too: keys spin and bob, the door swings on a hinge, the vent grate lifts

@@ -48,6 +48,10 @@ def node_local(n):
     t=n.get('translation',[0,0,0]); q=n.get('rotation',[0,0,0,1]); s=n.get('scale',[1,1,1])
     return trs(t,q,s)
 
+def srgb(c):
+    if c <= 0.0031308: return c * 12.92
+    return 1.055 * (c ** (1.0/2.4)) - 0.055
+
 def main(src, dst, char, anims, fps=24):
     js, buf = load_glb(src)
     # hierarchy
@@ -70,9 +74,14 @@ def main(src, dst, char, anims, fps=24):
     for m in js['meshes']:
         for p in m['primitives']:
             at = p['attributes']
+            mi = p.get('material')
+            col = (1.0, 1.0, 1.0)
+            if mi is not None:
+                bcf = js['materials'][mi].get('pbrMetallicRoughness', {}).get('baseColorFactor', [1,1,1,1])
+                col = (srgb(bcf[0]), srgb(bcf[1]), srgb(bcf[2]))
             pos = read_acc(js, buf, at['POSITION'])
             nrm = read_acc(js, buf, at['NORMAL'])
-            uv  = read_acc(js, buf, at['TEXCOORD_0'])
+            uv  = read_acc(js, buf, at['TEXCOORD_0']) if 'TEXCOORD_0' in at else [(0.0,0.0)] * len(pos)
             if 'JOINTS_0' in at:
                 jt  = read_acc(js, buf, at['JOINTS_0'])
                 wt  = read_acc(js, buf, at['WEIGHTS_0'])
@@ -83,7 +92,7 @@ def main(src, dst, char, anims, fps=24):
                 wt = [(1.0,0.0,0.0,0.0)] * len(pos)
             ind = read_acc(js, buf, p['indices'])
             for i in range(len(pos)):
-                verts.append((pos[i], nrm[i], uv[i], jt[i], wt[i]))
+                verts.append((pos[i], nrm[i], uv[i], jt[i], wt[i], col))
                 for k in range(3):
                     mn[k]=min(mn[k],pos[i][k]); mx[k]=max(mx[k],pos[i][k])
             for t in ind: idxs.append(t[0]+base)
@@ -91,7 +100,7 @@ def main(src, dst, char, anims, fps=24):
     # animations -> sampled joint matrices
     out_anims=[]
     for name in anims:
-        anim = next((a for a in js['animations'] if a['name']==name), None)
+        anim = next((a for a in js['animations'] if a['name'] == name or a['name'].split('|')[-1] == name), None)
         assert anim is not None, name
         # per node channels
         chans={}
@@ -144,7 +153,7 @@ def main(src, dst, char, anims, fps=24):
         print('anim', name, 'dur %.2f' % dur, 'frames', len(mats))
     # write
     with open(dst,'wb') as f:
-        f.write(b'MSKL'); f.write(struct.pack('<IIIII', 1, len(joints), len(verts), len(idxs), len(out_anims)))
+        f.write(b'MSKL'); f.write(struct.pack('<IIIII', 2, len(joints), len(verts), len(idxs), len(out_anims)))
         f.write(struct.pack('<I', fps))
         for name,_,_ in out_anims:
             f.write(name.encode()[:31].ljust(32,b'\0'))
@@ -157,18 +166,22 @@ def main(src, dst, char, anims, fps=24):
             for frame in m:
                 for jm in frame:
                     f.write(struct.pack('<16f', *jm))
-        for pos,nrm,uv,jt,wt in verts:
+        for pos,nrm,uv,jt,wt,col in verts:
             f.write(struct.pack('<3f',*pos)); f.write(struct.pack('<3f',*nrm)); f.write(struct.pack('<2f',*uv))
             f.write(struct.pack('<4B',*[min(255,int(x)) for x in jt])); f.write(struct.pack('<4B',*[min(255,int(round(x*255))) for x in wt]))
+            f.write(struct.pack('<3B',*[max(0,min(255,int(round(c*255)))) for c in col])); f.write(b'\0')
         for i in idxs: f.write(struct.pack('<I', i))
     # texture
-    im = js['images'][0]
-    bv = js['bufferViews'][im['bufferView']]
-    png = buf[bv.get('byteOffset',0):bv.get('byteOffset',0)+bv['byteLength']]
-    open(os.path.splitext(dst)[0]+'.png','wb').write(png)
+    png = b''
+    if js.get('images'):
+        im = js['images'][0]
+        bv = js['bufferViews'][im['bufferView']]
+        png = buf[bv.get('byteOffset',0):bv.get('byteOffset',0)+bv['byteLength']]
+        open(os.path.splitext(dst)[0]+'.png','wb').write(png)
     print('verts',len(verts),'tris',len(idxs)//3,'joints',len(joints))
     print('bounds', [round(v,3) for v in mn], [round(v,3) for v in mx])
     print('wrote', dst, os.path.getsize(dst), 'bytes; png', len(png))
 
 if __name__=='__main__':
-    main(sys.argv[1], sys.argv[2], sys.argv[3], ['Idle','Walking_A','Running_A'])
+    names = sys.argv[4].split(',') if len(sys.argv) > 4 else ['Idle','Walking_A','Running_A']
+    main(sys.argv[1], sys.argv[2], sys.argv[3], names)

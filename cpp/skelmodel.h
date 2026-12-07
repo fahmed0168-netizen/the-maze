@@ -20,8 +20,8 @@ struct SkelModel {
   SkelAnim anims[4];
   std::vector<float> bindMats;     // jointCount * 16, the rest pose
   std::vector<float> animMats;     // all sampled frames, jointCount * 16 each
-  std::vector<float> orig;         // vertCount * 8: bind pos, normal, uv
-  std::vector<float> buf;          // vertCount * 8: what actually goes to the GPU
+  std::vector<float> orig;         // vertCount * 11: bind pos, normal, uv, vertex colour
+  std::vector<float> buf;          // vertCount * 11: what actually goes to the GPU
   std::vector<unsigned char> jw;   // vertCount * 8: 4 joint indices then 4 weights (0..255)
   std::vector<unsigned int> vidx;
   GLuint vao = 0, vbo = 0, ibo = 0;
@@ -49,7 +49,7 @@ static bool skelLoad(const std::string& path, SkelModel& m){
   if(std::memcmp(p, "MSKL", 4) != 0) return false;
   uint32_t hdr[6];
   std::memcpy(hdr, p + 4, 24);
-  if(hdr[0] != 1 || hdr[4] > 4) return false;
+  if(hdr[0] != 2 || hdr[4] > 4) return false;
   m.jointCount = (int)hdr[1];
   m.vertCount = (int)hdr[2];
   m.indexCount = (int)hdr[3];
@@ -77,19 +77,34 @@ static bool skelLoad(const std::string& path, SkelModel& m){
   m.animMats.assign(total, 0.0f);
   std::memcpy(m.animMats.data(), p + off, total * sizeof(float));
   off += total * sizeof(float);
-  size_t vsz = (size_t)m.vertCount * 40;
+  size_t vsz = (size_t)m.vertCount * 44;
   if(off + vsz + (size_t)m.indexCount * 4 > d.size()) return false;
-  m.orig.assign((size_t)m.vertCount * 8, 0.0f);
+  m.orig.assign((size_t)m.vertCount * 11, 0.0f);
   m.jw.assign((size_t)m.vertCount * 8, 0);
   float mnY = 1e9f, mxY = -1e9f;
   for(int v = 0; v < m.vertCount; v++){
-    const unsigned char* r = p + off + (size_t)v * 40;
-    float pv[8];
-    std::memcpy(pv, r, 32);
-    std::memcpy(&m.orig[(size_t)v * 8], pv, 32);
+    const unsigned char* r = p + off + (size_t)v * 44;
+    float* o = &m.orig[(size_t)v * 11];
+    std::memcpy(o, r, 32);
     std::memcpy(&m.jw[(size_t)v * 8], r + 32, 8);
-    if(pv[1] < mnY) mnY = pv[1];
-    if(pv[1] > mxY) mxY = pv[1];
+    o[8] = r[40] / 255.0f; o[9] = r[41] / 255.0f; o[10] = r[42] / 255.0f;
+  }
+  // bounds of the REST POSE as it is actually drawn: the bind matrices can carry the pack's own
+  // unit scale, so measuring the raw mesh vertices would be wrong for some models
+  for(int v = 0; v < m.vertCount; v++){
+    const float* o = &m.orig[(size_t)v * 11];
+    const unsigned char* j = &m.jw[(size_t)v * 8];
+    float ry = 0.0f;
+    for(int k = 0; k < 4; k++){
+      float w = (float)j[4 + k] * (1.0f / 255.0f);
+      if(w <= 0.0f) continue;
+      int ji = (int)j[k];
+      if(ji < 0 || ji >= m.jointCount) continue;
+      const float* M = &m.bindMats[(size_t)ji * 16];
+      ry += w * (M[1] * o[0] + M[5] * o[1] + M[9] * o[2] + M[13]);
+    }
+    if(ry < mnY) mnY = ry;
+    if(ry > mxY) mxY = ry;
   }
   off += vsz;
   m.vidx.assign((size_t)m.indexCount, 0);
@@ -106,9 +121,10 @@ static bool skelLoad(const std::string& path, SkelModel& m){
   glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(m.buf.size() * sizeof(float)), m.buf.data(), GL_DYNAMIC_DRAW);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
   glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(m.vidx.size() * sizeof(unsigned int)), m.vidx.data(), GL_STATIC_DRAW);
-  glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)0);
-  glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)(3 * sizeof(float)));
-  glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)(6 * sizeof(float)));
+  glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 11 * sizeof(float), (void*)0);
+  glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 11 * sizeof(float), (void*)(3 * sizeof(float)));
+  glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 11 * sizeof(float), (void*)(6 * sizeof(float)));
+  glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 11 * sizeof(float), (void*)(8 * sizeof(float)));
   glBindVertexArray(0);
   m.ok = true;
   return true;
@@ -127,7 +143,7 @@ static void skelSkin(SkelModel& m, int anim, float t){
   m.lastFrame = fr;
   const float* mats = &m.animMats[(size_t)m.anims[anim].offset + (size_t)fr * (size_t)m.jointCount * 16];
   for(int v = 0; v < m.vertCount; v++){
-    const float* o = &m.orig[(size_t)v * 8];
+    const float* o = &m.orig[(size_t)v * 11];
     const unsigned char* j = &m.jw[(size_t)v * 8];
     float ox = o[0], oy = o[1], oz = o[2], nx = o[3], ny = o[4], nz = o[5];
     float rx = 0, ry = 0, rz = 0, rn = 0, rny = 0, rnz = 0;
@@ -144,11 +160,12 @@ static void skelSkin(SkelModel& m, int anim, float t){
       rny += w * (M[1] * nx + M[5] * ny + M[9] * nz);
       rnz += w * (M[2] * nx + M[6] * ny + M[10] * nz);
     }
-    float* b = &m.buf[(size_t)v * 8];
+    float* b = &m.buf[(size_t)v * 11];
     b[0] = rx; b[1] = ry; b[2] = rz;
     float l = std::sqrt(rn * rn + rny * rny + rnz * rnz);
     if(l > 1e-6f){ rn /= l; rny /= l; rnz /= l; }
     b[3] = rn; b[4] = rny; b[5] = rnz;
+    b[8] = o[8]; b[9] = o[9]; b[10] = o[10];
   }
   glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
   glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(m.buf.size() * sizeof(float)), m.buf.data());

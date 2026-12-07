@@ -204,11 +204,11 @@ static const char* WORLD_VS =
   "#version 330 core\n"
   "layout(location=0) in vec3 aPos;\nlayout(location=1) in vec3 aNrm;\nlayout(location=2) in vec2 aUV;\n"
   "uniform mat4 uVP;\n"
-  "out vec3 vWorld; out vec3 vNrm; out vec2 vUV;\n"
-  "void main(){ vWorld=aPos; vNrm=aNrm; vUV=aUV; gl_Position=uVP*vec4(aPos,1.0); }\n";
+  "out vec3 vWorld; out vec3 vNrm; out vec2 vUV; out vec3 vCol;\n"
+  "void main(){ vWorld=aPos; vNrm=aNrm; vUV=aUV; vCol=vec3(1.0); gl_Position=uVP*vec4(aPos,1.0); }\n";
 static const char* WORLD_FS =
   "#version 330 core\n"
-  "in vec3 vWorld; in vec3 vNrm; in vec2 vUV;\n"
+  "in vec3 vWorld; in vec3 vNrm; in vec2 vUV; in vec3 vCol;\n"
   "uniform sampler2D uTex;\n"
   "uniform vec3 uCam, uTorchPos, uTorchDir, uMoonDir, uFogColor;\n"
   "uniform float uTorchOn, uTorchRange, uFogNear, uFogFar, uAmbient, uTint;\n"
@@ -217,7 +217,7 @@ static const char* WORLD_FS =
   "out vec4 FragColor;\n"
   "void main(){\n"
   "  vec3 N=normalize(vNrm);\n"
-  "  vec3 base=texture(uTex,vUV).rgb*uTint*uTintCol;\n"
+  "  vec3 base=texture(uTex,vUV).rgb*uTint*uTintCol*vCol;\n"
   "  float moon=max(dot(N,uMoonDir),0.0)*0.42;\n"
   "  vec3 L=uTorchPos-vWorld; float d=length(L); L/=max(d,0.001);\n"
   "  float cone=smoothstep(0.72,0.985,dot(-L,uTorchDir));\n"
@@ -232,9 +232,10 @@ static const char* WORLD_FS =
 static const char* PROP_VS =
   "#version 330 core\n"
   "layout(location=0) in vec3 aPos;\nlayout(location=1) in vec3 aNrm;\nlayout(location=2) in vec2 aUV;\n"
-  "uniform mat4 uVP; uniform mat4 uModel;\n"
-  "out vec3 vWorld; out vec3 vNrm; out vec2 vUV;\n"
-  "void main(){ vec4 w=uModel*vec4(aPos,1.0); vWorld=w.xyz; vNrm=mat3(uModel)*aNrm; vUV=aUV; gl_Position=uVP*w; }\n";
+  "layout(location=3) in vec3 aCol;\n"
+  "uniform mat4 uVP; uniform mat4 uModel; uniform float uVC;\n"
+  "out vec3 vWorld; out vec3 vNrm; out vec2 vUV; out vec3 vCol;\n"
+  "void main(){ vec4 w=uModel*vec4(aPos,1.0); vWorld=w.xyz; vNrm=mat3(uModel)*aNrm; vUV=aUV; vCol=mix(vec3(1.0),aCol,uVC); gl_Position=uVP*w; }\n";
 static const char* SKY_VS =
   "#version 330 core\n"
   "out vec2 vUV;\n"
@@ -376,8 +377,8 @@ struct Game {
   float winT = 0;
   Audio audio;
   ObjMesh monMesh[3];
-  SkelModel skelHunter;      // CC0 KayKit skeleton, skinned on the CPU
-  GLuint hunterTex = 0;
+  SkelModel skelHunter, skelBat, skelSlime;   // CC0 rigged monsters, skinned on the CPU
+  GLuint hunterTex = 0, whiteTex = 0;
   ObjMesh mKey, mDoor, mBattery, mCan, mGrate, mKeypad, mNote;   // CC0 prop models
   float propT = 0.0f;      // clock for the prop animation
   float doorAnim = 0.0f;   // 0 shut, 1 fully swung open
@@ -1215,19 +1216,24 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     };
     glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
     glUniform3f(uTintCol, monTint[mi][0], monTint[mi][1], monTint[mi][2]);
-    if(mi == 0 && skelHunter.ok){
-      // the skeleton hunter: a real rigged mesh, walked by its own clips
-      int ai = (mn.state == 1) ? skelHunter.animIndex("Running_A")
-             : (mn.pauseT > 0.0f ? skelHunter.animIndex("Idle") : skelHunter.animIndex("Walking_A"));
+    SkelModel* sk = (mi == 0) ? &skelHunter : (mi == 1 ? &skelBat : &skelSlime);
+    if(sk->ok){
+      // a real rigged monster: clip slot 0 idle, 1 walk, 2 run, all driven by the hunter's state
+      int ai = (mn.state == 1) ? 2 : (mn.pauseT > 0.0f ? 0 : 1);
       float rate = (mn.state == 1) ? 1.15f : 1.0f;
-      skelSkin(skelHunter, ai, mn.animT * rate);
-      float s = 1.95f / skelHunter.height;
-      Mat4 m = modelForRot(mn.x, -skelHunter.minY * s, mn.z, s, mn.yaw);
+      skelSkin(*sk, ai, mn.animT * rate);
+      float target = (mi == 1) ? 1.35f : (mi == 2 ? 1.20f : 1.95f);
+      float s = target / sk->height;
+      float baseY = -sk->minY * s;
+      if(mi == 1) baseY += 1.05f + std::sin(mn.animT * 3.0f) * 0.12f;   // the bat hovers
+      Mat4 m = modelForRot(mn.x, baseY, mn.z, s, mn.yaw);
       glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
-      glBindTexture(GL_TEXTURE_2D, hunterTex);
-      glBindVertexArray(skelHunter.vao);
-      glDrawElements(GL_TRIANGLES, skelHunter.indexCount, GL_UNSIGNED_INT, (void*)0);
+      glBindTexture(GL_TEXTURE_2D, mi == 0 ? hunterTex : whiteTex);
+      glUniform1f(glGetUniformLocation(propProg, "uVC"), mi == 0 ? 0.0f : 1.0f);
+      glBindVertexArray(sk->vao);
+      glDrawElements(GL_TRIANGLES, sk->indexCount, GL_UNSIGNED_INT, (void*)0);
       glBindVertexArray(cubeVao);
+      glUniform1f(glGetUniformLocation(propProg, "uVC"), 0.0f);
       glBindTexture(GL_TEXTURE_2D, wallTex);
     } else if(om.ok){
       float s = 1.95f / om.height;
@@ -1540,7 +1546,7 @@ void Game::drawHud(){
         ui.text(bx + 172, y, tb, 1.2f, st.bestSet[i] ? 0.92f : 0.36f, st.bestSet[i] ? 0.72f : 0.36f, st.bestSet[i] ? 0.36f : 0.40f);
       }
     }
-    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.8.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
+    ui.textTracked(W - 268, H - 26, "THE MAZE  v3.9.0", 1.0f, 1.6f, 0.32f, 0.30f, 0.30f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 44, "SELECT MODE", 2.2f, 6.0f, 0.88f, 0.85f, 0.81f);
@@ -1984,7 +1990,13 @@ void Game::init(Platform* pl){
   objLoad(g_assetRoot + "assets/models/bat.obj", monMesh[1]);
   objLoad(g_assetRoot + "assets/models/slime.obj", monMesh[2]);
   skelLoad(g_assetRoot + "assets/models/hunter.skel", skelHunter);
+  skelLoad(g_assetRoot + "assets/models/bat.skel", skelBat);
+  skelLoad(g_assetRoot + "assets/models/slime.skel", skelSlime);
   hunterTex = texFromFile("assets/models/hunter.png", metalTex);
+  {
+    const unsigned char wpx[4] = { 255, 255, 255, 255 };
+    whiteTex = texFromPixels(1, 1, wpx);
+  }
   usedAssets = (g_assetRoot.size() > 0);
   ui.loadFont((g_assetRoot + "assets/font.ttf").c_str());
   if(!getenv("MAZE_NO_AUDIO")) audio.init((g_assetRoot + "assets/audio").c_str());
