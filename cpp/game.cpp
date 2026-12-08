@@ -696,7 +696,12 @@ struct Game {
   SkelModel skelHunter, skelBat, skelSlime;   // CC0 rigged monsters, skinned on the CPU
   GLuint hunterTex = 0, whiteTex = 0;
   ObjMesh mKey, mDoor, mBattery, mCan, mGrate, mKeypad, mNote;   // CC0 prop models
-  ObjMesh mBottle, mFlash, mTimer;   // the item models built here, so every item is a real object
+  // the item models built here, as lists of parts: every item is one object made of a few
+  // surfaces of revolution, each part with its own shade so it reads at a glance
+  ObjMesh mBottle;   // the bottle stays a single lathe mesh: it already reads correctly
+  struct ItemPart { ObjMesh m; float shade; };
+  std::vector<ItemPart> mBatteryP, mFlashP, mTimerP;
+  void drawItemParts(const std::vector<ItemPart>& parts, const Mat4& base, float scale, const float col[3], float bright = 1.35f);
   float propT = 0.0f;      // clock for the prop animation
   float doorAnim = 0.0f;   // 0 shut, 1 fully swung open
   float doorSide = 0.0f;   // which side of the gate plane you were last on, so it cannot swallow you
@@ -1919,7 +1924,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     int ccx = (int)(c.x / CELL), ccz = (int)(c.z / CELL);
     if(ccx < 0 || ccz < 0 || ccx >= maze.W || ccz >= maze.H) continue;
     if(!visible[maze.idx(ccx, ccz)]) continue;
-    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.6f);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.25f);
     glUniform3f(uTintCol, 0.78f, 0.78f, 0.72f);
     if(mCan.ok){
       float sc = 0.13f / mCan.height;
@@ -2043,7 +2048,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       float pz = it.z + it.fz * along + it.fx * across;
       float sx = std::fabs(it.fx) * depth + std::fabs(it.fz) * wid;
       float sz = std::fabs(it.fz) * depth + std::fabs(it.fx) * wid;
-      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.6f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.25f);
       glUniform3f(uTintCol, cr, cg, cb);
       Mat4 m = modelFor(px, y, pz, sx, hgt, sz);
       glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
@@ -2095,22 +2100,26 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
         int kk = it.kind < 0 ? 0 : (it.kind >= IT_COUNT ? 0 : it.kind);
         // every item is its own object now: the battery and the energy can from their model files,
         // the bottle, the ultra flash and the egg timer from the lathe meshes
-        ObjMesh* pick = &mBattery;
+        const std::vector<ItemPart>* parts = &mBatteryP;
+        ObjMesh* pick = nullptr;
         if(kk == IT_BOTTLE) pick = &mBottle;
-        else if(kk == IT_FLASH) pick = &mFlash;
-        else if(kk == IT_TIMER) pick = &mTimer;
         else if(kk == IT_ENERGY) pick = &mCan;
+        else if(kk == IT_FLASH) parts = &mFlashP;
+        else if(kk == IT_TIMER) parts = &mTimerP;
         float px = it.x + it.fx * 0.22f, pz = it.z + it.fz * 0.22f;
         glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.35f);
         glUniform3f(uTintCol, ic[kk][0], ic[kk][1], ic[kk][2]);
         if(getenv("MAZE_ITEM_DEBUG")) fprintf(stderr, "item draw: kind %d mesh %s tris %d at %.2f,%.2f\n",
                                              kk, pick->ok ? "model" : "cube", pick->ok ? pick->count / 3 : 36, px, pz);
-        if(pick->ok){
+        if(pick && pick->ok){
           float sc = 0.30f / pick->height;
           Mat4 m = matT(px, 0.30f - pick->minY * sc, pz) * matRy(it.x * 1.7f + it.z) * matS(sc);
           glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
           glBindVertexArray(pick->vao);
           glDrawArrays(GL_TRIANGLES, 0, pick->count);
+        } else if(!parts->empty()){
+          Mat4 base = matT(px, 0.30f, pz) * matRy(it.x * 1.7f + it.z);
+          drawItemParts(*parts, base, 0.30f, ic[kk]);
         } else {
           Mat4 m = modelFor(px, 0.42f, pz, 0.16f, 0.16f, 0.16f);
           glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
@@ -2125,20 +2134,21 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
   if(g_itemCard >= 0 && g_itemCard < IT_COUNT){
     // capture only (--item-card N): the item on its own, 1.2 m in front of the lens at eye height,
     // lit by the torch, so the model can be judged without a piece of furniture in the way
-    ObjMesh* pick = &mBattery;
+    ObjMesh* pick = nullptr;
+    const std::vector<ItemPart>* parts = &mBatteryP;
     if(g_itemCard == IT_BOTTLE) pick = &mBottle;
-    else if(g_itemCard == IT_FLASH) pick = &mFlash;
-    else if(g_itemCard == IT_TIMER) pick = &mTimer;
     else if(g_itemCard == IT_ENERGY) pick = &mCan;
-    if(pick->ok){
-      static const float card[IT_COUNT][3] = {
-        { 0.55f, 0.95f, 0.60f }, { 0.95f, 0.72f, 0.35f }, { 0.80f, 0.55f, 1.00f },
-        { 0.45f, 0.90f, 0.95f }, { 0.98f, 0.60f, 0.25f },
-      };
-      Vec3 c = lastEye + lastFwd * 1.20f;
+    else if(g_itemCard == IT_FLASH) parts = &mFlashP;
+    else if(g_itemCard == IT_TIMER) parts = &mTimerP;
+    static const float card[IT_COUNT][3] = {
+      { 0.55f, 0.95f, 0.60f }, { 0.95f, 0.72f, 0.35f }, { 0.80f, 0.55f, 1.00f },
+      { 0.45f, 0.90f, 0.95f }, { 0.98f, 0.60f, 0.25f },
+    };
+    Vec3 c = lastEye + lastFwd * 0.66f;
+    if(pick && pick->ok){
       float sc = 0.34f / pick->height;
       Mat4 m = matT(c.x, c.y - pick->height * sc * 0.5f, c.z) * matRy(0.7f) * matS(sc);
-      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.6f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.25f);
       glUniform3f(uTintCol, card[g_itemCard][0], card[g_itemCard][1], card[g_itemCard][2]);
       glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
       glBindVertexArray(pick->vao);
@@ -2146,6 +2156,11 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
       glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
       fprintf(stderr, "item-card: kind %d tris %d at %.2f,%.2f,%.2f\n", g_itemCard, pick->count / 3, c.x, c.y, c.z);
+    } else if(!parts->empty()){
+      Mat4 base = matT(c.x, c.y - 0.26f, c.z) * matRy(0.7f);
+      drawItemParts(*parts, base, 0.34f, card[g_itemCard], 1.55f);
+      int tris = 0; for(auto& q : *parts) tris += q.m.count / 3;
+      fprintf(stderr, "item-card: kind %d %d parts %d tris at %.2f,%.2f,%.2f\n", g_itemCard, (int)parts->size(), tris, c.x, c.y, c.z);
     }
   }
   glDisable(GL_CULL_FACE);          // and it stays off for everything drawn after the cubes
@@ -3314,6 +3329,22 @@ void Game::drawHud(){
   ui.flush(p->width, p->height);
 }
 
+void Game::drawItemParts(const std::vector<ItemPart>& parts, const Mat4& base, float scale, const float col[3], float bright){
+  GLint uCol = glGetUniformLocation(propProg, "uTintCol");
+  GLint uMod = glGetUniformLocation(propProg, "uModel");
+  GLint uTn = glGetUniformLocation(propProg, "uTint");
+  for(const auto& part : parts){
+    if(!part.m.ok) continue;
+    glUniform1f(uTn, bright);
+    glUniform3f(uCol, col[0] * part.shade, col[1] * part.shade, col[2] * part.shade);
+    glUniformMatrix4fv(uMod, 1, GL_FALSE, (base * matS(scale)).m);
+    glBindVertexArray(part.m.vao);
+    glDrawArrays(GL_TRIANGLES, 0, part.m.count);
+  }
+  glUniform1f(uTn, 1.0f);
+  glUniform3f(uCol, 1.0f, 1.0f, 1.0f);
+}
+
 void Game::useUltraFlash(){
   flashT = flashDur;
   audio.flashBurst();
@@ -3386,14 +3417,14 @@ void Game::drawScreenState(float W, float H){
       if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, menuSel == i && !hov)){
         if(i == 0){
           modeSel = 0;
-          if(!st.setupDone){ setupMode = true; setupStep = 0; setTab = 0; setRow = 0; rebindAction = -1; pend = st; settingsInit = true; settingsReturn = 9; goScreen(6, true); }
-          else goScreen(9, true);
+          st.setupDone = true;      // no first-run setup any more: PLAY goes straight to the mode screen
+          goScreen(9, true);
         }
         else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; goScreen(6, true); }
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.22", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.23", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -3901,10 +3932,55 @@ void Game::init(Platform* pl){
     static const float timer[]  = { 0.00f,0.00f, 0.58f,0.00f, 0.60f,0.06f, 0.56f,0.18f, 0.34f,0.44f,
                                     0.16f,0.60f, 0.12f,0.68f, 0.05f,0.74f, 0.00f,0.76f };
     latheBuild(bottle, 10, 18, mBottle);
-    latheBuild(flash,  10, 18, mFlash);
-    latheBuild(timer,   9, 20, mTimer);
-    fprintf(stderr, "item models: bottle %d tris, flash %d, timer %d\n",
-            mBottle.count / 3, mFlash.count / 3, mTimer.count / 3);
+    // the battery: a clean cylinder, a darker label band, a cap rim and the terminal on top
+    static const float bBody[] = { 0.00f,0.00f, 0.30f,0.00f, 0.30f,0.90f, 0.00f,0.90f };
+    static const float bBand[] = { 0.00f,0.30f, 0.315f,0.30f, 0.315f,0.70f, 0.00f,0.70f };
+    static const float bCap[]  = { 0.00f,0.88f, 0.32f,0.88f, 0.32f,0.93f, 0.00f,0.93f };
+    static const float bTerm[] = { 0.00f,0.93f, 0.11f,0.93f, 0.11f,1.00f, 0.00f,1.00f };
+    struct Build { const float* prof; int n; float shade; std::vector<ItemPart>* out; };
+    auto add = [](std::vector<ItemPart>& v, const float* pr, int n, float shade){
+      ItemPart part; part.shade = shade;
+      if(latheBuild(pr, n, 18, part.m)) v.push_back(part);
+    };
+    add(mBatteryP, bBody, 4, 1.00f);
+    add(mBatteryP, bBand, 4, 0.62f);
+    add(mBatteryP, bCap,  4, 1.25f);
+    add(mBatteryP, bTerm, 4, 1.60f);
+    // the ultra flash: a gripped body, a flared reflector dish, and a bulb in front of it
+    static const float fBody[] = { 0.00f,0.00f, 0.20f,0.00f, 0.20f,0.13f, 0.235f,0.15f, 0.235f,0.21f,
+                                   0.20f,0.23f, 0.20f,0.33f, 0.235f,0.35f, 0.235f,0.41f, 0.20f,0.43f,
+                                   0.20f,0.55f, 0.00f,0.55f };
+    static const float fDish[] = { 0.20f,0.55f, 0.32f,0.66f, 0.46f,0.76f, 0.50f,0.80f, 0.50f,0.84f,
+                                   0.42f,0.84f, 0.36f,0.80f, 0.34f,0.78f };
+    static const float fBulb[] = { 0.00f,0.80f, 0.09f,0.805f, 0.14f,0.83f, 0.15f,0.87f, 0.13f,0.91f,
+                                   0.06f,0.935f, 0.00f,0.94f };
+    add(mFlashP, fBody, 12, 1.00f);
+    add(mFlashP, fDish, 8, 1.30f);
+    add(mFlashP, fBulb, 7, 2.20f);
+    // the egg timer: two body rings, the dial face on top, and the winder knob
+    static const float tBody[] = { 0.00f,0.00f, 0.42f,0.00f, 0.42f,0.68f, 0.38f,0.70f, 0.00f,0.70f };
+    static const float tRing1[] = { 0.00f,0.10f, 0.465f,0.10f, 0.465f,0.20f, 0.00f,0.20f };
+    static const float tRing2[] = { 0.00f,0.46f, 0.465f,0.46f, 0.465f,0.56f, 0.00f,0.56f };
+    static const float tBezel[] = { 0.00f,0.70f, 0.38f,0.70f, 0.38f,0.735f, 0.00f,0.735f };
+    static const float tFace[] = { 0.00f,0.735f, 0.33f,0.735f, 0.33f,0.765f, 0.00f,0.765f };
+    static const float tKnob[] = { 0.00f,0.765f, 0.09f,0.765f, 0.09f,0.85f, 0.00f,0.85f };
+    add(mTimerP, tBody,  5, 1.00f);
+    add(mTimerP, tRing1, 4, 0.60f);
+    add(mTimerP, tRing2, 4, 0.60f);
+    add(mTimerP, tBezel, 4, 0.45f);
+    add(mTimerP, tFace,  4, 2.10f);
+    add(mTimerP, tKnob,  4, 0.75f);
+    if(getenv("MAZE_ITEM_DEBUG")){
+      for(auto& q : mBatteryP) fprintf(stderr, "battery part: h %.3f r %.3f tris %d\n", q.m.height, q.m.radius, q.m.count / 3);
+      for(auto& q : mFlashP) fprintf(stderr, "flash part: h %.3f r %.3f tris %d\n", q.m.height, q.m.radius, q.m.count / 3);
+      for(auto& q : mTimerP) fprintf(stderr, "timer part: h %.3f r %.3f tris %d\n", q.m.height, q.m.radius, q.m.count / 3);
+    }
+    int tb = 0, tf = 0, tt = 0;
+    for(auto& q : mBatteryP) tb += q.m.count / 3;
+    for(auto& q : mFlashP) tf += q.m.count / 3;
+    for(auto& q : mTimerP) tt += q.m.count / 3;
+    fprintf(stderr, "item models: bottle %d tris, flash %d in %d parts, timer %d in %d parts, battery %d in %d parts\n",
+            mBottle.count / 3, tf, (int)mFlashP.size(), tt, (int)mTimerP.size(), tb, (int)mBatteryP.size());
   }
   objLoad(g_assetRoot + "assets/models/skeleton.obj", monMesh[0]);
   objLoad(g_assetRoot + "assets/models/bat.obj", monMesh[1]);
@@ -4358,7 +4434,7 @@ int gameRun(Platform* p, int argc, char** argv){
   float uiScaleOverride = -1.0f, devScaleOverride = -1.0f;
   int settingsTab = 0, settingsRow = 0, pauseSelOverride = -1, endSelOverride = -1; float scaleOverride = -1.0f;
   int transA = -1, transB = -1; float transP = 0.0f, uiTimeOverride = -1.0f; bool holdShot = false;
-  int rebindShot = -1, tabSlide = -1, benchFrames = 0, setupStepShot = -1;
+  int rebindShot = -1, tabSlide = -1, benchFrames = 0;   // the first-run setup wizard is gone; its debug flag went with it
   float battSizeOverride = -1.0f;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
@@ -4385,7 +4461,6 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--verify-flash")) verifyFlash = true;
     else if(!strcmp(argv[i], "--noise-level") && i + 1 < argc) g_shotNoise = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--batt-level") && i + 1 < argc) g_shotBattery = (float)atof(argv[++i]);
-    else if(!strcmp(argv[i], "--setup-step") && i + 1 < argc) setupStepShot = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--batt-size") && i + 1 < argc) battSizeOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--settings")) settingsShot = true;
     else if(!strcmp(argv[i], "--preset") && i + 1 < argc) presetShot = atoi(argv[++i]);
@@ -4617,10 +4692,6 @@ int gameRun(Platform* p, int argc, char** argv){
             g.st.fxOn[0], g.st.fxOn[1], g.st.keys[A_ZOOM], g.st.keys[A_DEVICE], g.st.keys[A_THROW]);
   }
   if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = settingsRow; g.settingsReturn = 0; }
-  if(setupStepShot >= 0){
-    g.setupMode = true; g.setupStep = setupStepShot; g.setTab = SETUP_TABS[setupStepShot < 0 ? 0 : (setupStepShot > 4 ? 4 : setupStepShot)];
-    g.setRow = 0; g.settingsReturn = 9; g.pend = g.st; g.settingsInit = true; g.state = 6;
-  }
   if(battSizeOverride > 0.0f) g.st.battScale = battSizeOverride;
   if(rebindShot >= 0){ g.state = 6; g.setTab = 2; g.setRow = 0; g.settingsReturn = 0; g.rebindAction = rebindShot; }
   if(tabSlide >= 0){ g.state = 6; g.setTab = tabSlide; g.setRow = 0; g.settingsReturn = 0; g.tabSlideHold = true; }
