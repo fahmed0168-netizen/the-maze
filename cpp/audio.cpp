@@ -19,9 +19,10 @@
 
 enum Cue { CUE_FOOT = 0, CUE_KEY, CUE_DOOR, CUE_WIN, CUE_LOSE, CUE_HEART, CUE_GROWL, CUE_AMBIENCE,
             CUE_CREAK, CUE_DRIP, CUE_BREATH, CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH, CUE_ZOOM,
-            CUE_RING, CUE_COUNT };
+            CUE_RING, CUE_FLASH, CUE_CLATTER, CUE_COUNT };
 enum { SMP_FOOT = 0, SMP_KEY, SMP_GROWL, SMP_WIN, SMP_LOSE, SMP_MONSTER, SMP_HEART, SMP_BREATH,
-            SMP_DOOR, SMP_CREAK, SMP_DRIP, SMP_AMBIENCE, SMP_ZOOM, SMP_COUNT };
+            SMP_DOOR, SMP_CREAK, SMP_DRIP, SMP_AMBIENCE, SMP_ZOOM,
+            SMP_RING, SMP_FLASH, SMP_CLATTER, SMP_COUNT };
 
 struct Sample {
   std::vector<float> pcm;
@@ -168,6 +169,7 @@ static float synth(Voice& v, float dt){
       float env = (t < 0.04f) ? t / 0.04f : std::exp(-(t - 0.04f) * 2.6f);
       return (hum + chatter) * env * 0.26f;
     }
+    case CUE_FLASH: case CUE_CLATTER: return 0.0f;   // no clip, no sound: these are recordings only
     case CUE_RING: {
       // an egg timer ringing: a mechanical bell trilled at about 22 Hz, two partials, and it
       // stops dead at 1.6 s. Synthesised, like the rest of the cues in this file.
@@ -321,6 +323,10 @@ void Audio::loadAssets(const char* assetDir){
   loadWav(g_dir + "sfx-drip.wav", g_smp[SMP_DRIP]);
   loadWav(g_dir + "sfx-ambience.wav", g_smp[SMP_AMBIENCE]);
   loadWav(g_dir + "sfx-zoom.wav", g_smp[SMP_ZOOM]);   // a real recorded lens motor, CC0: assets/CREDITS-zoom.txt
+  // real recorded CC0 clips: assets/audio/CREDITS-sfx.txt
+  loadWav(g_dir + "sfx-ring.wav", g_smp[SMP_RING]);
+  loadWav(g_dir + "sfx-flash.wav", g_smp[SMP_FLASH]);
+  loadWav(g_dir + "sfx-clatter.wav", g_smp[SMP_CLATTER]);
   {
     // CC0 recorded footsteps, six takes: see assets/CREDITS-steps.txt
     const char* stepNames[6] = { "steps/step1.wav", "steps/step2.wav", "steps/step3.wav",
@@ -337,7 +343,7 @@ void Audio::init(const char* assetDir){
   loadAssets(assetDir);
   if(getenv("MAZE_AUDIO_DEBUG")){
     const char* nm[SMP_COUNT] = { "footstep", "key", "growl", "win", "lose", "monster", "heartbeat",
-                                   "breath", "door", "creak", "drip", "ambience", "zoom" };
+                                   "breath", "door", "creak", "drip", "ambience", "zoom", "ring", "flash", "clatter" };
     for(int i = 0; i < SMP_COUNT; i++)
       fprintf(stderr, "[audio] %s: %s (%d frames @ %.0f Hz)\n", nm[i], g_smp[i].ok ? "loaded" : "synthesised",
               (int)g_smp[i].pcm.size(), g_smp[i].rate);
@@ -539,9 +545,11 @@ void Audio::zoom(){
 int Audio::g_ringCount = 0;
 void Audio::ring(){
   g_ringCount++;
-  // the egg timer: loud, on the effects bus, and long enough that it cannot be missed
-  if(!muted) oneShot(CUE_RING, -1, 1.60f, 1.00f);
+  // the egg timer: a real recorded bell when the clip is there, the synth bell otherwise
+  if(!muted) oneShot(CUE_RING, g_smp[SMP_RING].ok ? (int)SMP_RING : -1, 1.60f, 1.00f);
 }
+void Audio::flashBurst(){ if(!muted) oneShot(CUE_FLASH, g_smp[SMP_FLASH].ok ? (int)SMP_FLASH : -1, 1.10f, 1.00f); }
+void Audio::clatter(){ if(!muted) oneShot(CUE_CLATTER, g_smp[SMP_CLATTER].ok ? (int)SMP_CLATTER : -1, 1.40f, 0.95f); }
 void Audio::key(){ if(!muted) oneShot(CUE_KEY, SMP_KEY, 1.2f, 0.9f); }
 void Audio::door(){ if(!muted) oneShot(CUE_DOOR, SMP_DOOR, 2.2f, 1.0f); }
 void Audio::win(){ if(!muted) oneShot(CUE_WIN, SMP_WIN, 2.5f, 0.9f); }

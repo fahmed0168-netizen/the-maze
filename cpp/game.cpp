@@ -1192,6 +1192,7 @@ void Game::updatePlayer(float dt){
     c.spin += dt * 9.0f;
     if(c.y <= 0.07f){
       c.landed = true; c.y = 0.07f; c.t = 0.0f;
+      audio.clatter();
       emitNoise(c.x, c.z, c.kind == 1 ? 14.0f : NOISE_DROP);
     }
   }
@@ -3267,6 +3268,7 @@ void Game::drawHud(){
 
 void Game::useUltraFlash(){
   flashT = flashDur;
+  audio.flashBurst();
   int hit = 0;
   for(auto& mn : monsters){
     float mdx = mn.x - pos.x, mdz = mn.z - pos.z;
@@ -3341,7 +3343,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.20", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.21", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
