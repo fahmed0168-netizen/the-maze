@@ -3441,7 +3441,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.24", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.25", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -3481,14 +3481,10 @@ void Game::drawScreenState(float W, float H){
   } else if(state == 3){
     screenBg(W, H, 1.0f);
     // the roster is fixed per difficulty now, so the card says who is coming, not how many
-    static const char* SHORT[6] = { "no hunters", "SLIME SKEL BAT", "SLIME SKEL BAT", "SLIME SKEL BAT",
-                                    "SLIME SKEL BAT BAT", "SLIME SKEL SKEL BAT BAT" };
-    static const char* TAGS[6] = { "No monster. Learn the maze.",
-                                   "Slime, skeleton and bat. The slowest of the three.",
-                                   "Slime, skeleton and bat, faster, and they hear more.",
-                                   "Slime, skeleton and bat, almost at your sprint.",
-                                   "Slime, skeleton and two bats.",
-                                   "Slime, two skeletons and two bats. Faster than your sprint." };
+    // the card keeps the plain hunter count: he does not want the roster typed into the GUI
+    static const char* SHORT[6] = { "no monster", "3 monsters", "3 monsters, faster", "3 monsters, very fast", "4 monsters", "5 monsters" };
+    static const char* TAGS[6] = { "No monster. Learn the maze.", "Three hunters. Slower than your sprint.", "Three hunters, faster. They hear more.",
+                                   "Three hunters that almost match your sprint.", "Four hunters at HARD speed.", "Five hunters faster than you can sprint." };
     float top = H * 0.035f;
     ui.textTrackedCentered(W * 0.5f, top, "SELECT DIFFICULTY", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
     ui.textTrackedCentered(W * 0.5f, top + 24.0f, TAGS[diffSel], PXS(11.5f), 2.6f, 0.576f, 0.631f, 0.678f);
@@ -3507,7 +3503,7 @@ void Game::drawScreenState(float W, float H){
                sel ? AMB_B : 0.192f + (0.400f - 0.192f) * dhv, 1.0f);
       if(sel) for(int k = 4; k >= 1; k--) ui.frame(x - (float)k, y0 - (float)k, cw + 2.0f * k, 64 + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.040f * (float)k);
       ui.textTrackedCentered(x + cw * 0.5f, y0 + 9, DIFFS[i].label, PXS(11.0f), 2.0f, sel ? 1.0f : 0.812f, sel ? 0.953f : 0.851f, sel ? 0.874f : 0.886f);
-      ui.textTrackedCentered(x + cw * 0.5f, y0 + 27, SHORT[i], PXS(i >= 4 ? 7.2f : 8.2f), 0.2f, 0.560f, 0.620f, 0.670f);
+      ui.textTrackedCentered(x + cw * 0.5f, y0 + 27, SHORT[i], PXS(9.0f), 1.0f, 0.443f, 0.502f, 0.549f);
       snprintf(buf, sizeof buf, "%d keys", DIFFS[i].keys);
       ui.textTrackedCentered(x + cw * 0.5f, y0 + 43, buf, PXS(9.0f), 1.0f, AMB_R, AMB_G, AMB_B);
     }
