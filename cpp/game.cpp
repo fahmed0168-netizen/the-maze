@@ -268,6 +268,8 @@ static std::string g_assetRoot = "";
 static float devAnimHold = -1.0f;
 static int atRoomShot = -1;         // capture hook: stand in the middle of room N
 static int atItemShot = -1;         // capture hook: stand in front of room item N and look at it
+static int atItemKind = -1;         // capture hook: force that piece to hold this item kind
+static int g_itemCard = -1;         // capture only: draw item N alone in front of the lens, no HUD
 static int verifyPick = 0;          // verifier: pick a room item up through the real path and report
 static int giveItem = -1;           // capture hook: put item kind N in slot 1 for a HUD shot
 static float zoomHold = -1.0f;      // capture hook: hold the zoom at a fixed point  // capture hook: hold the device slide at a fixed point
@@ -694,6 +696,7 @@ struct Game {
   SkelModel skelHunter, skelBat, skelSlime;   // CC0 rigged monsters, skinned on the CPU
   GLuint hunterTex = 0, whiteTex = 0;
   ObjMesh mKey, mDoor, mBattery, mCan, mGrate, mKeypad, mNote;   // CC0 prop models
+  ObjMesh mBottle, mFlash, mTimer;   // the item models built here, so every item is a real object
   float propT = 0.0f;      // clock for the prop animation
   float doorAnim = 0.0f;   // 0 shut, 1 fully swung open
   float doorSide = 0.0f;   // which side of the gate plane you were last on, so it cannot swallow you
@@ -2090,16 +2093,59 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
           { 0.40f, 0.90f, 0.95f }, { 0.95f, 0.55f, 0.20f },
         };
         int kk = it.kind < 0 ? 0 : (it.kind >= IT_COUNT ? 0 : it.kind);
-        glUniform1f(glGetUniformLocation(propProg, "uTint"), 6.0f);
-        glUniform3f(uTintCol, ic[kk][0], ic[kk][1], ic[kk][2]);
+        // every item is its own object now: the battery and the energy can from their model files,
+        // the bottle, the ultra flash and the egg timer from the lathe meshes
+        ObjMesh* pick = &mBattery;
+        if(kk == IT_BOTTLE) pick = &mBottle;
+        else if(kk == IT_FLASH) pick = &mFlash;
+        else if(kk == IT_TIMER) pick = &mTimer;
+        else if(kk == IT_ENERGY) pick = &mCan;
         float px = it.x + it.fx * 0.22f, pz = it.z + it.fz * 0.22f;
-        Mat4 m = modelFor(px, 0.42f, pz, 0.16f, 0.16f, 0.16f);
-        glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
-        glBindVertexArray(cubeVao);
-        glDrawArrays(GL_TRIANGLES, 0, 36);
+        glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.35f);
+        glUniform3f(uTintCol, ic[kk][0], ic[kk][1], ic[kk][2]);
+        if(getenv("MAZE_ITEM_DEBUG")) fprintf(stderr, "item draw: kind %d mesh %s tris %d at %.2f,%.2f\n",
+                                             kk, pick->ok ? "model" : "cube", pick->ok ? pick->count / 3 : 36, px, pz);
+        if(pick->ok){
+          float sc = 0.30f / pick->height;
+          Mat4 m = matT(px, 0.30f - pick->minY * sc, pz) * matRy(it.x * 1.7f + it.z) * matS(sc);
+          glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+          glBindVertexArray(pick->vao);
+          glDrawArrays(GL_TRIANGLES, 0, pick->count);
+        } else {
+          Mat4 m = modelFor(px, 0.42f, pz, 0.16f, 0.16f, 0.16f);
+          glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+          glBindVertexArray(cubeVao);
+          glDrawArrays(GL_TRIANGLES, 0, 36);
+        }
       }
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
       glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+    }
+  }
+  if(g_itemCard >= 0 && g_itemCard < IT_COUNT){
+    // capture only (--item-card N): the item on its own, 1.2 m in front of the lens at eye height,
+    // lit by the torch, so the model can be judged without a piece of furniture in the way
+    ObjMesh* pick = &mBattery;
+    if(g_itemCard == IT_BOTTLE) pick = &mBottle;
+    else if(g_itemCard == IT_FLASH) pick = &mFlash;
+    else if(g_itemCard == IT_TIMER) pick = &mTimer;
+    else if(g_itemCard == IT_ENERGY) pick = &mCan;
+    if(pick->ok){
+      static const float card[IT_COUNT][3] = {
+        { 0.55f, 0.95f, 0.60f }, { 0.95f, 0.72f, 0.35f }, { 0.80f, 0.55f, 1.00f },
+        { 0.45f, 0.90f, 0.95f }, { 0.98f, 0.60f, 0.25f },
+      };
+      Vec3 c = lastEye + lastFwd * 1.20f;
+      float sc = 0.34f / pick->height;
+      Mat4 m = matT(c.x, c.y - pick->height * sc * 0.5f, c.z) * matRy(0.7f) * matS(sc);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.6f);
+      glUniform3f(uTintCol, card[g_itemCard][0], card[g_itemCard][1], card[g_itemCard][2]);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glBindVertexArray(pick->vao);
+      glDrawArrays(GL_TRIANGLES, 0, pick->count);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+      glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+      fprintf(stderr, "item-card: kind %d tris %d at %.2f,%.2f,%.2f\n", g_itemCard, pick->count / 3, c.x, c.y, c.z);
     }
   }
   glDisable(GL_CULL_FACE);          // and it stays off for everything drawn after the cubes
@@ -2815,6 +2861,7 @@ void Game::updateRoomItems(float dt){
 }
 
 void Game::drawInventory(float W, float H){
+  if(g_itemCard >= 0) return;   // capture only: no pack bar over the item card
   // 74 px was too big on screen: 58 px a slot, 6 px between them, so the whole bar is 250 px
   // wide instead of 320, and every label still fits inside its slot.
   float cw = 58.0f, chh = 58.0f, gap = 6.0f;
@@ -3208,6 +3255,7 @@ void Game::applySlider(int tab, int row, float t){
 }
 
 void Game::drawHud(){
+  if(g_itemCard >= 0) return;   // capture only: no HUD over the item card
   glDisable(GL_CULL_FACE);          // the HUD is flat quads
   if(state != 6) settingsInit = false;
   // the GUI is laid out on a virtual canvas and scaled at upload, so one setting resizes the HUD,
@@ -3318,6 +3366,8 @@ void Game::drawCutscene(float W, float H){
 }
 
 void Game::drawScreenState(float W, float H){
+  // capture only: the item card shows the model on its own, so no HUD and no overlays
+  if(g_itemCard >= 0) return;
   char buf[160];
   if(state == 12){
     drawCutscene(W, H);
@@ -3343,7 +3393,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.21", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.22", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -3841,6 +3891,21 @@ void Game::init(Platform* pl){
   objLoad(g_assetRoot + "assets/models/grate.obj", mGrate);
   objLoad(g_assetRoot + "assets/models/keypad.obj", mKeypad);
   objLoad(g_assetRoot + "assets/models/note.obj", mNote);
+  {
+    // the three items with no model file: a bottle, the ultra flash, and the egg timer, built as
+    // surfaces of revolution so each one is a real object you can walk round, not a tinted cube
+    static const float bottle[] = { 0.00f,0.00f, 0.42f,0.00f, 0.44f,0.05f, 0.44f,1.00f, 0.34f,1.20f,
+                                    0.17f,1.34f, 0.17f,1.58f, 0.20f,1.60f, 0.20f,1.70f, 0.00f,1.70f };
+    static const float flash[]  = { 0.00f,0.00f, 0.30f,0.00f, 0.32f,0.05f, 0.32f,1.10f, 0.40f,1.22f,
+                                    0.47f,1.34f, 0.47f,1.44f, 0.40f,1.46f, 0.40f,1.52f, 0.00f,1.52f };
+    static const float timer[]  = { 0.00f,0.00f, 0.58f,0.00f, 0.60f,0.06f, 0.56f,0.18f, 0.34f,0.44f,
+                                    0.16f,0.60f, 0.12f,0.68f, 0.05f,0.74f, 0.00f,0.76f };
+    latheBuild(bottle, 10, 18, mBottle);
+    latheBuild(flash,  10, 18, mFlash);
+    latheBuild(timer,   9, 20, mTimer);
+    fprintf(stderr, "item models: bottle %d tris, flash %d, timer %d\n",
+            mBottle.count / 3, mFlash.count / 3, mTimer.count / 3);
+  }
   objLoad(g_assetRoot + "assets/models/skeleton.obj", monMesh[0]);
   objLoad(g_assetRoot + "assets/models/bat.obj", monMesh[1]);
   objLoad(g_assetRoot + "assets/models/slime.obj", monMesh[2]);
@@ -4332,6 +4397,8 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--dev-anim") && i + 1 < argc) devAnimHold = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--at-room") && i + 1 < argc) atRoomShot = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--at-item") && i + 1 < argc) atItemShot = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--item-kind") && i + 1 < argc) atItemKind = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--item-card") && i + 1 < argc) g_itemCard = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--verify-pick")) verifyPick = 1;
     else if(!strcmp(argv[i], "--give") && i + 1 < argc) giveItem = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--zoom") && i + 1 < argc) zoomHold = (float)atof(argv[++i]);
@@ -4626,18 +4693,29 @@ int gameRun(Platform* p, int argc, char** argv){
     }
     if(atItemShot >= 0 && atItemShot < (int)g.roomItems.size()){
       // stand two metres off a room item on an open side and look straight at it
-      const auto& it = g.roomItems[atItemShot];
+      auto& it = g.roomItems[atItemShot];
+      if(atItemKind >= 0){        // a capture can put a chosen item in the piece, so every item can be shot
+        it.kind = atItemKind; it.open = true; it.openT = 1.0f; it.taken = false;
+      }
       int ix = (int)(it.x / CELL), iz = (int)(it.z / CELL);
-      for(float dd2 = 2.0f; dd2 >= 1.2f; dd2 -= 0.4f)
+      g.torchOn = true;                      // the item has to be lit to be judged
+      for(float dd2 = 1.7f; dd2 >= 1.0f; dd2 -= 0.3f)
       for(int d = 0; d < 8; d++){
         float b = d * 3.14159265f / 4.0f;
         float nx = it.x + std::sin(b) * dd2, nz = it.z + std::cos(b) * dd2;
         int cx2 = (int)(nx / CELL), cz2 = (int)(nz / CELL);
         if(g.maze.isWall(cx2, cz2)) continue;
         if(!losClear(g.maze, cx2, cz2, ix, iz)) continue;
-        g.pos = Vec3(nx, 1.62f, nz);
-        g.yaw = std::atan2(-(it.x - nx), -(it.z - nz));
-        g.pitch = -0.30f;
+        // a capture camera: stand where the piece can be seen, then bring the piece itself to
+        // 1.1 m in front of the lens so the item is framed whatever piece the seed picked
+        g.pos = Vec3(nx, 1.00f, nz);
+        g.eyeY = 1.00f;
+        float fyaw = std::atan2(-(it.x - nx), -(it.z - nz));
+        float ffx = -std::sin(fyaw), ffz = -std::cos(fyaw);
+        it.x = g.pos.x + ffx * 1.55f;
+        it.z = g.pos.z + ffz * 1.55f;
+        g.yaw = fyaw;
+        g.pitch = -0.34f;                 // knee height, looking down at the piece: the item sits on the floor
         g.updateVisibility();
         fprintf(stderr, "at-item %d type %d kind %d open %d at %.2f,%.2f cam %.2f,%.2f\n", atItemShot, it.type, it.kind, (int)it.open, it.x, it.z, nx, nz);
         break;
