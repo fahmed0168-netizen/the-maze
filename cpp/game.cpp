@@ -3507,7 +3507,7 @@ void Game::drawScreenState(float W, float H){
                sel ? AMB_B : 0.192f + (0.400f - 0.192f) * dhv, 1.0f);
       if(sel) for(int k = 4; k >= 1; k--) ui.frame(x - (float)k, y0 - (float)k, cw + 2.0f * k, 64 + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.040f * (float)k);
       ui.textTrackedCentered(x + cw * 0.5f, y0 + 9, DIFFS[i].label, PXS(11.0f), 2.0f, sel ? 1.0f : 0.812f, sel ? 0.953f : 0.851f, sel ? 0.874f : 0.886f);
-      ui.textTrackedCentered(x + cw * 0.5f, y0 + 27, SHORT[i], PXS(i >= 4 ? 6.5f : 7.5f), 0.3f, 0.443f, 0.502f, 0.549f);
+      ui.textTrackedCentered(x + cw * 0.5f, y0 + 27, SHORT[i], PXS(i >= 4 ? 7.2f : 8.2f), 0.2f, 0.560f, 0.620f, 0.670f);
       snprintf(buf, sizeof buf, "%d keys", DIFFS[i].keys);
       ui.textTrackedCentered(x + cw * 0.5f, y0 + 43, buf, PXS(9.0f), 1.0f, AMB_R, AMB_G, AMB_B);
     }
