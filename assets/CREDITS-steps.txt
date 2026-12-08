@@ -1,0 +1,15 @@
+Footstep sounds (assets/audio/steps/step1.wav .. step6.wav, and the same files in assets/steps/)
+  Source : OpenGameArt.org, "Fantozzi's Footsteps (Grass/Sand & Stone)"
+           https://opengameart.org/content/fantozzis-footsteps-grasssand-stone
+  Author : Fantozzi
+  Licence: CC0 1.0 Universal (public domain dedication), as stated on the source page
+  Files  : downloaded from that page's Fantozzi-footsteps.7z, six stone takes:
+             step1.wav  <- flac/Fantozzi-StoneL1.flac
+             step2.wav  <- flac/Fantozzi-StoneR1.flac
+             step3.wav  <- flac/Fantozzi-StoneL2.flac
+             step4.wav  <- flac/Fantozzi-StoneR2.flac
+             step5.wav  <- flac/Fantozzi-StoneL3.flac
+             step6.wav  <- flac/Fantozzi-StoneR3.flac
+           Converted to 44.1 kHz mono 16-bit WAV, leading and trailing silence trimmed at -45 dB,
+           loudness normalised to -18 LUFS (true peak limited to -2 dB). No other change.
+  Used   : the player's walk, run and crouch steps, and the hunters' steps.

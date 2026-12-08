@@ -386,7 +386,7 @@ static void oneShotStep(int cue, const Sample* smp, float vol, float rate, float
 void Audio::footstep(int mode){
   if(muted) return;
   // the recorded CC0 pack, a different take every step so it never sounds like a loop
-  float jitter = ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.08f;
+  float jitter = ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.03f;   // a little, not a chipmunk
   if(!g_steps.empty()){
     const Sample& sm = g_steps[(size_t)(rand() % (int)g_steps.size())];
     if(mode == 2)      oneShotStep(CUE_STEP_CROUCH, &sm, 0.34f, 0.86f + jitter * 0.5f, 0.30f);
