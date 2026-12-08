@@ -368,7 +368,7 @@ static const char* WORLD_FS =
   "in vec3 vWorld; in vec3 vNrm; in vec2 vUV; in vec3 vCol;\n"
   "uniform sampler2D uTex;\n"
   "uniform vec3 uCam, uTorchPos, uTorchDir, uMoonDir, uFogColor;\n"
-  "uniform float uTorchOn, uTorchRange, uFogNear, uFogFar, uAmbient, uTint;\n"
+  "uniform float uTorchOn, uTorchRange, uFogNear, uFogFar, uAmbient, uTint, uFlashAmt;\n"
   "uniform vec3 uTintCol;\n"
   "uniform float uBright;\n"
   "out vec4 FragColor;\n"
@@ -385,7 +385,9 @@ static const char* WORLD_FS =
   // the beam is the light. What is left is a tight pool at the feet and nothing else: no ambient
   // fill worth the name, no moon wash, no haze to see shapes by.
   "  float pool=1.0/(1.0+2.30*dc*dc);\n"
-  "  vec3 col=base*(vec3(uAmbient*0.035)+vec3(0.55,0.66,0.85)*moon*0.05+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.34);\n"
+  // the ultra flash is a light at the camera: it throws the room up, then falls off with distance
+  "  float fl=uFlashAmt*(1.0/(1.0+0.09*dc*dc))*max(dot(N,normalize(uCam-vWorld)),0.15);\n"
+  "  vec3 col=base*(vec3(uAmbient*0.035)+vec3(0.55,0.66,0.85)*moon*0.05+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.34+vec3(1.00,0.97,0.93)*fl*3.0);\n"
   "  float f=clamp((dc-uFogNear)/(uFogFar-uFogNear),0.0,1.0);\n"
   "  col=col*1.18*uBright; col=col/(col+0.62);\n"
   "  FragColor=vec4(mix(col,uFogColor,f),1.0);\n"
@@ -445,6 +447,7 @@ static const char* FX_FS =
   "in vec2 vUV; out vec4 FragColor;\n"
   "uniform sampler2D uScene;\n"
   "uniform float uTime, uAspect, uCurve, uVig, uChroma, uGrain, uFog, uGrade, uVhs, uBloom;\n"
+  "uniform float uFlash; uniform vec2 uFlashPos;\n"
   "float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }\n"
   "void main(){\n"
   "  vec2 uv=vUV;\n"
@@ -489,6 +492,22 @@ static const char* FX_FS =
   "    float vg=smoothstep(1.05, 0.28, length((uv-0.5)*vec2(uAspect,1.0)));\n"
   "    col*=mix(1.0, vg, uVig);\n"
   "  }\n"
+  "  if(uFlash>0.001){\n"
+  "    vec2 fp=(uv-uFlashPos)*vec2(uAspect,1.0);\n"
+  "    float fr=length(fp);\n"
+  "    float fa=atan(fp.y,fp.x);\n"
+  "    float core=exp(-fr*fr*7.0);\n"
+  "    float halo=exp(-fr*2.6);\n"
+  "    float rays=pow(abs(cos(fa*7.0+0.4)),36.0)*exp(-fr*2.4);\n"
+  "    float rays2=pow(abs(cos(fa*11.0)),60.0)*exp(-fr*3.6);\n"
+  "    vec3 hot=vec3(1.0,0.985,0.96);\n"
+  // the room is lit by the burst, so the frame lifts before anything is added on top of it
+  "    col*= (1.0 + uFlash*1.15);\n"
+  "    col+= hot*(core*uFlash*1.55 + halo*uFlash*0.40 + (rays+rays2)*uFlash*0.95);\n"
+  // a shoulder, so highlights roll off to white instead of clipping to flat squares
+  "    col=col/(col+vec3(0.85))*1.85;\n"
+  "    col=mix(col, hot, clamp(core*uFlash*0.70,0.0,1.0));\n"
+  "  }\n"
   "  if(uGrain>0.001){\n"
   "    float g=hash(uv*vec2(1280.0,720.0)+fract(uTime)*97.0)-0.5;\n"
   "    col+=g*uGrain*0.11;\n"
@@ -524,6 +543,7 @@ static const Diff DIFFS[6] = {
 
 // noise radii, straight from the web build's NOISE table
 static float g_shotNoise = -1.0f;        // capture hook: hold the noise meter at a level
+static float g_flashHold = -1.0f;        // capture hook: hold the ultra flash at this age in seconds
 static bool g_aimAtMonster = false;      // capture hook: keep the camera on the nearest hunter
 static float g_shotBattery = -1.0f;      // capture hook: hold the torch charge at a level
 // the five things you can carry: one per slot, four slots
@@ -547,6 +567,7 @@ struct Monster {
   float lastSeenX = 0, lastSeenZ = 0;
   float yaw = 0, animT = 0;
   float pauseT = 0, unseenT = 0;
+  float blindT = 0.0f;     // >0: blinded by the ultra flash, standing still, cannot see or catch
   int goalX = -1, goalZ = -1;   // the cell the current path leads to
   // searching: it stops where it lost you, listens, then works round the flanks
   float listenT = 0, searchAng = 0;
@@ -621,6 +642,7 @@ struct Game {
   int roomLeft[64] = {0};
   unsigned irng = 987654321u;
   float zoomT = 0.0f, boostT = 0.0f, flashT = 0.0f;
+  float flashDur = 1.70f;          // how long the ultra flash burns for, in seconds
   float effFov = 70.0f;
   float devAnim = 0.0f;            // 0 parked under the bottom edge, 1 up in his hand
   int noteIdx = -1;
@@ -757,6 +779,8 @@ struct Game {
   void drawHud();
   bool solidAt(float x, float z);
   void startRun(bool keepMaze = false);
+  void useUltraFlash();          // the ultra flash: the burst, the light, and blinding the hunters
+  float ultraFlashEnv() const;   // 0..1 envelope of the burst, used by the light and the FX pass
   void beginIntro();             // Keys mode -> Enter Maze: play the cutscene, then start the run
   void updateCutscene(float dt);
   void drawCutscene(float W, float H);
@@ -962,6 +986,7 @@ void Game::emitNoise(float x, float z, float radius){
   const Diff& d = DIFFS[diffSel];
   for(auto& mn : monsters){
     if(mn.state == 1) continue;                 // already chasing, no need to investigate
+    if(mn.blindT > 0.0f) continue;              // blind: it hears nothing until the flash wears off
     float dx = x - mn.x, dz = z - mn.z;
     float dist = std::sqrt(dx * dx + dz * dz);
     float effective = radius * d.hear;
@@ -1118,17 +1143,7 @@ void Game::updatePlayer(float dt){
     canCooldown = 0.9f;
     if(it == IT_BATTERY){ battery = clampf(battery + 0.5f, 0.0f, 1.0f); toast("CHARGE TOPPED UP"); }
     else if(it == IT_ENERGY){ boostT = 60.0f; toast("ENERGY CAN: ONE MINUTE"); }
-    else if(it == IT_FLASH){
-      flashT = 0.75f;
-      for(auto& mn : monsters){
-        float mdx = mn.x - pos.x, mdz = mn.z - pos.z;
-        if(mdx * mdx + mdz * mdz < 18.0f * 18.0f){
-          mn.state = 2; mn.unseenT = 0.0f; mn.searchT = 4.0f; mn.path.clear(); mn.pathI = 0;
-          mn.goalX = mn.goalZ = -1; mn.listenT = 0.0f;
-        }
-      }
-      toast("FLASH: IT LOOKS AWAY");
-    }
+    else if(it == IT_FLASH){ useUltraFlash(); }
     else if(it == IT_BOTTLE){
       float cp = std::cos(pitch);
       float fx = -std::sin(yaw) * cp, fy = std::sin(pitch), fz = -std::cos(yaw) * cp;
@@ -1197,7 +1212,10 @@ void Game::updatePlayer(float dt){
     if(zPrev >= 1.0f && zoomT < 1.0f) audio.zoom();          // and back in again
     effFov = st.fov / (1.0f + 1.35f * zoomT);
     if(boostT > 0.0f) boostT = std::max(0.0f, boostT - dt);
-    if(flashT > 0.0f) flashT = std::max(0.0f, flashT - dt);
+    if(flashT > 0.0f){
+      if(g_flashHold >= 0.0f) flashT = std::max(0.0f, flashDur - g_flashHold);
+      else flashT = std::max(0.0f, flashT - dt);
+    }
   }
   float msens = 0.0026f * (st.sens / 100.0f) / (1.0f + 1.35f * zoomT);   // zoomed in, the mouse slows down with the view
   if(std::fabs(aimYaw - yaw) > 0.60f) aimYaw = yaw;          // something set yaw directly: resync
@@ -1581,6 +1599,7 @@ void Game::updateGame(float dt){
   // a hunter that reaches the vent you are hiding in starts the breathing encounter
   if(hidden && !enc.active){
     for(auto& mn : monsters){
+      if(mn.blindT > 0.0f) continue;
       float hdx = mn.x - hideX, hdz = mn.z - hideZ;
       if(hdx * hdx + hdz * hdz < 2.2f * 2.2f){ startEncounter(); break; }
     }
@@ -1591,6 +1610,17 @@ void Game::updateGame(float dt){
   // monsters: chase when they can see the player, otherwise patrol toward a wandering target
   int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
   for(auto& mn : monsters){
+    if(mn.blindT > 0.0f){
+      // blinded by the ultra flash: it stands where it was, it cannot see or hear, and it cannot
+      // catch you. This has to come before the sight test, or the hunter sees you on the very next
+      // frame and goes straight back to the chase, which is exactly the bug being fixed.
+      mn.blindT -= dt;
+      if(mn.blindT < 0.0f) mn.blindT = 0.0f;
+      mn.state = 3; mn.unseenT = 0.0f; mn.searchT = 0.0f; mn.pauseT = 0.0f; mn.listenT = 0.0f;
+      mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1;
+      mn.animT += dt * 0.10f;
+      continue;
+    }
     int mcx = (int)(mn.x / CELL), mcz = (int)(mn.z / CELL);
     float dx = pos.x - mn.x, dz = pos.z - mn.z;
     float dist = std::sqrt(dx * dx + dz * dz);
@@ -1764,6 +1794,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
   glUniform1f(glGetUniformLocation(propProg, "uFogNear"), 2.0f);
   glUniform1f(glGetUniformLocation(propProg, "uFogFar"), st.fogFar);
   glUniform1f(glGetUniformLocation(propProg, "uAmbient"), 0.42f);
+  glUniform1f(glGetUniformLocation(propProg, "uFlashAmt"), ultraFlashEnv());
   glUniform1f(glGetUniformLocation(propProg, "uBright"), st.brightness);
   glUniform1i(glGetUniformLocation(propProg, "uTex"), 0);
   glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
@@ -2087,7 +2118,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     SkelModel* sk = (mi == 0) ? &skelHunter : (mi == 1 ? &skelBat : &skelSlime);
     if(sk->ok){
       // a real rigged monster: clip slot 0 idle, 1 walk, 2 run, all driven by the hunter's state
-      int ai = (mn.state == 1) ? 2 : (mn.pauseT > 0.0f ? 0 : 1);
+      int ai = (mn.state == 3) ? 0 : ((mn.state == 1) ? 2 : (mn.pauseT > 0.0f ? 0 : 1));
       float rate = (mn.state == 1) ? 1.15f : 1.0f;
       skelSkin(*sk, ai, mn.animT * rate);
       float target = (mi == 1) ? 1.35f : (mi == 2 ? 1.20f : 1.95f);
@@ -2404,6 +2435,7 @@ void Game::render(){
   glUniform1f(glGetUniformLocation(worldProg, "uFogNear"), 2.0f);
   glUniform1f(glGetUniformLocation(worldProg, "uFogFar"), st.fogFar);
   glUniform1f(glGetUniformLocation(worldProg, "uAmbient"), 0.42f);
+  glUniform1f(glGetUniformLocation(worldProg, "uFlashAmt"), ultraFlashEnv());
   glUniform1f(glGetUniformLocation(worldProg, "uBright"), st.brightness);
   glUniform1i(glGetUniformLocation(worldProg, "uTex"), 0);
   glUniform3f(glGetUniformLocation(worldProg, "uTintCol"), 1.0f, 1.0f, 1.0f);
@@ -2472,7 +2504,7 @@ void Game::render(){
   }
   // upscale the scaled render target to the window, then draw the HUD at full resolution.
   // With any screen effect on, the upscale happens inside the effect pass instead.
-  if(st.anyFx()){
+  if(st.anyFx() || ultraFlashEnv() > 0.0f){
     ensurePostTarget(rw, rh);
     glBindFramebuffer(GL_FRAMEBUFFER, postFbo);
     glViewport(0, 0, rw, rh);
@@ -2491,6 +2523,8 @@ void Game::render(){
     glUniform1f(glGetUniformLocation(fxProg, "uGrade"), st.fxOn[4] ? st.fxAmt[4] : 0.0f);
     glUniform1f(glGetUniformLocation(fxProg, "uVhs"), st.fxOn[5] ? st.fxAmt[5] : 0.0f);
     glUniform1f(glGetUniformLocation(fxProg, "uBloom"), st.fxOn[6] ? st.fxAmt[6] : 0.0f);
+    glUniform1f(glGetUniformLocation(fxProg, "uFlash"), ultraFlashEnv() * 1.15f);
+    glUniform2f(glGetUniformLocation(fxProg, "uFlashPos"), 0.5f, 0.5f);
     glBindVertexArray(skyVao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
@@ -3220,13 +3254,38 @@ void Game::drawHud(){
     }
   }
   if(state == 1 && flashT > 0.0f){
-    float a = std::min(1.0f, flashT * 1.6f);
-    ui.quad(0.0f, 0.0f, W, H, 0.62f, 0.35f, 1.0f, 0.55f * a);
-    ui.quad(0.0f, 0.0f, W, H, 0.90f, 0.80f, 1.0f, 0.30f * a);
+    // the bloom, the rays and the exposure blowout are done in the FX pass on the real frame.
+    // What is left here is only the violet afterglow that stays in the eye a moment longer.
+    float fi = ultraFlashEnv();
+    ui.quad(0.0f, 0.0f, W, H, 0.60f, 0.34f, 1.0f, 0.42f * fi);
+    ui.quad(0.0f, 0.0f, W, H, 0.92f, 0.84f, 1.0f, 0.22f * fi);
   }
   ui.offX = 0.0f; ui.offY = 0.0f; ui.mulA = 1.0f;
   drawBootLayers(W, H);
   ui.flush(p->width, p->height);
+}
+
+void Game::useUltraFlash(){
+  flashT = flashDur;
+  int hit = 0;
+  for(auto& mn : monsters){
+    float mdx = mn.x - pos.x, mdz = mn.z - pos.z;
+    if(mdx * mdx + mdz * mdz < 18.0f * 18.0f){
+      mn.blindT = 5.0f;              // five seconds: blind, standing still, and it cannot catch you
+      mn.state = 3; mn.unseenT = 0.0f; mn.searchT = 0.0f;
+      mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1; mn.listenT = 0.0f; mn.pauseT = 0.0f;
+      hit++;
+    }
+  }
+  fprintf(stderr, "flash: %d hunter(s) blinded for 5 s\n", hit);
+  toast(hit ? "ULTRA FLASH: BLINDED 5 SECONDS" : "ULTRA FLASH");
+}
+
+float Game::ultraFlashEnv() const {
+  if(flashT <= 0.0f) return 0.0f;
+  float t = flashDur - flashT;
+  if(t < 0.0f) t = 0.0f;
+  return (t < 0.05f) ? (t / 0.05f) : std::exp(-(t - 0.05f) * 2.6f);
 }
 
 void Game::beginIntro(){
@@ -3282,7 +3341,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.18", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.19", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -4198,6 +4257,7 @@ int gameRun(Platform* p, int argc, char** argv){
   std::string shot;
   int frames = 0;
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false, dangerShot = false;
+  bool flashShot = false, verifyFlash = false; float flashAt = 0.30f;
   bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
   int presetShot = -1;
   bool controlsShot = false;
@@ -4253,6 +4313,9 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--ui-time") && i + 1 < argc) uiTimeOverride = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--near-monster")) nearMon = true;
     else if(!strcmp(argv[i], "--danger-shot")) dangerShot = true;
+    else if(!strcmp(argv[i], "--flash-shot")) flashShot = true;
+    else if(!strcmp(argv[i], "--flash-at")) flashAt = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--verify-flash")) verifyFlash = true;
     else if(!strcmp(argv[i], "--noise-level") && i + 1 < argc) g_shotNoise = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--batt-level") && i + 1 < argc) g_shotBattery = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--setup-step") && i + 1 < argc) setupStepShot = atoi(argv[++i]);
@@ -4616,6 +4679,22 @@ int gameRun(Platform* p, int argc, char** argv){
       g.yaw = std::atan2(-(mn.x - g.pos.x), -(mn.z - g.pos.z));
       fprintf(stderr, "danger-shot: hunter state=%d placed=%.1f dist=%.1f\n", mn.state, placed,
               std::sqrt((mn.x - g.pos.x) * (mn.x - g.pos.x) + (mn.z - g.pos.z) * (mn.z - g.pos.z)));
+    }
+    if(flashShot && !g.monsters.empty()){
+      // the hunter in front, then the real ultra flash, held at a chosen age so the capture shows
+      // the burst itself rather than whatever frame the timer happened to be on
+      Monster& mn = g.monsters[0];
+      float fx = -std::sin(g.yaw), fz = -std::cos(g.yaw);
+      float placed = -1.0f;
+      for(float d = 5.0f; d >= 1.6f; d -= 0.4f){
+        float nx = g.pos.x + fx * d, nz = g.pos.z + fz * d;
+        if(!g.maze.isWall((int)(nx / CELL), (int)(nz / CELL))){ mn.x = nx; mn.z = nz; placed = d; break; }
+      }
+      g.yaw = std::atan2(-(mn.x - g.pos.x), -(mn.z - g.pos.z));
+      mn.state = 1; mn.lastSeenX = g.pos.x; mn.lastSeenZ = g.pos.z;
+      g.useUltraFlash();
+      g_flashHold = flashAt;
+      fprintf(stderr, "flash-shot: hunter at %.1f m, blindT %.2f, flash age held at %.2f s\n", placed, mn.blindT, flashAt);
     }
     if(lookDown) g.pitch = -0.55f;
     if(peekShotOn){
@@ -5246,6 +5325,60 @@ int gameRun(Platform* p, int argc, char** argv){
                 d0, closest, mn.state, g.state == 5 ? 1 : 0);
       } else fprintf(stderr, "  chase: no open corridor found\n");
     }
+    return 0;
+  }
+  if(verifyFlash){
+    g.diffSel = 2;
+    g.startRun(false);
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    if(g.monsters.empty()){ fprintf(stderr, "verify-flash: no hunters on this difficulty\n"); return 0; }
+    Monster& mn = g.monsters[0];
+    float fx = -std::sin(g.yaw), fz = -std::cos(g.yaw);
+    float placed = -1.0f;
+    for(float d = 8.0f; d >= 1.6f; d -= 0.4f){
+      float nx = g.pos.x + fx * d, nz = g.pos.z + fz * d;
+      if(!g.maze.isWall((int)(nx / CELL), (int)(nz / CELL))){ mn.x = nx; mn.z = nz; placed = d; break; }
+    }
+    if(placed < 0.0f){   // no straight corridor: take any open cell within a few metres
+      int pcx0 = (int)(g.pos.x / CELL), pcz0 = (int)(g.pos.z / CELL);
+      for(int r = 1; r <= 6 && placed < 0.0f; r++)
+        for(int dx2 = -r; dx2 <= r && placed < 0.0f; dx2++)
+          for(int dz2 = -r; dz2 <= r; dz2++){
+            if(std::abs(dx2) != r && std::abs(dz2) != r) continue;
+            int cx = pcx0 + dx2, cz = pcz0 + dz2;
+            if(g.maze.isWall(cx, cz)) continue;
+            float wx = (cx + 0.5f) * CELL, wz = (cz + 0.5f) * CELL;
+            float wd = std::sqrt((wx - g.pos.x) * (wx - g.pos.x) + (wz - g.pos.z) * (wz - g.pos.z));
+            if(wd < 4.0f) continue;                    // far enough that the freeze is visible as a gap
+            mn.x = wx; mn.z = wz; placed = wd; break;
+          }
+    }
+    for(int i2 = 0; i2 < 20; i2++) g.updateGame(0.05f);      // one second of chase first
+    int stBefore = mn.state;
+    float x0 = mn.x, z0 = mn.z;
+    g.useUltraFlash();
+    // sample the burst envelope at real ages, so the numbers on the report are the ones the light uses
+    float keep = g.flashT, env[5] = {0,0,0,0,0};
+    const float ages[5] = {0.02f, 0.10f, 0.30f, 0.70f, 1.20f};
+    float envPeak = 0.0f;
+    for(int k = 0; k < 5; k++){ g.flashT = g.flashDur - ages[k]; env[k] = g.ultraFlashEnv(); if(env[k] > envPeak) envPeak = env[k]; }
+    g.flashT = keep;
+    fprintf(stderr, "verify-flash: hunter %.1f m away, state %d -> %d, blindT %.2f s, burst peak %.2f, at 0.10 s %.2f, at 0.30 s %.2f, at 0.70 s %.2f, at 1.20 s %.2f\n",
+            placed, stBefore, mn.state, mn.blindT, envPeak, env[1], env[2], env[3], env[4]);
+    float maxDrift = 0.0f, releaseT = -1.0f, lastX = mn.x, lastZ = mn.z;
+    bool caught = false;
+    for(int i2 = 0; i2 < 140; i2++){                          // 7 s at 50 ms
+      float t = (i2 + 1) * 0.05f;
+      g.updateGame(0.05f);
+      float d = std::sqrt((mn.x - x0) * (mn.x - x0) + (mn.z - z0) * (mn.z - z0));
+      if(t < 5.0f && d > maxDrift) maxDrift = d;
+      if(releaseT < 0.0f && mn.blindT <= 0.0f) releaseT = t;
+      lastX = mn.x; lastZ = mn.z;
+      if(g.state == 5) caught = true;
+    }
+    fprintf(stderr, "verify-flash: drift while blinded %.3f m, blind released at %.2f s, caught in 7 s: %d, state now %d, moved after release %.2f m\n",
+            maxDrift, releaseT, caught ? 1 : 0, mn.state,
+            std::sqrt((mn.x - x0) * (mn.x - x0) + (mn.z - z0) * (mn.z - z0)));
     return 0;
   }
   if(verifyMap){
