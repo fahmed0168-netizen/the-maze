@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include <atomic>
 
 enum Cue { CUE_FOOT = 0, CUE_KEY, CUE_DOOR, CUE_WIN, CUE_LOSE, CUE_HEART, CUE_GROWL, CUE_AMBIENCE,
             CUE_CREAK, CUE_DRIP, CUE_BREATH, CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH, CUE_ZOOM,
@@ -29,6 +30,11 @@ struct Sample {
 };
 
 static Sample g_smp[SMP_COUNT];
+// the intro cutscene's audio: one long clip, played on its own voice, with its playhead readable
+// from the main thread so the picture can follow the sound instead of a separate clock
+static Sample g_movie;
+static std::atomic<float> g_moviePos{-1.0f};
+static std::atomic<bool> g_movieOn{false};
 static std::vector<Sample> g_steps;   // the recorded step pack: six stone steps, used for walk, run and crouch
 
 // ---------------------------------------------------------------- wav loading
@@ -89,6 +95,7 @@ struct Voice {
   float lpc = 1.0f, lpS = 0.0f;   // one-pole lowpass on a sample (a crouched step is muffled)
   float pan = 0.0f;               // -1 hard left .. +1 hard right, equal power, unity at centre
 };
+static Voice g_movieVoice;         // the cutscene's own voice, outside the cue pool
 
 static const int MAXV = 24;
 static Voice g_v[MAXV];
@@ -237,6 +244,24 @@ static float synth(Voice& v, float dt){
   return 0.0f;
 }
 
+// one sample of the movie voice. Shared by the device callback and the headless check, so the
+// thing that is measured is the thing that plays.
+static void movieSample(float& l, float& r, float sr){
+  if(!g_movieVoice.active || !g_movieVoice.smp) return;
+  Voice& vo = g_movieVoice;
+  const std::vector<float>& pcm = vo.smp->pcm;
+  size_t i0 = (size_t)vo.pos;
+  if(i0 + 1 >= pcm.size()){
+    vo.active = false; g_movieOn.store(false); g_moviePos.store(-1.0f); return;
+  }
+  float frac = vo.pos - (float)i0;
+  float v = pcm[i0] * (1.0f - frac) + pcm[i0 + 1] * frac;
+  vo.pos += vo.smp->rate / sr;
+  float g = g_master * g_sfx * vo.vol;
+  l += v * g; r += v * g;
+  g_moviePos.store(vo.pos / vo.smp->rate);
+}
+
 static void dataCallback(ma_device* dev, void* out, const void* in, ma_uint32 frames){
   (void)dev; (void)in;
   float* o = (float*)out;
@@ -272,6 +297,7 @@ static void dataCallback(ma_device* dev, void* out, const void* in, ma_uint32 fr
       if(vo.loop){ if(vo.t > 1000.0f) vo.t = 0.0f; }
       else if(!vo.smp && vo.t > vo.dur){ vo.active = false; }
     }
+    movieSample(sl, sr, g_sr);
     sl = sl / (1.0f + std::fabs(sl) * 0.4f);   // soft clip, per channel so panning survives it
     sr = sr / (1.0f + std::fabs(sr) * 0.4f);
     o[i * 2 + 0] = sl;
@@ -520,6 +546,50 @@ void Audio::key(){ if(!muted) oneShot(CUE_KEY, SMP_KEY, 1.2f, 0.9f); }
 void Audio::door(){ if(!muted) oneShot(CUE_DOOR, SMP_DOOR, 2.2f, 1.0f); }
 void Audio::win(){ if(!muted) oneShot(CUE_WIN, SMP_WIN, 2.5f, 0.9f); }
 void Audio::lose(){ if(!muted) oneShot(CUE_LOSE, SMP_LOSE, 3.0f, 0.9f); }
+
+// ---- the intro cutscene's audio
+bool Audio::movieLoad(const char* wavPath){
+  g_movie = Sample();
+  if(!loadWav(wavPath, g_movie)){ g_movie.ok = false; return false; }
+  g_movie.ok = true;
+  fprintf(stderr, "[audio] cutscene audio: %s, %d frames @ %.0f Hz (%.3f s)\n",
+          wavPath, (int)g_movie.pcm.size(), g_movie.rate, (double)g_movie.pcm.size() / (double)g_movie.rate);
+  return true;
+}
+void Audio::moviePlay(){
+  if(!g_movie.ok || muted || !g_devOk) return;   // no device: the picture runs on the wall clock
+  g_movieVoice = Voice();
+  g_movieVoice.active = true;
+  g_movieVoice.smp = &g_movie;
+  g_movieVoice.pos = 0.0f;
+  g_movieVoice.vol = 1.0f;
+  g_movieVoice.pan = 0.0f;
+  g_moviePos.store(0.0f);
+  g_movieOn.store(true);
+}
+void Audio::movieStop(){
+  g_movieVoice.active = false;
+  g_movieOn.store(false);
+  g_moviePos.store(-1.0f);
+}
+float Audio::movieTime() const { return g_movieVoice.active ? g_moviePos.load() : -1.0f; }
+float Audio::movieLength() const { return g_movie.ok ? (float)((double)g_movie.pcm.size() / (double)g_movie.rate) : 0.0f; }
+bool Audio::movieReady() const { return g_movie.ok; }
+
+// Headless check: run the movie voice through the same per-sample code the device callback uses,
+// for a fixed number of output frames, and report where the playhead ended up and how loud it was.
+void Audio::renderMovieTest(int frames, float sr, float* outRms, float* outPeak){
+  double sumsq = 0.0; float peak = 0.0f;
+  for(int i = 0; i < frames; i++){
+    float l = 0.0f, r = 0.0f;
+    movieSample(l, r, sr);
+    float v = 0.5f * (l + r);
+    sumsq += (double)v * v;
+    if(std::fabs(v) > peak) peak = std::fabs(v);
+  }
+  if(outRms) *outRms = (float)std::sqrt(sumsq / (double)(frames > 0 ? frames : 1));
+  if(outPeak) *outPeak = peak;
+}
 
 void Audio::setVolumes(int master, int sfx, int mon){
   g_master = (master < 0 ? 0 : (master > 100 ? 100 : master)) / 100.0f;

@@ -34,6 +34,14 @@ struct Audio {
   void update(float dt);
   void toggleMute() { muted = !muted; if(muted) setTension(0); }
   void setVolumes(int master, int sfx, int mon);
+  // ---- the intro cutscene's audio: one long clip, playhead readable for picture sync
+  bool movieLoad(const char* wavPath);
+  void moviePlay();
+  void movieStop();
+  float movieTime() const;        // seconds into the clip, -1 when it is not playing
+  float movieLength() const;
+  bool movieReady() const;
+  void renderMovieTest(int frames, float sr, float* outRms, float* outPeak);
   void test();
   float tension = 0.0f;
   float heartT = 0.0f;

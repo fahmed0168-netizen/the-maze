@@ -4,6 +4,8 @@
 #include "platform.h"
 #include "math3d.h"
 #include "ui.h"
+#include "cutscene.h"
+#include <chrono>
 #include "audio.h"
 #include "objmodel.h"
 #include "skelmodel.h"
@@ -665,6 +667,7 @@ struct Game {
   bool nearVent = false;
   float winT = 0;
   Audio audio;
+  CutscenePlayer intro;          // the intro cutscene: streamed frames plus its own audio clock
   ObjMesh monMesh[3];
   SkelModel skelHunter, skelBat, skelSlime;   // CC0 rigged monsters, skinned on the CPU
   GLuint hunterTex = 0, whiteTex = 0;
@@ -754,6 +757,9 @@ struct Game {
   void drawHud();
   bool solidAt(float x, float z);
   void startRun(bool keepMaze = false);
+  void beginIntro();             // Keys mode -> Enter Maze: play the cutscene, then start the run
+  void updateCutscene(float dt);
+  void drawCutscene(float W, float H);
   void buildPreview();
   void emitNoise(float x, float z, float radius);
   void startEncounter();
@@ -2330,7 +2336,7 @@ void Game::render(){
 
   // menus, panels and the loading splash are opaque screens: drawing the maze behind
   // them cost a full world pass per frame and leaked walls through the slide fades.
-  bool guiOnly = (state == 0 || state == 3 || state == 6 || state == 8 || state == 9) || loadT > 0.0f;
+  bool guiOnly = (state == 0 || state == 3 || state == 6 || state == 8 || state == 9 || state == 12) || loadT > 0.0f;
   if(guiOnly){
     glBindFramebuffer(GL_FRAMEBUFFER, p->targetFbo());
     glViewport(0, 0, p->width, p->height);
@@ -3223,9 +3229,38 @@ void Game::drawHud(){
   ui.flush(p->width, p->height);
 }
 
+void Game::beginIntro(){
+  intro.setAudio(&audio);
+  if(!intro.open(g_assetRoot + "assets/")){
+    fprintf(stderr, "cutscene: %s - going straight into the maze\n", intro.why.c_str());
+    startRun(true);
+    return;
+  }
+  fprintf(stderr, "cutscene: %d frames, %dx%d, %.0f fps, %.3f s, audio %s\n",
+          intro.frameCount, intro.fw, intro.fh, intro.fps, intro.length(), intro.audioPath.c_str());
+  intro.start();
+  state = 12;
+}
+
+void Game::updateCutscene(float dt){
+  intro.update(dt);
+  if(!intro.finished()) return;
+  fprintf(stderr, "cutscene: %s after %.2f s, %d frames shown, decode avg %.1f ms max %.1f ms, starved %d\n",
+          intro.skipped ? "skipped" : "played to the end", intro.clockNow(), intro.shown,
+          intro.decodeAvg(), intro.decodeMsMax, intro.starved);
+  intro.close();
+  startRun(true);                 // the same spawn ENTER MAZEBOUND always used
+}
+
+void Game::drawCutscene(float W, float H){
+  intro.draw((int)W, (int)H);
+}
+
 void Game::drawScreenState(float W, float H){
   char buf[160];
-  if(state == 0){
+  if(state == 12){
+    drawCutscene(W, H);
+  } else if(state == 0){
     screenBg(W, H, 1.0f);
     titleBlock(W * 0.5f, H * 0.085f, "MAZEBOUND", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
     const char* items[3] = { "PLAY", "SETTINGS", "QUIT" };
@@ -3247,7 +3282,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.17", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.18", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -3366,7 +3401,10 @@ void Game::drawScreenState(float W, float H){
       for(int i = 0; i < 5; i++) statChip(cx0 + (float)i * (chipW + cgap), cy2, chipW, v[i], lab[i]);
       float ay2 = cy2 + 62.0f;
       if(btn3(W * 0.5f - 130.0f, ay2, 240, "BACK", "", 2, false)) goScreen(9, false);
-      if(btn3(W * 0.5f + 130.0f, ay2, 240, "ENTER MAZEBOUND", "", 1, false)) startRun(true);
+      if(btn3(W * 0.5f + 130.0f, ay2, 240, "ENTER MAZEBOUND", "", 1, false)){
+        if(modeSel == 0) beginIntro();          // Keys mode opens with the intro cutscene
+        else startRun(true);
+      }
       if(btn3(W * 0.5f, ay2 + 56.0f, 260, "REGENERATE", "NEW LAYOUT", 0, false)) buildPreview();
     }
   } else if(state == 6){
@@ -4184,6 +4222,8 @@ int gameRun(Platform* p, int argc, char** argv){
   const char* dumpRingPath = nullptr;
   bool verifyTimer = false;
   bool verifyPresetArrows = false;
+  bool verifyCutscene = false;
+  float cutsceneAt = -1.0f;
   bool mouseAt = false, clickAt = false; float mousePX = 0, mousePY = 0;
   bool atNoteShot = false, atDoorShot = false, doorOpenShot = false;
   bool verifyInteract = false, verifyMap = false, verifyHunter = false, calmShot = false, mazeStatsShot = false;
@@ -4236,6 +4276,8 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--dump-ring") && i + 1 < argc) dumpRingPath = argv[++i];
     else if(!strcmp(argv[i], "--verify-timer")) verifyTimer = true;
     else if(!strcmp(argv[i], "--verify-preset-arrows")) verifyPresetArrows = true;
+    else if(!strcmp(argv[i], "--verify-cutscene")) verifyCutscene = true;
+    else if(!strcmp(argv[i], "--cutscene-at") && i + 1 < argc) cutsceneAt = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--mouse") && i + 2 < argc){ mouseAt = true; mousePX = (float)atof(argv[++i]); mousePY = (float)atof(argv[++i]); }
     else if(!strcmp(argv[i], "--click")) clickAt = true;
     else if(!strcmp(argv[i], "--click2") && i + 2 < argc){ click2At = true; click2PX = (float)atof(argv[++i]); click2PY = (float)atof(argv[++i]); }
@@ -4307,6 +4349,76 @@ int gameRun(Platform* p, int argc, char** argv){
     bool ok = g.audio.dumpFootsteps(dumpSteps);
     fprintf(stderr, "dump-steps: %s -> %s\n", ok ? "wrote" : "FAILED", dumpSteps);
     return 0;
+  }
+  if(verifyCutscene){
+    g.intro.setAudio(&g.audio);
+    bool okOpen = g.intro.open(g_assetRoot + "assets/");
+    fprintf(stderr, "verify-cutscene: open=%d (%s) | %d frames %dx%d at %.0f fps = %.3f s | audio ready=%d length %.3f s\n",
+            (int)okOpen, g.intro.why.c_str(), g.intro.frameCount, g.intro.fw, g.intro.fh, g.intro.fps,
+            g.intro.length(), (int)g.audio.movieReady(), g.audio.movieLength());
+    if(!okOpen) return 1;
+    // play it through on the wall clock (no audio device here) and check every frame lands in order
+    g.intro.start();
+    int seen = 0, lastIdx = -1, outOfOrder = 0, firstFrame = -1;
+    float t = 0.0f;
+    // drive it the way the game does: update the clock, then draw the frame it asks for, paced to
+    // real time at 60 fps so the decode worker has the same wall clock the player's machine gives it
+    auto t0 = std::chrono::steady_clock::now();
+    float nextDue = 0.0f;
+    while(t < 22.0f && !g.intro.finished()){
+      float dt = 1.0f / 60.0f;
+      g.intro.update(dt);
+      g.intro.draw(1280, 720);
+      int idx = g.intro.indexFor(g.intro.clockNow());
+      if(idx != lastIdx){
+        if(lastIdx >= 0 && idx != lastIdx + 1) outOfOrder++;
+        if(firstFrame < 0) firstFrame = idx;
+        lastIdx = idx; seen++;
+      }
+      t += dt;
+      nextDue += dt;
+      double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      if(nextDue > (float)elapsed) std::this_thread::sleep_for(std::chrono::duration<double>((double)(nextDue - (float)elapsed)));
+    }
+    double realT = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    fprintf(stderr, "verify-cutscene: played %.2f s of cutscene in %.2f s of wall clock, clock frames %d of %d, first %d last %d, out of order %d | textures uploaded %d | decode avg %.1f ms max %.1f ms, upload avg %.2f ms max %.2f ms (budget %.0f ms a frame at %.0f fps), starved %d\n",
+            t, realT, seen, g.intro.frameCount, firstFrame, lastIdx, outOfOrder, g.intro.shown,
+            g.intro.decodeAvg(), g.intro.decodeMsMax,
+            g.intro.uploadN ? (float)(g.intro.uploadMsSum / (double)g.intro.uploadN) : 0.0f, g.intro.uploadMsMax,
+            1000.0f / g.intro.fps, g.intro.fps, g.intro.starved);
+    // and the frame index the clock asks for at the cues the exporter named
+    fprintf(stderr, "verify-cutscene: frame at 0.00s=%d, 4.20s=%d, 6.60s=%d, 13.25s=%d, 19.99s=%d\n",
+            g.intro.indexFor(0.00f), g.intro.indexFor(4.20f), g.intro.indexFor(6.60f),
+            g.intro.indexFor(13.25f), g.intro.indexFor(19.99f));
+    // skip: 1.5 s in, any key must end it at once
+    g.intro.close();
+    g.intro.open(g_assetRoot + "assets/");
+    g.intro.start();
+    for(int i = 0; i < 90; i++) g.intro.update(1.0f / 60.0f);
+    float atSkip = g.intro.clockNow();
+    g.intro.skip();
+    bool skippedDone = g.intro.finished();
+    g.intro.close();
+    // the audio: load it, run the same per-sample mixer the device callback runs, read the playhead
+    bool aud = g.audio.movieLoad((g_assetRoot + "assets/cutscene/audio/intro.wav").c_str());
+    g.audio.moviePlay();
+    float rms = 0.0f, peak = 0.0f;
+    g.audio.renderMovieTest(44100, 44100.0f, &rms, &peak);
+    float pos1 = g.audio.movieTime();
+    g.audio.renderMovieTest(44100, 44100.0f, &rms, &peak);
+    float pos2 = g.audio.movieTime();
+    g.audio.movieStop();
+    fprintf(stderr, "verify-cutscene: skip at %.2f s -> finished=%d | audio loaded=%d length %.3f s, playhead %.3f s then %.3f s after one more second of mixing, rms %.3f peak %.3f\n",
+            atSkip, (int)skippedDone, (int)aud, g.audio.movieLength(), pos1, pos2, rms, peak);
+    return 0;
+  }
+  if(cutsceneAt >= 0.0f){
+    g.intro.setAudio(&g.audio);
+    if(!g.intro.open(g_assetRoot + "assets/")){ fprintf(stderr, "cutscene-shot: %s\n", g.intro.why.c_str()); return 1; }
+    g.intro.start();
+    g.state = 12;
+    g.intro.showSingleFrame(cutsceneAt);
+    fprintf(stderr, "cutscene-shot: held at %.2f s (frame %d)\n", cutsceneAt, g.intro.indexFor(cutsceneAt));
   }
   if(verifyPresetArrows){
     g.startRun(true);
@@ -5853,6 +5965,13 @@ int gameRun(Platform* p, int argc, char** argv){
       g.updateGame((float)p->dt);
       if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE)) g.state = 2;
       }
+    } else if(g.state == 12){
+      // the cutscene: any key, any mouse button or ESC skips it and drops into the maze
+      bool anyKey = false;
+      for(int c = 0; c < 512; c++) if(p->in.pressed[c]){ anyKey = true; break; }
+      bool anyMouse = p->in.mousePressed[0] || p->in.mousePressed[1] || p->in.mousePressed[2];
+      if(anyKey || anyMouse) g.intro.skip();
+      g.updateCutscene((float)p->dt);
     } else if(g.state == 2){
       if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE)) g.state = 1;
       else {
