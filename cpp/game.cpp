@@ -532,15 +532,16 @@ struct Diff {
   float patrol, chase, vision, hear;
   float loseSight, searchTime, pauseMin, pauseMax;
   int vents, batteries; float breathTime;
+  const char* roster;      // who hunts you, in order: S slime, K skeleton, B bat
 };
 // speeds, sight, hearing and hunter patience match the web build's DIFF table
 static const Diff DIFFS[6] = {
-  { "PRACTICE",  8, 0, 1.7f, 2.9f,  0.0f, 0.55f, 2.5f,  8.0f, 2.0f, 5.0f, 14, 22, 18.0f },
-  { "EASY",      8, 3, 1.7f, 2.9f,  9.0f, 0.70f, 2.5f,  9.0f, 2.0f, 5.0f, 14, 18, 18.0f },
-  { "NORMAL",   12, 3, 2.1f, 3.7f, 12.0f, 1.00f, 3.5f, 14.0f, 3.0f, 6.0f, 12, 16, 26.0f },
-  { "HARD",     18, 3, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f, 10, 14, 34.0f },
-  { "NIGHTMARE",18, 4, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f,  9, 12, 34.0f },
-  { "HELL",     24, 5, 3.0f, 6.4f, 18.0f, 1.75f, 7.0f, 30.0f, 4.0f, 8.0f,  8, 10, 44.0f },
+  { "PRACTICE",  8, 0, 1.7f, 2.9f,  0.0f, 0.55f, 2.5f,  8.0f, 2.0f, 5.0f, 14, 22, 18.0f, "" },
+  { "EASY",      8, 3, 1.7f, 2.9f,  9.0f, 0.70f, 2.5f,  9.0f, 2.0f, 5.0f, 14, 18, 18.0f, "SKB" },
+  { "NORMAL",   12, 3, 2.1f, 3.7f, 12.0f, 1.00f, 3.5f, 14.0f, 3.0f, 6.0f, 12, 16, 26.0f, "SKB" },
+  { "HARD",     18, 3, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f, 10, 14, 34.0f, "SKB" },
+  { "NIGHTMARE",18, 4, 2.5f, 4.6f, 15.0f, 1.45f, 5.0f, 22.0f, 3.0f, 7.0f,  9, 12, 34.0f, "SKBB" },
+  { "HELL",     24, 5, 3.0f, 6.4f, 18.0f, 1.75f, 7.0f, 30.0f, 4.0f, 8.0f,  8, 10, 44.0f, "SKKBB" },
 };
 
 // noise radii, straight from the web build's NOISE table
@@ -559,8 +560,15 @@ static const float NOISE_WALK = 4.5f, NOISE_RUN = 10.0f, NOISE_CROUCH = 1.6f,
 
 struct Key { float x, z; bool taken = false; };
 struct Vent { float x, z; };
+// who a hunter is: the model, the tint and the senses all follow from this
+enum { KIND_SKEL = 0, KIND_BAT = 1, KIND_SLIME = 2 };
+static const char* KIND_NAME[3] = { "skeleton", "bat", "slime" };
 struct Monster {
   float x = 0, z = 0;
+  int kind = KIND_SKEL;    // KIND_SKEL / KIND_BAT / KIND_SLIME
+  float speedMul = 1.0f;   // its own share of the difficulty's patrol and chase speed
+  float visionMul = 1.0f;  // its own share of the difficulty's sight range
+  float loseMul = 1.0f;    // how long it keeps chasing after it loses sight, as a share
   float speed = 2.0f;
   int state = 0;           // 0 patrol, 1 chase, 2 search
   std::vector<int> path;
@@ -631,6 +639,7 @@ struct Game {
   float stamina = 1.0f, battery = 1.0f;
   float vy = 0.0f, eyeY = 1.62f, canCooldown = 0.0f;
   bool grounded = true, crouching = false;
+  float prevPX = 0.0f, prevPZ = 0.0f, playerSpd = 0.0f;   // measured player speed, for the bat's crouch rule
   std::vector<Can> cans;
   std::vector<Battery> batteries;
   std::vector<Note> notes;
@@ -1618,6 +1627,12 @@ void Game::updateGame(float dt){
 
   // monsters: chase when they can see the player, otherwise patrol toward a wandering target
   int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
+  {
+    // how fast the player is actually moving, for the bat's crouch rule
+    float mvd = std::sqrt((pos.x - prevPX) * (pos.x - prevPX) + (pos.z - prevPZ) * (pos.z - prevPZ));
+    playerSpd = (dt > 0.0001f) ? mvd / dt : 0.0f;
+    prevPX = pos.x; prevPZ = pos.z;
+  }
   for(auto& mn : monsters){
     if(mn.blindT > 0.0f){
       // blinded by the ultra flash: it stands where it was, it cannot see or hear, and it cannot
@@ -1633,14 +1648,16 @@ void Game::updateGame(float dt){
     int mcx = (int)(mn.x / CELL), mcz = (int)(mn.z / CELL);
     float dx = pos.x - mn.x, dz = pos.z - mn.z;
     float dist = std::sqrt(dx * dx + dz * dz);
-    bool sees = !hidden && !g_calmShot && dist < d.vision && losClear(maze, mcx, mcz, pcx, pcz);
+    bool sees = !hidden && !g_calmShot && dist < d.vision * mn.visionMul && losClear(maze, mcx, mcz, pcx, pcz);
+    // the bat hunts on movement: crouch and hold still and it looks straight through you
+    if(sees && mn.kind == KIND_BAT && crouching && playerSpd < 0.6f) sees = false;
     if(sees){
       mn.state = 1; mn.unseenT = 0.0f; mn.pauseT = 0.0f;
       mn.lastSeenX = pos.x; mn.lastSeenZ = pos.z;
     } else if(mn.state == 1){
       // keep chasing the last known spot for a while before giving up
       mn.unseenT += dt;
-      if(mn.unseenT > d.loseSight){
+      if(mn.unseenT > d.loseSight * mn.loseMul){
         // it has lost you: stop, listen, then search the flanks instead of following your trail
         mn.state = 2; mn.searchT = d.searchTime; mn.repathT = 0.0f;
         mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1;
@@ -1672,7 +1689,7 @@ void Game::updateGame(float dt){
           mn.stepT -= dt;
           if(mn.stepT <= 0.0f){
             audio.hunterStep(pdist, pan, occl);
-            float spd = (mn.state == 1) ? d.chase : d.patrol;
+            float spd = ((mn.state == 1) ? d.chase : d.patrol) * mn.speedMul;
             mn.stepT = clampf(1.05f / std::max(0.6f, spd), 0.14f, 1.4f);
           }
         }
@@ -1753,7 +1770,7 @@ void Game::updateGame(float dt){
         mn.goalX = gtx; mn.goalZ = gtz;
       }
     }
-    float sp = (mn.state == 1 ? d.chase : d.patrol) * dt;
+    float sp = (mn.state == 1 ? d.chase : d.patrol) * mn.speedMul * dt;
     if(mn.pathI < (int)mn.path.size()){
       int cell = mn.path[mn.pathI];
       float tx = (cell % maze.W + 0.5f) * CELL, tz = (cell / maze.W + 0.5f) * CELL;
@@ -2165,10 +2182,10 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
   }
   glDisable(GL_CULL_FACE);          // and it stays off for everything drawn after the cubes
   // monsters
-  int mi = (diffSel >= 4) ? 1 : (diffSel >= 2 ? 0 : 2);   // bats, skeletons, slimes
   for(auto& mn : monsters){
     bool vis = visible[maze.idx((int)(mn.x / CELL), (int)(mn.z / CELL))];
     if(!vis) continue;
+    int mi = mn.kind;                                      // its own model: skeleton, bat or slime
     ObjMesh& om = monMesh[mi];
     static const float monTint[3][3] = {
       { 0.95f, 0.92f, 0.85f },   // skeleton
@@ -3424,7 +3441,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.23", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.24", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -3463,9 +3480,15 @@ void Game::drawScreenState(float W, float H){
     if(btn3(W * 0.5f, cy + ch + 36.0f, 230, "BACK", "", 2, false)) goScreen(0, false);
   } else if(state == 3){
     screenBg(W, H, 1.0f);
-    static const char* SHORT[6] = { "no monster", "3 monsters", "3 monsters, faster", "3 monsters, very fast", "4 monsters", "5 monsters" };
-    static const char* TAGS[6] = { "No monster. Learn the maze.", "Three hunters. Slower than your sprint.", "Three hunters, faster. They hear more.",
-                                   "Three hunters that almost match your sprint.", "Four hunters at HARD speed.", "Five hunters faster than you can sprint." };
+    // the roster is fixed per difficulty now, so the card says who is coming, not how many
+    static const char* SHORT[6] = { "no hunters", "SLIME SKEL BAT", "SLIME SKEL BAT", "SLIME SKEL BAT",
+                                    "SLIME SKEL BAT BAT", "SLIME SKEL SKEL BAT BAT" };
+    static const char* TAGS[6] = { "No monster. Learn the maze.",
+                                   "Slime, skeleton and bat. The slowest of the three.",
+                                   "Slime, skeleton and bat, faster, and they hear more.",
+                                   "Slime, skeleton and bat, almost at your sprint.",
+                                   "Slime, skeleton and two bats.",
+                                   "Slime, two skeletons and two bats. Faster than your sprint." };
     float top = H * 0.035f;
     ui.textTrackedCentered(W * 0.5f, top, "SELECT DIFFICULTY", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
     ui.textTrackedCentered(W * 0.5f, top + 24.0f, TAGS[diffSel], PXS(11.5f), 2.6f, 0.576f, 0.631f, 0.678f);
@@ -3484,7 +3507,7 @@ void Game::drawScreenState(float W, float H){
                sel ? AMB_B : 0.192f + (0.400f - 0.192f) * dhv, 1.0f);
       if(sel) for(int k = 4; k >= 1; k--) ui.frame(x - (float)k, y0 - (float)k, cw + 2.0f * k, 64 + 2.0f * k, 1.0f, AMB_R, AMB_G, AMB_B, 0.040f * (float)k);
       ui.textTrackedCentered(x + cw * 0.5f, y0 + 9, DIFFS[i].label, PXS(11.0f), 2.0f, sel ? 1.0f : 0.812f, sel ? 0.953f : 0.851f, sel ? 0.874f : 0.886f);
-      ui.textTrackedCentered(x + cw * 0.5f, y0 + 27, SHORT[i], PXS(9.0f), 1.0f, 0.443f, 0.502f, 0.549f);
+      ui.textTrackedCentered(x + cw * 0.5f, y0 + 27, SHORT[i], PXS(i >= 4 ? 6.5f : 7.5f), 0.3f, 0.443f, 0.502f, 0.549f);
       snprintf(buf, sizeof buf, "%d keys", DIFFS[i].keys);
       ui.textTrackedCentered(x + cw * 0.5f, y0 + 43, buf, PXS(9.0f), 1.0f, AMB_R, AMB_G, AMB_B);
     }
@@ -3532,10 +3555,18 @@ void Game::drawScreenState(float W, float H){
     // .diffMeta chips
     {
       const Diff& d2 = DIFFS[diffSel];
-      char v[5][24]; const char* lab[5] = { "KEYS", "HUNTERS", "ITS SPEED", "ITS HEARING", "ITS SIGHT" };
+      char v[5][24]; const char* lab[5] = { "KEYS", "HUNTERS", "FASTEST", "ITS HEARING", "ITS SIGHT" };
       snprintf(v[0], 24, "%d", d2.keys);
-      snprintf(v[1], 24, "%d", d2.monsters);
-      if(d2.monsters) snprintf(v[2], 24, "%.1f m/s", d2.chase); else snprintf(v[2], 24, "none");
+      snprintf(v[1], 24, "%d", (int)std::strlen(d2.roster));
+      if(d2.monsters){
+        // the fastest hunter in the roster, not the difficulty's base speed
+        float fast = 0.0f;
+        for(const char* r = d2.roster; *r; r++){
+          float mul = (*r == 'S') ? 0.60f : (*r == 'K' ? 0.95f : 1.08f);
+          fast = std::max(fast, d2.chase * mul);
+        }
+        snprintf(v[2], 24, "%.1f m/s", fast);
+      } else snprintf(v[2], 24, "none");
       if(d2.monsters) snprintf(v[3], 24, "%.0f%%", d2.hear * 100.0f); else snprintf(v[3], 24, "-");
       if(d2.monsters) snprintf(v[4], 24, "%d m", (int)d2.vision); else snprintf(v[4], 24, "-");
       float chipW = 104, cgap = 12, ctotal = 5 * chipW + 4 * cgap, cx0 = (W - ctotal) * 0.5f;
@@ -3801,13 +3832,29 @@ void Game::startRun(bool keepMaze){
   }
   doorOpen = false;
   monsters.clear();
-  for(int i = 0; i < d.monsters && i < (int)maze.monsterCells.size(); i++){
+  for(int i = 0; d.roster[i] && i < (int)maze.monsterCells.size(); i++){
     int c = maze.monsterCells[i];
     Monster mn;
+    char ch = d.roster[i];
+    mn.kind = (ch == 'B') ? KIND_BAT : (ch == 'K' ? KIND_SKEL : KIND_SLIME);
+    // each kind has its own body and its own senses on top of the difficulty's numbers
+    if(mn.kind == KIND_SLIME){ mn.speedMul = 0.60f; mn.visionMul = 0.85f; mn.loseMul = 1.0f; }
+    else if(mn.kind == KIND_SKEL){ mn.speedMul = 0.95f; mn.visionMul = 0.75f; mn.loseMul = 0.30f; }
+    else { mn.speedMul = 1.08f; mn.visionMul = 1.00f; mn.loseMul = 1.00f; }
     mn.x = (c % maze.W + 0.5f) * CELL;
     mn.z = (c / maze.W + 0.5f) * CELL;
-    mn.speed = d.patrol;
+    mn.speed = d.patrol * mn.speedMul;
     monsters.push_back(mn);
+  }
+  {
+    // a trace of the roster as it was actually spawned, not as the table reads
+    char rb[256]; int off = 0;
+    for(size_t i = 0; i < monsters.size() && off < 200; i++){
+      const Monster& mn = monsters[i];
+      off += snprintf(rb + off, sizeof rb - off, "%s%s %.2f/%.2f m/s", i ? ", " : "",
+                      KIND_NAME[mn.kind], d.patrol * mn.speedMul, d.chase * mn.speedMul);
+    }
+    fprintf(stderr, "hunters: %d [%s]\n", (int)monsters.size(), monsters.empty() ? "none" : rb);
   }
   // vents are gone: nothing is placed, so there is nowhere to hide and no vent encounter
   vents.clear();
@@ -5840,8 +5887,103 @@ int gameRun(Platform* p, int argc, char** argv){
         }
         if(g.state == 4 || g.state == 5){ caughtAt = (i + 1) * 0.05f; break; }
       }
-      fprintf(stderr, "  %-9s hunters=%d caughtAfter=%.1f s nearestStart=%.1f m nearest20s=%.1f m hunterMetres20s=%.1f m\n",
-              DIFFS[d].label, n, caughtAt, nearest0, nearest20, hunterMetres);
+      // the roster, the kinds as spawned, and the measured walking speed of each one
+      fprintf(stderr, "  %-9s hunters=%d caughtAfter=%.1f s nearestStart=%.1f m nearest20s=%.1f m hunterMetres20s=%.1f m roster=%s\n",
+              DIFFS[d].label, n, caughtAt, nearest0, nearest20, hunterMetres, DIFFS[d].roster);
+      for(size_t k = 0; k < g.monsters.size(); k++){
+        const Monster& mn = g.monsters[k];
+        float m = std::sqrt((mn.x - px0[k]) * (mn.x - px0[k]) + (mn.z - pz0[k]) * (mn.z - pz0[k]));
+        fprintf(stderr, "    hunter %d %-8s patrol %.2f m/s chase %.2f m/s sight %.1f m gave up after %.2f s no sight | walked %.2f m in 20 s\n",
+                (int)k, KIND_NAME[mn.kind], DIFFS[d].patrol * mn.speedMul, DIFFS[d].chase * mn.speedMul,
+                DIFFS[d].vision * mn.visionMul, DIFFS[d].loseSight * mn.loseMul, m);
+      }
+    }
+    // the bat and the still crouch: same bat, same cell, crouched first and then standing
+    {
+      auto batTest = [&](bool crouched, const char* what) -> void {
+        g.diffSel = 5;                           // HELL: two bats in the roster
+        g.buildWorld(733); g.startRun(true); g.loadT = 0.0f;
+        Monster* bat = nullptr;
+        for(auto& mn : g.monsters) if(mn.kind == KIND_BAT){ bat = &mn; break; }
+        if(!bat){ fprintf(stderr, "bat-crouch: no bat on HELL\n"); return; }
+        for(int k = 0; k < 512; k++) p->in.down[k] = false;
+        for(int k = 0; k < 3; k++) p->in.mousePressed[k] = false;
+        // crouched: the key held and the flag set, because this harness steps updateGame only
+        if(crouched){ p->in.down[g.st.keys[A_CROUCH]] = true; g.crouching = true; }
+        int bcx = (int)(bat->x / CELL), bcz = (int)(bat->z / CELL);
+        int px = -1, pz = -1;
+        for(int rad = 2; rad <= 6 && px < 0; rad++)
+          for(int dz = -rad; dz <= rad && px < 0; dz++)
+            for(int dx = -rad; dx <= rad && px < 0; dx++){
+              int cx2 = bcx + dx, cz2 = bcz + dz;
+              if(cx2 < 1 || cz2 < 1 || cx2 >= g.maze.W - 1 || cz2 >= g.maze.H - 1) continue;
+              if(g.maze.isWall(cx2, cz2)) continue;
+              if(!losClear(g.maze, cx2, cz2, bcx, bcz)) continue;
+              px = cx2; pz = cz2;
+            }
+        if(px < 0){ fprintf(stderr, "bat-crouch: no cell with line of sight\n"); return; }
+        g.pos = Vec3((px + 0.5f) * CELL, crouched ? 1.05f : 1.62f, (pz + 0.5f) * CELL);
+        g.eyeY = crouched ? 1.05f : 1.62f; g.hidden = false; g.enc.active = false;
+        g.prevPX = g.pos.x; g.prevPZ = g.pos.z;   // the teleport must not read as running
+        float dist = std::sqrt((bat->x - g.pos.x) * (bat->x - g.pos.x) + (bat->z - g.pos.z) * (bat->z - g.pos.z));
+        bat->path.clear(); bat->pathI = 0; bat->goalX = bat->goalZ = -1; bat->pauseT = 999.0f; bat->state = 0;
+        float tSaw = -1.0f;
+        for(int i = 0; i < 100; i++){             // 5 s, standing or crouched on the same spot
+          g.updateGame(0.05f);
+          if(bat->state == 1){ tSaw = (i + 1) * 0.05f; break; }
+        }
+        fprintf(stderr, "bat-crouch: bat at %.1f m, %s (crouch flag %d, player speed %.2f m/s) -> saw you: %s%.2f s, sight range %.1f m\n",
+                dist, what, g.crouching ? 1 : 0, g.playerSpd,
+                tSaw >= 0.0f ? "YES after " : "no, held for ", tSaw >= 0.0f ? tSaw : 5.0f,
+                DIFFS[5].vision * bat->visionMul);
+      };
+      batTest(true, "crouched and still for 5.0 s");
+      batTest(false, "standing");
+    }
+    // the corner: see the player, then break line of sight and time how long it keeps chasing
+    {
+      auto cornerTest = [&](int kind) -> void {
+        g.diffSel = 5;
+        g.buildWorld(733); g.startRun(true); g.loadT = 0.0f;
+        Monster* m = nullptr;
+        for(auto& mn : g.monsters) if(mn.kind == kind){ m = &mn; break; }
+        if(!m){ fprintf(stderr, "corner: no %s on HELL\n", KIND_NAME[kind]); return; }
+        for(int k = 0; k < 512; k++) p->in.down[k] = false;
+        for(int k = 0; k < 3; k++) p->in.mousePressed[k] = false;
+        int mcx = (int)(m->x / CELL), mcz = (int)(m->z / CELL);
+        int seenX = -1, seenZ = -1, hideX = -1, hideZ = -1;
+        for(int dz = -7; dz <= 7; dz++) for(int dx = -7; dx <= 7; dx++){
+          int cx2 = mcx + dx, cz2 = mcz + dz;
+          if(cx2 < 1 || cz2 < 1 || cx2 >= g.maze.W - 1 || cz2 >= g.maze.H - 1) continue;
+          if(g.maze.isWall(cx2, cz2)) continue;
+          float dd = std::sqrt((float)(dx * dx + dz * dz)) * CELL;
+          if(dd < 2.0f || dd > 6.0f) continue;
+          bool los = losClear(g.maze, cx2, cz2, mcx, mcz);
+          if(los && seenX < 0){ seenX = cx2; seenZ = cz2; }
+          if(!los && hideX < 0 && seenX >= 0){ hideX = cx2; hideZ = cz2; }
+        }
+        if(seenX < 0 || hideX < 0){ fprintf(stderr, "corner: no open/blocked pair for %s\n", KIND_NAME[kind]); return; }
+        g.pos = Vec3((seenX + 0.5f) * CELL, 1.62f, (seenZ + 0.5f) * CELL);
+        g.prevPX = g.pos.x; g.prevPZ = g.pos.z; g.eyeY = 1.62f; g.hidden = false; g.enc.active = false;
+        m->pauseT = 999.0f; m->path.clear(); m->pathI = 0; m->goalX = m->goalZ = -1; m->state = 0;
+        float tSee = -1.0f;
+        for(int i = 0; i < 60; i++){ g.updateGame(0.05f); if(m->state == 1){ tSee = (i + 1) * 0.05f; break; } }
+        if(tSee < 0.0f){ fprintf(stderr, "corner: %s never saw you in the open\n", KIND_NAME[kind]); return; }
+        // step round the corner: same hunter, player now out of sight
+        g.pos = Vec3((hideX + 0.5f) * CELL, 1.62f, (hideZ + 0.5f) * CELL);
+        g.prevPX = g.pos.x; g.prevPZ = g.pos.z;
+        m->speedMul = 0.0f;      // held still, so this times the give-up alone and not a re-sighting
+        float tGiveUp = -1.0f;
+        for(int i = 0; i < 400; i++){                 // 20 s
+          g.updateGame(0.05f);
+          if(m->state != 1){ tGiveUp = (i + 1) * 0.05f; break; }
+        }
+        fprintf(stderr, "corner: %-8s saw you in %.2f s, then out of sight (hunter held still) it stopped chasing after %s%.2f s (state %d)\n",
+                KIND_NAME[kind], tSee, tGiveUp >= 0.0f ? "" : "more than 20.00 s, ", tGiveUp >= 0.0f ? tGiveUp : 20.0f, m->state);
+      };
+      cornerTest(KIND_SKEL);
+      cornerTest(KIND_BAT);
+      cornerTest(KIND_SLIME);
     }
     return 0;
   }
