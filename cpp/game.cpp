@@ -665,7 +665,7 @@ struct Game {
   unsigned long long netBuildHash = 0;
   float netSeenRemoteTravelled = 0.0f;
   float netLastSeenX = -1e9f, netLastSeenZ = -1e9f, netMyTravelled = 0.0f;
-  int netUsesSent = 0, netUsesOk = 0, netUsesRefused = 0, netGrants = 0, netCaught = 0;
+  int netUsesSent = 0, netUsesOk = 0, netUsesRefused = 0, netGrants = 0, netCaught = 0, netBlinded = 0, netCans = 0;
   bool netCaughtFlag = false;
   unsigned long long netWorldHash();
   unsigned long long netItemHash();
@@ -1153,6 +1153,14 @@ static unsigned long long netHashBytes(unsigned long long h, const void* d, size
 }
 
 void Game::updatePlayer(float dt){
+  // in a session the client asks the host to change the world; it never does it itself
+  auto netAsk = [&](unsigned kind, unsigned idx){
+    if(!g_netCli || !netIsClient) return;
+    std::vector<unsigned char> b;
+    netPut8(b, NET_C_USE); netPut8(b, kind); netPut32(b, idx);
+    g_netCli->send(b.data(), b.size());
+    netUsesSent++;
+  };
   // speeds match the web build: crouch 1.7, walk 3.3, run 5.6
   const float speed = 3.3f, sprint = 5.6f, crouchSpeed = 1.7f;
   bool dFwd = st.down(p->in.down, p->in.mouse, A_FWD), dBack = st.down(p->in.down, p->in.mouse, A_BACK);
@@ -1213,8 +1221,9 @@ void Game::updatePlayer(float dt){
     inv[invSel] = -1;
     canCooldown = 0.9f;
     if(it == IT_BATTERY){ battery = clampf(battery + 0.5f, 0.0f, 1.0f); toast("CHARGE TOPPED UP"); }
-    else if(it == IT_ENERGY){ boostT = 60.0f; toast("ENERGY CAN: ONE MINUTE"); }
-    else if(it == IT_FLASH){ useUltraFlash(); }
+    else if(it == IT_ENERGY){ boostT = 60.0f; toast("ENERGY CAN: ONE MINUTE"); }   // his own legs, nobody else's business
+    else if(it == IT_FLASH){ if(netIsClient) netAsk(4, 0); else useUltraFlash(); }
+    else if(it == IT_BOTTLE && netIsClient){ netAsk(5, 0); }
     else if(it == IT_BOTTLE){
       float cp = std::cos(pitch);
       float fx = -std::sin(yaw) * cp, fy = std::sin(pitch), fz = -std::cos(yaw) * cp;
@@ -1224,6 +1233,7 @@ void Game::updatePlayer(float dt){
       cans.push_back(c);
       toast("BOTTLE THROWN");
     }
+    else if(it == IT_TIMER && netIsClient){ netAsk(6, 0); }
     else if(it == IT_TIMER){
       Can c; c.kind = 2; c.fuse = 30.0f;
       c.x = pos.x; c.z = pos.z; c.y = 0.07f; c.landed = true; c.t = 0.0f;
@@ -1423,14 +1433,7 @@ void Game::updatePlayer(float dt){
     }
   }
   bool interactNow = st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT);
-  // in a session the client asks the host to change the world; it never does it itself
-  auto netAsk = [&](unsigned kind, unsigned idx){
-    if(!g_netCli || !netIsClient) return;
-    std::vector<unsigned char> b;
-    netPut8(b, NET_C_USE); netPut8(b, kind); netPut32(b, idx);
-    g_netCli->send(b.data(), b.size());
-    netUsesSent++;
-  };
+
   if(interactNow && hidden && !enc.active){
     // slide back out from under it: the same noise as going in, and he is on his feet in the open
     hidden = false;
@@ -1759,6 +1762,36 @@ void Game::netStep(float dt){
                 g_netSrv->send(ci, g.data(), g.size()); netGrants++;
               }
             } else why = "drawer already empty or out of range";
+          } else if(kind == 4){
+            // ultra flash: blind every hunter near the player who used it
+            int hit = 0;
+            for(auto& mn : monsters){
+              float mdx = mn.x - rp->x, mdz = mn.z - rp->z;
+              if(mdx * mdx + mdz * mdz < 18.0f * 18.0f){
+                mn.blindT = 5.0f; mn.state = 3; mn.unseenT = 0.0f; mn.searchT = 0.0f;
+                mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1; mn.listenT = 0.0f; mn.pauseT = 0.0f;
+                hit++;
+              }
+            }
+            flashT = flashDur; audio.flashBurst();
+            netBlinded += hit;
+            ok = true;
+            fprintf(stderr, "net: flash from player %d blinded %d hunter(s)\n", rp->id, hit);
+          } else if(kind == 5 || kind == 6){
+            // a thrown bottle or a set egg timer: the noise it makes is the host's to place
+            Can cn;
+            cn.kind = (kind == 5) ? 1 : 2;
+            if(kind == 5){
+              float cp = std::cos(-0.1f);
+              float fx = -std::sin(rp->yaw) * cp, fz = -std::cos(rp->yaw) * cp;
+              cn.x = rp->x + fx * 0.4f; cn.z = rp->z + fz * 0.4f; cn.y = 1.45f;
+              cn.vx = fx * 9.0f; cn.vy = 2.4f; cn.vz = fz * 9.0f;
+            } else {
+              cn.x = rp->x; cn.z = rp->z; cn.y = 0.07f; cn.landed = true; cn.t = 0.0f; cn.fuse = 30.0f;
+            }
+            cans.push_back(cn); netCans++;
+            ok = true;
+            fprintf(stderr, "net: player %d %s\n", rp->id, kind == 5 ? "threw a bottle" : "set an egg timer");
           } else if(kind == 3){
             if(rp->invKeys > 0 && keysTaken < keysNeeded){
               rp->invKeys--; keysTaken++; ok = true;
@@ -3839,7 +3872,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.27", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.28", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -4850,6 +4883,8 @@ int gameRun(Platform* p, int argc, char** argv){
   int netPlace = -1;               // --net-place: test hook, put the joining body beside this drawer
   bool netStageTest = false;       // --net-stage-test: host-side hook, walk the joining body through the test spots
   bool netCatchTest = false;       // --net-catch-test: host-side hook, stand the joining body in front of a hunter
+  bool netEffectTest = false;      // --net-effect-test: the client uses the flash and the bottle
+  float netNearHunter = -1.0f;     // --net-near-hunter DIST: test hook, stand the joining body that far from hunter 0
   int frames = 0;
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false, dangerShot = false;
   bool flashShot = false, verifyFlash = false; float flashAt = 0.30f;
@@ -4906,6 +4941,8 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--net-place") && i + 1 < argc) netPlace = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--net-stage-test")) netStageTest = true;
     else if(!strcmp(argv[i], "--net-catch-test")) netCatchTest = true;
+    else if(!strcmp(argv[i], "--net-effect-test")) netEffectTest = true;
+    else if(!strcmp(argv[i], "--net-near-hunter") && i + 1 < argc) netNearHunter = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--diff") && i + 1 < argc){ g.diffSel = atoi(argv[++i]); diffOverride = g.diffSel; }
     else if(!strcmp(argv[i], "--run")) autorun = true;
@@ -6820,6 +6857,19 @@ int gameRun(Platform* p, int argc, char** argv){
       }
       g.updateGame(1.0f / 60.0f);
       if(g.state != 1 && !g.netCaughtFlag) g.state = 1;         // keep the session running unless the host called a catch
+      static bool nearPlaced = false;
+      if(g.netIsHost && netNearHunter > 0.0f && !nearPlaced && sessFrame >= 150 && !g.remotes.empty() && !g.monsters.empty()){
+        nearPlaced = true;
+        g.remotes[0].x = g.monsters[0].x + netNearHunter; g.remotes[0].z = g.monsters[0].z;
+        fprintf(stderr, "net-near-hunter: player 1 at %.1f m from hunter 0\n", netNearHunter);
+      }
+      if(g.netIsClient && netEffectTest && (sessFrame == 200 || sessFrame == 240)){
+        std::vector<unsigned char> b;
+        netPut8(b, NET_C_USE); netPut8(b, sessFrame == 200 ? 4u : 5u); netPut32(b, 0);
+        if(g_netCli) g_netCli->send(b.data(), b.size());
+        g.netUsesSent++;
+        fprintf(stderr, "net-effect: asking for the %s\n", sessFrame == 200 ? "flash" : "bottle");
+      }
       if(g.netIsHost && netCatchTest && !g.remotes.empty() && !g.monsters.empty() && sessFrame == 400){
         g.remotes[0].x = g.monsters[0].x + 0.3f; g.remotes[0].z = g.monsters[0].z;
         fprintf(stderr, "net-catch: player 1 stood in front of hunter 0 at %.2f,%.2f\n", g.monsters[0].x, g.monsters[0].z);
@@ -6913,7 +6963,7 @@ int gameRun(Platform* p, int argc, char** argv){
               g.maze.W, g.maze.H, g.maze.spawnX, g.maze.spawnZ, (unsigned long long)gridHash(g.maze), g.netItemHash(), g.netMonsterHash());
       int itk = 0; for(auto& q : g.roomItems) if(q.taken) itk++;
       int ktk = 0; for(auto& q : g.keys) if(q.taken) ktk++;
-      fprintf(stderr, "net-session host: state itemsTaken=%d keysInPack=%d lock=%d/%d door=%d uses ok=%d refused=%d grants=%d caught=%d\n", itk, ktk, g.keysTaken, g.keysNeeded, (int)g.doorOpen, g.netUsesOk, g.netUsesRefused, g.netGrants, g.netCaught);
+      fprintf(stderr, "net-session host: state itemsTaken=%d keysInPack=%d lock=%d/%d door=%d uses ok=%d refused=%d grants=%d caught=%d cansSpawned=%d blinded=%d\n", itk, ktk, g.keysTaken, g.keysNeeded, (int)g.doorOpen, g.netUsesOk, g.netUsesRefused, g.netGrants, g.netCaught, g.netCans, g.netBlinded);
       fprintf(stderr, "net-session host: seconds=%.1f welcomed=%d clients=%d snapsSent=%d lastTick=%u hunters=%d items=%d buildHash=%016llx worldHash=%016llx remoteId=%d remotePos=%.2f,%.2f remoteTravelled=%.2f m hostTravelled=%.2f m hostPos=%.2f,%.2f\n",
               netSessionSecs, g.netWelcomed, netSrv.clientCount(), g.netSnapsSent, g.netTick, (int)g.monsters.size(), (int)g.roomItems.size(), g.netBuildHash, wh, rid, rx, rz, g.netRemoteTravelled, g.netMyTravelled, g.pos.x, g.pos.z);
     }
