@@ -37,21 +37,21 @@ if not defined URL (
   goto notunnel
 )
 
-set ADDR=!URL:https://=!
+set WSS=!URL:https://=wss://!
 echo.
-echo  3. YOUR ADDRESS IS:   !ADDR!
+echo  3. YOUR ADDRESS IS:   !WSS!
 echo.
-echo     Send that to your friend. They run join.bat and paste it.
+echo     Send that whole line to your friend. They run join.bat and paste it as it is.
 echo.
 echo  4. checking that the tunnel really reaches this PC...
-MAZEBOUND.exe --net-selftest wss://!ADDR! --room %ROOM% > nul 2>&1
+MAZEBOUND.exe --net-selftest !WSS! --room %ROOM% > nul 2>&1
 
 findstr /c:"SELFTEST OK" selftest.txt >nul 2>&1
 if errorlevel 1 goto selftestfailed
 
 echo.
 echo  TUNNEL OK - a second copy of the game reached this host through Cloudflare.
-echo  TUNNEL OK url=!ADDR!>> selftest.txt
+echo  TUNNEL OK url=!WSS!>> selftest.txt
 goto playing
 
 :selftestfailed
