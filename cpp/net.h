@@ -1,0 +1,660 @@
+// WebSocket transport for MAZEBOUND: a server and a client, one thread, polled from the game loop.
+//
+// No TLS in here on purpose. Behind Cloudflare Tunnel the public side is wss:// and cloudflared
+// forwards plain ws:// to 127.0.0.1, so the game only ever speaks plain WebSocket. Direct-IP play
+// on a LAN is plain ws:// too.
+//
+// Everything is non-blocking: a socket that cannot take more bytes right now is left alone until
+// the next frame, and an outbound queue that is full drops its oldest message instead of blocking
+// the loop. That is what keeps a slow or stalled client from costing the host a frame.
+#pragma once
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cstdint>
+#include <string>
+#include <vector>
+#include <chrono>
+
+// On Windows the socket API is declared by hand, on purpose, exactly like src/crashlog.h does it:
+// pulling in <winsock2.h> drags in <windows.h>, which defines near, far, IN, OUT, small and NEAR as
+// macros, and the game uses every one of those as a variable name. These are the only calls and
+// constants this file needs, and their ABI is stable.
+#ifdef _WIN32
+typedef unsigned long long net_sock;
+static const net_sock NET_BAD = (net_sock)~(unsigned long long)0;
+extern "C" {
+  __declspec(dllimport) int __stdcall WSAStartup(unsigned short version, void* data);
+  __declspec(dllimport) int __stdcall WSAGetLastError(void);
+  __declspec(dllimport) net_sock __stdcall socket(int af, int type, int proto);
+  __declspec(dllimport) int __stdcall closesocket(net_sock s);
+  __declspec(dllimport) int __stdcall bind(net_sock s, const void* name, int namelen);
+  __declspec(dllimport) int __stdcall listen(net_sock s, int backlog);
+  __declspec(dllimport) net_sock __stdcall accept(net_sock s, void* addr, int* addrlen);
+  __declspec(dllimport) int __stdcall connect(net_sock s, const void* name, int namelen);
+  __declspec(dllimport) int __stdcall send(net_sock s, const char* buf, int len, int flags);
+  __declspec(dllimport) int __stdcall recv(net_sock s, char* buf, int len, int flags);
+  __declspec(dllimport) int __stdcall setsockopt(net_sock s, int level, int name, const char* val, int len);
+  __declspec(dllimport) int __stdcall getsockopt(net_sock s, int level, int name, char* val, int* len);
+  __declspec(dllimport) int __stdcall ioctlsocket(net_sock s, long cmd, unsigned long* argp);
+  struct NetTimeval { long sec; long usec; };
+  struct NetFdSet { unsigned int count; net_sock socks[64]; };
+  __declspec(dllimport) int __stdcall select(int nfds, NetFdSet* rd, NetFdSet* wr, NetFdSet* ex, const NetTimeval* tv);
+}
+#define NET_AF_INET 2
+#define NET_SOCK_STREAM 1
+#define NET_IPPROTO_TCP 6
+#define NET_SOL_SOCKET 0xffff
+#define NET_SO_REUSEADDR 4
+#define NET_SO_SNDBUF 0x1001
+#define NET_SO_ERROR 0x1007
+#define NET_TCP_NODELAY 1
+#define NET_FIONBIO 0x8004667Eu
+#define NET_INADDR_ANY 0u
+static inline void netCloseSock(net_sock s){ if(s != NET_BAD) closesocket(s); }
+static inline bool netWouldBlock(){
+  int e = WSAGetLastError();
+  return e == 10035 || e == 10036 || e == 10022;      // WSAEWOULDBLOCK, WSAEINPROGRESS, WSAEINVAL
+}
+#else
+  #include <sys/types.h>
+  #include <sys/socket.h>
+  #include <netinet/in.h>
+  #include <netinet/tcp.h>
+  #include <arpa/inet.h>
+  #include <unistd.h>
+  #include <fcntl.h>
+  #include <errno.h>
+typedef int net_sock;
+static const net_sock NET_BAD = -1;
+#define NET_AF_INET AF_INET
+#define NET_SOCK_STREAM SOCK_STREAM
+#define NET_IPPROTO_TCP IPPROTO_TCP
+#define NET_SOL_SOCKET SOL_SOCKET
+#define NET_SO_REUSEADDR SO_REUSEADDR
+#define NET_SO_SNDBUF SO_SNDBUF
+#define NET_SO_ERROR SO_ERROR
+#define NET_TCP_NODELAY TCP_NODELAY
+#define NET_FIONBIO FIONBIO
+#define NET_INADDR_ANY INADDR_ANY
+static inline void netCloseSock(net_sock s){ if(s >= 0) ::close(s); }
+static inline bool netWouldBlock(){ return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINPROGRESS; }
+#endif
+
+// one IPv4 address in the layout sockaddr_in uses, so no header types are needed
+struct NetAddr { unsigned short family; unsigned short port; unsigned int addr; char zero[8]; };
+#ifdef _WIN32
+  #define NET_CAST_ADDR(a) ((const void*)(a))
+  #define NET_CAST_ADDR_MUT(a) ((void*)(a))
+#else
+  #define NET_CAST_ADDR(a) ((const sockaddr*)(a))
+  #define NET_CAST_ADDR_MUT(a) ((sockaddr*)(a))
+#endif
+
+static inline unsigned short netSwap16(unsigned short v){ return (unsigned short)((v >> 8) | (v << 8)); }
+
+// "a.b.c.d" in host order, or 0 for anything unparseable
+static unsigned int netParseIp(const char* s){
+  unsigned int parts[4] = { 0, 0, 0, 0 };
+  int n = 0;
+  const char* p = s;
+  while(*p && n < 4){
+    unsigned int v = 0;
+    int digits = 0;
+    while(*p >= '0' && *p <= '9'){ v = v * 10u + (unsigned int)(*p - '0'); p++; digits++; }
+    if(!digits) return 0;
+    parts[n++] = v;
+    if(*p == '.'){ p++; continue; }
+    break;
+  }
+  if(n != 4) return 0;
+  for(int i = 0; i < 4; i++) if(parts[i] > 255u) return 0;
+  return (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
+}
+
+static void netFillAddr(NetAddr& a, unsigned int ipHostOrder, int port){
+  std::memset(&a, 0, sizeof a);
+  a.family = (unsigned short)NET_AF_INET;
+  a.port = netSwap16((unsigned short)port);
+  unsigned int h = ipHostOrder;
+  a.addr = ((h & 0xFFu) << 24) | ((h & 0xFF00u) << 8) | ((h >> 8) & 0xFF00u) | ((h >> 24) & 0xFFu);   // to network order
+}
+
+static inline double netNow(){
+  using namespace std::chrono;
+  return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+static bool netInit(){
+  static bool done = false;
+  if(done) return true;
+#ifdef _WIN32
+  char wsa[512];                                   // WSADATA, 398 bytes, declared by hand
+  std::memset(wsa, 0, sizeof wsa);
+  if(WSAStartup((unsigned short)0x0202, wsa) != 0) return false;
+#endif
+  done = true;
+  return true;
+}
+
+// ---------------------------------------------------------------- SHA-1 (RFC 6455 handshake)
+struct NetSha1 {
+  uint32_t h[5] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u };
+  static uint32_t rol(uint32_t v, int b){ return (v << b) | (v >> (32 - b)); }
+  void block(const unsigned char* p){
+    uint32_t w[80];
+    for(int i = 0; i < 16; i++)
+      w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) | ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
+    for(int i = 16; i < 80; i++) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for(int i = 0; i < 80; i++){
+      uint32_t f, k;
+      if(i < 20){ f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+      else if(i < 40){ f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+      else if(i < 60){ f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+      else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+      uint32_t t = rol(a, 5) + f + e + k + w[i];
+      e = d; d = c; c = rol(b, 30); b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+  }
+  void digest(const void* data, size_t n, unsigned char out[20]){
+    const unsigned char* p = (const unsigned char*)data;
+    size_t full = n / 64;
+    for(size_t i = 0; i < full; i++) block(p + i * 64);
+    unsigned char tail[128];
+    size_t rest = n - full * 64;
+    std::memcpy(tail, p + full * 64, rest);
+    tail[rest] = 0x80;
+    size_t padLen = (rest + 1 + 8 <= 64) ? 64 : 128;
+    std::memset(tail + rest + 1, 0, padLen - rest - 1 - 8);
+    uint64_t bits = (uint64_t)n * 8u;
+    for(int i = 0; i < 8; i++) tail[padLen - 1 - i] = (unsigned char)(bits >> (i * 8));
+    for(size_t i = 0; i < padLen; i += 64) block(tail + i);
+    for(int i = 0; i < 5; i++){
+      out[i * 4] = (unsigned char)(h[i] >> 24);
+      out[i * 4 + 1] = (unsigned char)(h[i] >> 16);
+      out[i * 4 + 2] = (unsigned char)(h[i] >> 8);
+      out[i * 4 + 3] = (unsigned char)h[i];
+    }
+  }
+};
+
+static std::string netBase64(const unsigned char* p, size_t n){
+  static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string o;
+  o.reserve((n + 2) / 3 * 4);
+  size_t i = 0;
+  for(; i + 2 < n; i += 3){
+    uint32_t v = ((uint32_t)p[i] << 16) | ((uint32_t)p[i + 1] << 8) | p[i + 2];
+    o.push_back(T[(v >> 18) & 63]); o.push_back(T[(v >> 12) & 63]);
+    o.push_back(T[(v >> 6) & 63]); o.push_back(T[v & 63]);
+  }
+  if(i + 1 == n){
+    uint32_t v = (uint32_t)p[i] << 16;
+    o.push_back(T[(v >> 18) & 63]); o.push_back(T[(v >> 12) & 63]); o += "==";
+  } else if(i + 2 == n){
+    uint32_t v = ((uint32_t)p[i] << 16) | ((uint32_t)p[i + 1] << 8);
+    o.push_back(T[(v >> 18) & 63]); o.push_back(T[(v >> 12) & 63]); o.push_back(T[(v >> 6) & 63]); o += "=";
+  }
+  return o;
+}
+
+// the Accept value the server must echo: base64(sha1(key + GUID))
+static std::string netAcceptKey(const std::string& key){
+  const char* GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  std::string k = key + GUID;
+  unsigned char d[20];
+  NetSha1 s; s.digest(k.data(), k.size(), d);
+  return netBase64(d, 20);
+}
+
+// ---------------------------------------------------------------- framing
+// one message out: a single binary frame, masked when a client sends it
+static void netEncode(std::vector<unsigned char>& out, const void* p, size_t n, int opcode, bool mask){
+  out.push_back((unsigned char)(0x80 | (opcode & 0x0f)));
+  unsigned char mb = mask ? 0x80 : 0x00;
+  if(n < 126) out.push_back((unsigned char)(mb | n));
+  else if(n < 65536){
+    out.push_back((unsigned char)(mb | 126));
+    out.push_back((unsigned char)(n >> 8)); out.push_back((unsigned char)(n & 255));
+  } else {
+    out.push_back((unsigned char)(mb | 127));
+    for(int i = 7; i >= 0; i--) out.push_back((unsigned char)((uint64_t)n >> (i * 8)));
+  }
+  const unsigned char* s = (const unsigned char*)p;
+  if(mask){
+    unsigned char k[4];
+    for(int i = 0; i < 4; i++) k[i] = (unsigned char)(rand() & 255);
+    out.insert(out.end(), k, k + 4);
+    size_t base = out.size();
+    out.resize(base + n);
+    for(size_t i = 0; i < n; i++) out[base + i] = (unsigned char)(s[i] ^ k[i & 3]);
+  } else {
+    out.insert(out.end(), s, s + n);
+  }
+}
+
+struct NetFrame { int opcode = 0; bool fin = true; std::vector<unsigned char> payload; };
+
+// parse one frame off the front of b. >0 bytes consumed, 0 = need more, -1 = protocol error
+static int netParseFrame(std::vector<unsigned char>& b, NetFrame& f){
+  if(b.size() < 2) return 0;
+  int op = b[0] & 0x0f;
+  bool fin = (b[0] & 0x80) != 0;
+  bool masked = (b[1] & 0x80) != 0;
+  uint64_t len = (uint64_t)(b[1] & 0x7f);
+  size_t off = 2;
+  if(len == 126){
+    if(b.size() < 4) return 0;
+    len = ((uint64_t)b[2] << 8) | (uint64_t)b[3];
+    off = 4;
+  } else if(len == 127){
+    if(b.size() < 10) return 0;
+    len = 0;
+    for(int i = 0; i < 8; i++) len = (len << 8) | (uint64_t)b[2 + i];
+    off = 10;
+  }
+  unsigned char key[4] = { 0, 0, 0, 0 };
+  if(masked){
+    if(b.size() < off + 4) return 0;
+    std::memcpy(key, &b[off], 4);
+    off += 4;
+  }
+  if(len > 4u * 1024u * 1024u) return -1;              // nothing the game sends is this big
+  if(b.size() < off + (size_t)len) return 0;
+  f.opcode = op;
+  f.fin = fin;
+  f.payload.assign(b.begin() + (long)off, b.begin() + (long)(off + (size_t)len));
+  if(masked) for(size_t i = 0; i < f.payload.size(); i++) f.payload[i] = (unsigned char)(f.payload[i] ^ key[i & 3]);
+  return (int)(off + (size_t)len);
+}
+
+static bool netSetNonBlocking(net_sock s){
+#ifdef _WIN32
+  unsigned long on = 1;
+  return ioctlsocket(s, NET_FIONBIO, &on) == 0;
+#else
+  int fl = fcntl(s, F_GETFL, 0);
+  if(fl < 0) return false;
+  return fcntl(s, F_SETFL, fl | O_NONBLOCK) == 0;
+#endif
+}
+
+// is the socket writable right now, and did it fail? used for the non-blocking connect
+static bool netWritable(net_sock fd, bool& failed){
+  failed = false;
+#ifdef _WIN32
+  NetFdSet wf, ef;
+  wf.count = 1; wf.socks[0] = fd;
+  ef.count = 1; ef.socks[0] = fd;
+  NetTimeval tv; tv.sec = 0; tv.usec = 0;
+  int r = select(0, nullptr, &wf, &ef, &tv);
+  if(r <= 0) return false;
+  failed = ef.count > 0;
+  return true;
+#else
+  fd_set wf, ef;
+  FD_ZERO(&wf); FD_ZERO(&ef);
+  FD_SET(fd, &wf); FD_SET(fd, &ef);
+  timeval tv; tv.tv_sec = 0; tv.tv_usec = 0;
+  int r = select(fd + 1, nullptr, &wf, &ef, &tv);
+  if(r <= 0) return false;
+  failed = FD_ISSET(fd, &ef);
+  return true;
+#endif
+}
+
+static void netSetNoDelay(net_sock s){
+  int on = 1;
+  setsockopt(s, NET_IPPROTO_TCP, NET_TCP_NODELAY, (const char*)&on, sizeof on);
+}
+
+// ---------------------------------------------------------------- server
+struct NetServer {
+  static const int MAX_CLIENTS = 4;         // the MVP is two, the ceiling is four
+  static const size_t MAX_QUEUE = 64;       // outbound messages per client before the oldest goes
+  static const size_t MAX_INBOX = 64;       // inbound messages waiting for the game
+
+  struct Conn {
+    net_sock fd = NET_BAD;
+    int id = 0;
+    bool hs = false, dead = false;
+    std::string req;                        // handshake bytes until the upgrade is complete
+    std::vector<unsigned char> in;          // raw bytes waiting to be parsed
+    std::vector<unsigned char> frag;        // a message split over several frames
+    int fragOp = 0;
+    std::vector<std::vector<unsigned char>> outq;   // encoded frames waiting to go out
+    size_t outOff = 0;                              // how far into outq[0] we already sent
+    std::vector<std::vector<unsigned char>> inbox;  // complete messages for the game to drain
+    unsigned long long rxBytes = 0, txBytes = 0, droppedOut = 0, droppedIn = 0;
+    double connectedAt = 0;
+    std::string peer = "-";
+  };
+
+  net_sock lfd = NET_BAD;
+  int port = 0;
+  std::vector<Conn> conns;
+  int nextId = 1;
+  // stats the game prints
+  double lastPollMs = 0.0, worstPollMs = 0.0;
+  unsigned long long accepted = 0, dropped = 0;
+
+  bool listen(int p, bool anyInterface = false){
+    if(!netInit()) return false;
+    closeAll();
+    lfd = socket(NET_AF_INET, NET_SOCK_STREAM, 0);
+    if(lfd == NET_BAD) return false;
+    int on = 1;
+    setsockopt(lfd, NET_SOL_SOCKET, NET_SO_REUSEADDR, (const char*)&on, sizeof on);
+    NetAddr a;
+    // cloudflared connects over loopback; anyInterface is for the two-machine test
+    netFillAddr(a, anyInterface ? NET_INADDR_ANY : 0x7F000001u, p);
+    if(bind(lfd, NET_CAST_ADDR(&a), (int)sizeof a) != 0){ netCloseSock(lfd); lfd = NET_BAD; return false; }
+    if(::listen(lfd, 8) != 0){ netCloseSock(lfd); lfd = NET_BAD; return false; }
+    if(!netSetNonBlocking(lfd)){ netCloseSock(lfd); lfd = NET_BAD; return false; }
+    port = p;
+    return true;
+  }
+
+  bool listening() const { return lfd != NET_BAD; }
+  int clientCount() const {
+    int n = 0;
+    for(const auto& c : conns) if(!c.dead && c.hs) n++;
+    return n;
+  }
+
+  void closeAll(){
+    for(auto& c : conns) netCloseSock(c.fd);
+    conns.clear();
+    netCloseSock(lfd);
+    lfd = NET_BAD;
+  }
+
+  // queue one binary message for client idx; drops the oldest if the queue is full
+  bool send(int idx, const void* p, size_t n){
+    if(idx < 0 || idx >= (int)conns.size()) return false;
+    Conn& c = conns[idx];
+    if(c.dead || !c.hs) return false;
+    if(c.outq.size() >= MAX_QUEUE){
+      // a client that is not draining: throw away the oldest snapshot, never block the loop
+      c.outq.erase(c.outq.begin());
+      if(c.outOff > 0 && !c.outq.empty()) c.outOff = 0;
+      c.droppedOut++;
+      dropped++;
+    }
+    std::vector<unsigned char> f;
+    netEncode(f, p, n, 0x2, false);
+    c.outq.push_back(std::move(f));
+    return true;
+  }
+
+  void kick(int idx){
+    if(idx < 0 || idx >= (int)conns.size()) return;
+    netCloseSock(conns[idx].fd);
+    conns[idx].dead = true;
+  }
+
+  // one pass per frame: accept, read, parse, flush
+  void poll(){
+    double t0 = netNow();
+    if(lfd == NET_BAD) return;
+    // accept everything waiting
+    for(;;){
+      NetAddr ra;
+      int rl = (int)sizeof ra;
+#ifdef _WIN32
+      net_sock s = accept(lfd, &ra, &rl);
+#else
+      net_sock s = accept(lfd, NET_CAST_ADDR_MUT(&ra), (socklen_t*)&rl);
+#endif
+      if(s == NET_BAD) break;
+      if((int)conns.size() >= MAX_CLIENTS){ netCloseSock(s); continue; }
+      if(!netSetNonBlocking(s)){ netCloseSock(s); continue; }
+      netSetNoDelay(s);
+      Conn c;
+      c.fd = s;
+      c.id = nextId++;
+      c.connectedAt = netNow();
+      unsigned char* b = (unsigned char*)&ra.addr;      // network order bytes are already a.b.c.d
+      char ip[32];
+      snprintf(ip, sizeof ip, "%u.%u.%u.%u", (unsigned)b[0], (unsigned)b[1], (unsigned)b[2], (unsigned)b[3]);
+      c.peer = std::string(ip) + ":" + std::to_string((int)netSwap16(ra.port));
+      conns.push_back(std::move(c));
+      accepted++;
+    }
+    // service each connection
+    unsigned char buf[4096];
+    for(auto& c : conns){
+      if(c.dead) continue;
+      // read
+      for(;;){
+        int n = (int)recv(c.fd, (char*)buf, sizeof buf, 0);
+        if(n > 0){
+          c.rxBytes += (unsigned long long)n;
+          if(!c.hs) c.req.append((const char*)buf, (size_t)n);
+          else c.in.insert(c.in.end(), buf, buf + n);
+          if(n < (int)sizeof buf) break;                 // drained for now
+          continue;
+        }
+        if(n == 0){ c.dead = true; break; }              // peer closed
+        if(!netWouldBlock()) c.dead = true;
+        break;
+      }
+      if(c.dead) continue;
+      // handshake
+      if(!c.hs){
+        size_t end = c.req.find("\r\n\r\n");
+        if(end == std::string::npos){
+          if(c.req.size() > 8192) c.dead = true;         // not an HTTP upgrade
+          continue;
+        }
+        std::string key;
+        size_t kp = c.req.find("Sec-WebSocket-Key:");
+        if(kp != std::string::npos){
+          size_t s0 = kp + 18;
+          while(s0 < c.req.size() && (c.req[s0] == ' ' || c.req[s0] == '\t')) s0++;
+          size_t e0 = c.req.find("\r\n", s0);
+          if(e0 != std::string::npos) key = c.req.substr(s0, e0 - s0);
+        }
+        if(key.empty() || c.req.find("Upgrade:") == std::string::npos){ c.dead = true; continue; }
+        std::string resp =
+          "HTTP/1.1 101 Switching Protocols\r\n"
+          "Upgrade: websocket\r\n"
+          "Connection: Upgrade\r\n"
+          "Sec-WebSocket-Accept: " + netAcceptKey(key) + "\r\n\r\n";
+        // a 101 reply is HTTP, not a frame: queue the raw bytes
+        std::vector<unsigned char> f;
+        f.insert(f.end(), resp.begin(), resp.end());
+        c.outq.push_back(std::move(f));
+        c.req.clear();
+        c.hs = true;
+        continue;
+      }
+      // frames
+      int guard = 0;
+      for(;;){
+        NetFrame fr;
+        int used = netParseFrame(c.in, fr);
+        if(used < 0){ c.dead = true; break; }
+        if(used == 0) break;
+        c.in.erase(c.in.begin(), c.in.begin() + used);
+        if(fr.opcode == 0x8){ c.dead = true; break; }               // close
+        if(fr.opcode == 0x9){                                       // ping -> pong
+          std::vector<unsigned char> f;
+          netEncode(f, fr.payload.data(), fr.payload.size(), 0xA, false);
+          c.outq.push_back(std::move(f));
+          continue;
+        }
+        if(fr.opcode == 0xA) continue;                              // pong
+        if(fr.opcode == 0x0){                                       // continuation
+          c.frag.insert(c.frag.end(), fr.payload.begin(), fr.payload.end());
+        } else {
+          c.frag.assign(fr.payload.begin(), fr.payload.end());
+          c.fragOp = fr.opcode;
+        }
+        if(fr.fin){
+          if(c.inbox.size() >= MAX_INBOX){
+            c.inbox.erase(c.inbox.begin());                         // a flooding client loses its oldest
+            c.droppedIn++;
+          }
+          c.inbox.push_back(std::move(c.frag));
+          c.frag.clear();
+          c.fragOp = 0;
+        }
+        if(++guard > 256) break;                                    // never spend a frame parsing
+      }
+      if(c.dead) continue;
+      // flush what we can, leave the rest for the next frame
+      while(!c.outq.empty()){
+        std::vector<unsigned char>& m = c.outq.front();
+        size_t left = m.size() - c.outOff;
+        int n = (int)::send(c.fd, (const char*)m.data() + c.outOff, (int)left, 0);
+        if(n > 0){
+          c.txBytes += (unsigned long long)n;
+          c.outOff += (size_t)n;
+          if(c.outOff >= m.size()){ c.outq.erase(c.outq.begin()); c.outOff = 0; }
+          continue;
+        }
+        if(n == 0) break;
+        if(!netWouldBlock()){ c.dead = true; }
+        break;
+      }
+    }
+    // sweep the dead
+    for(size_t i = conns.size(); i-- > 0;){
+      if(conns[i].dead){
+        netCloseSock(conns[i].fd);
+        conns.erase(conns.begin() + (long)i);
+      }
+    }
+    lastPollMs = (netNow() - t0) * 1000.0;
+    if(lastPollMs > worstPollMs) worstPollMs = lastPollMs;
+  }
+};
+
+// ---------------------------------------------------------------- client
+struct NetClient {
+  net_sock fd = NET_BAD;
+  bool connecting = false, hs = false, open = false, failed = false;
+  std::string req, resp;
+  std::vector<unsigned char> in, frag;
+  std::vector<std::vector<unsigned char>> inbox;
+  std::vector<unsigned char> outq;
+  size_t outOff = 0;
+  std::string status = "idle";
+  double rttMs = 0.0;
+  unsigned long long rxBytes = 0, txBytes = 0;
+
+  bool connectTo(const char* host, int port){
+    if(!netInit()){ status = "winsock init failed"; return false; }
+    close();
+    fd = socket(NET_AF_INET, NET_SOCK_STREAM, 0);
+    if(fd == NET_BAD){ status = "socket failed"; return false; }
+    netSetNoDelay(fd);
+    netSetNonBlocking(fd);
+    unsigned int ip = netParseIp(host);
+    if(ip == 0){ status = "bad address"; netCloseSock(fd); fd = NET_BAD; return false; }
+    NetAddr a;
+    netFillAddr(a, ip, port);
+    int r = ::connect(fd, NET_CAST_ADDR(&a), (int)sizeof a);
+    if(r != 0 && !netWouldBlock()){ status = "connect failed"; netCloseSock(fd); fd = NET_BAD; return false; }
+    connecting = true;
+    status = "connecting";
+    // the handshake goes out once the socket is writable, in poll()
+    unsigned char nonce[16];
+    for(int i = 0; i < 16; i++) nonce[i] = (unsigned char)(rand() & 255);
+    req = "GET / HTTP/1.1\r\nHost: " + std::string(host) + ":" + std::to_string(port) +
+          "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+          "Sec-WebSocket-Key: " + netBase64(nonce, 16) + "\r\n\r\n";
+    return true;
+  }
+
+  void close(){
+    netCloseSock(fd);
+    fd = NET_BAD;
+    connecting = hs = open = false;
+    in.clear(); frag.clear(); outq.clear(); outOff = 0; inbox.clear(); resp.clear();
+    status = "closed";
+  }
+
+  bool send(const void* p, size_t n){
+    if(!open) return false;
+    netEncode(outq, p, n, 0x2, true);       // client frames are masked
+    return true;
+  }
+
+  void poll(){
+    if(fd == NET_BAD) return;
+    unsigned char buf[4096];
+    if(connecting){
+      bool bad = false;
+      if(!netWritable(fd, bad)) return;                 // not done yet, try again next frame
+      if(bad){ failed = true; status = "connect refused"; close(); return; }
+      int err = 0;
+#ifdef _WIN32
+      int el = (int)sizeof err;
+#else
+      socklen_t el = sizeof err;
+#endif
+      getsockopt(fd, NET_SOL_SOCKET, NET_SO_ERROR, (char*)&err, &el);
+      if(err != 0){ failed = true; status = "connect error"; close(); return; }
+      connecting = false;
+      if(::send(fd, req.data(), (int)req.size(), 0) < 0 && !netWouldBlock()){ status = "handshake send failed"; close(); return; }
+      status = "handshaking";
+      return;
+    }
+    for(;;){
+      int n = (int)recv(fd, (char*)buf, sizeof buf, 0);
+      if(n > 0){
+        rxBytes += (unsigned long long)n;
+        if(!hs) resp.append((const char*)buf, (size_t)n);
+        else in.insert(in.end(), buf, buf + n);
+        if(n < (int)sizeof buf) break;
+        continue;
+      }
+      if(n == 0){ status = "peer closed"; close(); return; }
+      if(!netWouldBlock()){ status = "recv error"; close(); return; }
+      break;
+    }
+    if(!hs){
+      size_t end = resp.find("\r\n\r\n");
+      if(end == std::string::npos) return;
+      if(resp.find("101") == std::string::npos){ status = "handshake refused"; close(); return; }
+      hs = open = true;
+      status = "open";
+      return;
+    }
+    int guard = 0;
+    for(;;){
+      NetFrame fr;
+      int used = netParseFrame(in, fr);
+      if(used < 0){ status = "protocol error"; close(); return; }
+      if(used == 0) break;
+      in.erase(in.begin(), in.begin() + used);
+      if(fr.opcode == 0x8){ status = "server closed"; close(); return; }
+      if(fr.opcode == 0x9){
+        netEncode(outq, fr.payload.data(), fr.payload.size(), 0xA, true);
+        continue;
+      }
+      if(fr.opcode == 0xA) continue;
+      if(fr.opcode == 0x0) frag.insert(frag.end(), fr.payload.begin(), fr.payload.end());
+      else frag.assign(fr.payload.begin(), fr.payload.end());
+      if(fr.fin){ inbox.push_back(std::move(frag)); frag.clear(); }
+      if(++guard > 256) break;
+    }
+    while(!outq.empty()){
+      size_t left = outq.size() - outOff;
+      int n = (int)::send(fd, (const char*)outq.data() + outOff, (int)left, 0);
+      if(n > 0){
+        txBytes += (unsigned long long)n;
+        outOff += (size_t)n;
+        if(outOff >= outq.size()){ outq.clear(); outOff = 0; }
+        continue;
+      }
+      if(n == 0) break;
+      if(!netWouldBlock()){ status = "send error"; close(); return; }
+      break;
+    }
+  }
+};

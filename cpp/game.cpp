@@ -11,6 +11,7 @@
 #include "skelmodel.h"
 #include "settings.h"
 #include "stb_image.h"
+#include "net.h"
 #include <glad/gl.h>
 #include <cstdio>
 #include <cstring>
@@ -648,10 +649,32 @@ struct Game {
   int inv[4] = { -1, -1, -1, -1 };
   int invSel = 0;
   struct RoomItem { float x, z, fx, fz; int kind; int type; bool taken; bool open; float openT; };
+  // ---- step 3: host-authoritative replication, two players
+  struct RemotePlayer { int id = 0; float x = 0, z = 0, yaw = 0; unsigned char flags = 0; };
+  bool netIsHost = false, netIsClient = false, netHelloSent = false;
+  int netMyId = 0;
+  unsigned int netWorldSeed = 0;
+  int netWorldDiff = 2;
+  std::string netRoom;
+  std::vector<RemotePlayer> remotes;
+  double netSnapT = 0.0, netInputT = 0.0, netClock = 0.0;
+  unsigned int netTick = 0;
+  int netSnapsSent = 0, netSnapsRecv = 0, netWelcomed = 0;
+  unsigned long long netLastHash = 0;
+  float netRemoteTravelled = 0.0f;
+  unsigned long long netBuildHash = 0;
+  float netSeenRemoteTravelled = 0.0f;
+  float netLastSeenX = -1e9f, netLastSeenZ = -1e9f, netMyTravelled = 0.0f;
+  unsigned long long netWorldHash();
+  unsigned long long netItemHash();
+  unsigned long long netMonsterHash();
+  void netMoveRemote(RemotePlayer& rp, float dt);
+  void netStep(float dt);
+  void netBuildFromHost(unsigned int seed, int diff);
   std::vector<RoomItem> roomItems;
   float roomRegenT[64] = {0};
   int roomLeft[64] = {0};
-  unsigned irng = 987654321u;
+  unsigned irng = 987654321u;      // seeded from runSeed in buildWorld: the world's only generator
   float zoomT = 0.0f, boostT = 0.0f, flashT = 0.0f;
   float flashDur = 1.70f;          // how long the ultra flash burns for, in seconds
   float effFov = 70.0f;
@@ -737,6 +760,8 @@ struct Game {
   void spawnOneRoom(int r);
   void updateRoomItems(float dt);
   float frand(){ irng = irng * 1664525u + 1013904223u; return (float)(irng >> 8) / 16777216.0f; }
+  void seedRng(uint32_t s){ irng = s ? s * 2654435761u + 1u : 1u; }
+  int randi(int n){ if(n <= 0) return 0; int v = (int)(frand() * (float)n); return v < 0 ? 0 : (v >= n ? n - 1 : v); }
   bool seesPoint(float x, float z, float maxDist);
   bool takeRoomItem(int idx);
   bool aimedAtNearestVent(){
@@ -848,6 +873,7 @@ bool Game::solidAt(float x, float z){
 }
 
 void Game::buildWorld(uint32_t seed){
+  seedRng(seed);                     // the whole world comes off runSeed and nothing else
   generateMaze(maze, seed);
   pos = Vec3((maze.spawnX + 0.5f) * CELL, 1.62f, (maze.spawnZ + 0.5f) * CELL);
   yaw = 0; pitch = 0; timeSec = 0; stamina = 1; battery = 1; torchOn = true;
@@ -975,8 +1001,8 @@ void Game::updateAtmosphere(float dt){
   // ambient events: something creaks or drips somewhere in the maze
   ambT -= dt;
   if(ambT <= 0.0f){
-    ambT = 6.0f + ((float)(rand() % 1000) / 1000.0f) * 11.0f;
-    if(rand() % 100 < 55) audio.creak(); else audio.drip();
+    ambT = 6.0f + (frand()) * 11.0f;
+    if(frand() < 0.55f) audio.creak(); else audio.drip();
   }
   // breathing is gone: no breath sound from you, and none from a hunter on the other side
   // of a vent. The cues stay in the mixer so nothing else has to change.
@@ -990,9 +1016,9 @@ void Game::updateAtmosphere(float dt){
     if(m.y < 0.25f) m.y = 2.7f;
     float ddx = m.x - pos.x, ddz = m.z - pos.z;
     if(ddx * ddx + ddz * ddz > 81.0f){
-      m.x = pos.x + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 10.0f;
-      m.z = pos.z + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 10.0f;
-      m.y = 0.4f + ((float)(rand() % 1000) / 1000.0f) * 2.2f;
+      m.x = pos.x + (frand() - 0.5f) * 10.0f;
+      m.z = pos.z + (frand() - 0.5f) * 10.0f;
+      m.y = 0.4f + (frand()) * 2.2f;
     }
   }
   while(!toasts.empty() && toasts.front().t > 3.2f) toasts.erase(toasts.begin());
@@ -1010,8 +1036,8 @@ void Game::emitNoise(float x, float z, float radius){
     if(dist > effective) continue;
     // a close noise is pinpointed, a distant one is only a guess
     float err = dist < 4.0f ? 0.3f : clampf(dist * 0.10f, 0.0f, 3.0f);
-    float rx = ((float)(rand() % 1000) / 1000.0f * 2.0f - 1.0f) * err;
-    float rz = ((float)(rand() % 1000) / 1000.0f * 2.0f - 1.0f) * err;
+    float rx = (frand() * 2.0f - 1.0f) * err;
+    float rz = (frand() * 2.0f - 1.0f) * err;
     int tx = (int)((x + rx) / CELL), tz = (int)((z + rz) / CELL);
     if(maze.isWall(tx, tz)){ tx = (int)(mn.x / CELL); tz = (int)(mn.z / CELL); }
     mn.lastSeenX = (tx + 0.5f) * CELL;
@@ -1529,10 +1555,10 @@ void Game::updateEncounter(float dt){
   if(enc.phaseT <= 0.0f){
     if(!enc.listening){
       enc.listening = true;
-      enc.phaseT = 2.0f + ((float)(rand() % 1000) / 1000.0f) * 1.4f + enc.t / enc.total * 1.5f;
+      enc.phaseT = 2.0f + (frand()) * 1.4f + enc.t / enc.total * 1.5f;
     } else {
       enc.listening = false;
-      float base = 2.0f + ((float)(rand() % 1000) / 1000.0f) * 1.4f - enc.t / enc.total * 1.6f;
+      float base = 2.0f + (frand()) * 1.4f - enc.t / enc.total * 1.6f;
       enc.phaseT = std::max(1.1f, base);
     }
   }
@@ -1560,8 +1586,8 @@ void Game::updateEncounter(float dt){
     // it loses interest and shuffles off to the far side of the maze
     for(auto& mn : monsters){
       mn.state = 0; mn.pauseT = 4.0f;
-      int tx = 1 + rand() % (maze.W - 2), tz = 1 + rand() % (maze.H - 2);
-      for(int tries = 0; tries < 200 && maze.isWall(tx, tz); tries++){ tx = 1 + rand() % (maze.W - 2); tz = 1 + rand() % (maze.H - 2); }
+      int tx = 1 + randi(maze.W - 2), tz = 1 + randi(maze.H - 2);
+      for(int tries = 0; tries < 200 && maze.isWall(tx, tz); tries++){ tx = 1 + randi(maze.W - 2); tz = 1 + randi(maze.H - 2); }
       bfsPath(maze, (int)(mn.x / CELL), (int)(mn.z / CELL), tx, tz, mn.path);
       mn.pathI = 0;
     }
@@ -1569,7 +1595,242 @@ void Game::updateEncounter(float dt){
   }
 }
 
+
+static NetServer* g_netSrv = nullptr;
+static NetClient* g_netCli = nullptr;
+
+// ---------------------------------------------------------------- step 3 wire format
+// every message is one WebSocket binary frame, first byte is the type
+enum { NET_C_HELLO = 1, NET_H_WELCOME = 2, NET_C_INPUT = 3, NET_H_SNAP = 4, NET_H_BYE = 5 };
+static const int NET_PROTO = 1;
+
+static void netPut8(std::vector<unsigned char>& b, unsigned v){ b.push_back((unsigned char)(v & 255)); }
+static void netPut32(std::vector<unsigned char>& b, unsigned v){ for(int i = 0; i < 4; i++) b.push_back((unsigned char)((v >> (i * 8)) & 255)); }
+static void netPutF(std::vector<unsigned char>& b, float v){ unsigned u; std::memcpy(&u, &v, 4); netPut32(b, u); }
+struct NetReader {
+  const unsigned char* p; size_t n, i = 0; bool bad = false;
+  NetReader(const std::vector<unsigned char>& v){ p = v.data(); n = v.size(); }
+  unsigned u8(){ if(i + 1 > n){ bad = true; return 0; } return p[i++]; }
+  unsigned u32(){ if(i + 4 > n){ bad = true; return 0; } unsigned v = 0; for(int k = 0; k < 4; k++) v |= ((unsigned)p[i + k]) << (k * 8); i += 4; return v; }
+  float f32(){ unsigned u = u32(); float v; std::memcpy(&v, &u, 4); return v; }
+};
+static unsigned long long netHashBytes(unsigned long long h, const void* d, size_t n){
+  const unsigned char* p = (const unsigned char*)d;
+  for(size_t i = 0; i < n; i++){ h ^= p[i]; h *= 1099511628211ull; }
+  return h;
+}
+
+void Game::netBuildFromHost(unsigned int seed, int diff){
+  netWorldSeed = seed;
+  netWorldDiff = diff;
+  diffSel = diff;
+  runSeed = seed;
+  buildWorld(seed);                 // same generator, same seed, same maze and same loot
+  startRun(true);
+  loadT = 0.0f;
+  state = 1;                        // welcomed means the host's run is the one being played
+  netBuildHash = netWorldHash();
+}
+
+unsigned long long Game::netWorldHash(){
+  unsigned long long h = 1469598103934665603ull;
+  h = netHashBytes(h, maze.grid.data(), maze.grid.size());
+  for(auto& r : roomItems){ float v[2] = { r.x, r.z }; h = netHashBytes(h, v, sizeof v); }
+  return h;
+}
+
+unsigned long long Game::netItemHash(){
+  unsigned long long h = 1469598103934665603ull;
+  for(auto& r : roomItems){ float v[4] = { r.x, r.z, (float)r.kind, (float)r.type }; h = netHashBytes(h, v, sizeof v); }
+  return h;
+}
+unsigned long long Game::netMonsterHash(){
+  unsigned long long h = 1469598103934665603ull;
+  for(auto& m : monsters){ float v[3] = { m.x, m.z, (float)m.kind }; h = netHashBytes(h, v, sizeof v); }
+  return h;
+}
+
+// the host is the only one that moves a body: the same wall collision the local player uses
+void Game::netMoveRemote(RemotePlayer& rp, float dt){
+  float sp = (rp.flags & 16) ? 1.7f : ((rp.flags & 32) ? 5.6f : 3.3f);
+  float fw = ((rp.flags & 1) ? 1.0f : 0.0f) - ((rp.flags & 2) ? 1.0f : 0.0f);
+  float stf = ((rp.flags & 8) ? 1.0f : 0.0f) - ((rp.flags & 4) ? 1.0f : 0.0f);
+  if(fw == 0.0f && stf == 0.0f) return;
+  float sy = std::sin(rp.yaw), cy = std::cos(rp.yaw);
+  float vx = (-sy * fw + cy * stf) * sp * dt;
+  float vz = (-cy * fw - sy * stf) * sp * dt;
+  float ox = rp.x, oz = rp.z;
+  if(!solidAt(rp.x + vx + (vx > 0 ? PLAYER_R : -PLAYER_R), rp.z)) rp.x += vx;
+  if(!solidAt(rp.x, rp.z + vz + (vz > 0 ? PLAYER_R : -PLAYER_R))) rp.z += vz;
+  netRemoteTravelled += std::sqrt((rp.x - ox) * (rp.x - ox) + (rp.z - oz) * (rp.z - oz));
+}
+
+void Game::netStep(float dt){
+  netClock += dt;
+  // ---------- host: take input from clients, send one snapshot at 20 Hz
+  if(netIsHost && g_netSrv && g_netSrv->listening()){
+    for(auto& c : g_netSrv->conns){
+      while(!c.inbox.empty()){
+        std::vector<unsigned char> m = std::move(c.inbox.front());
+        c.inbox.erase(c.inbox.begin());
+        if(m.empty()) continue;
+        NetReader r(m);
+        unsigned type = r.u8();
+        if(type == NET_C_HELLO){
+          unsigned ver = r.u8();
+          unsigned rl = r.u8();
+          std::string room;
+          for(unsigned k = 0; k < rl && !r.bad; k++) room.push_back((char)r.u8());
+          unsigned nl = r.u8();
+          std::string name;
+          for(unsigned k = 0; k < nl && !r.bad; k++) name.push_back((char)r.u8());
+          if(ver != NET_PROTO || room != netRoom){
+            std::vector<unsigned char> bye; netPut8(bye, NET_H_BYE);
+            g_netSrv->send((int)(&c - &g_netSrv->conns[0]), bye.data(), bye.size());
+            fprintf(stderr, "net: rejected client (%s) room '%s'\n", ver != NET_PROTO ? "version" : "room code", room.c_str());
+            continue;
+          }
+          std::vector<unsigned char> w;
+          netPut8(w, NET_H_WELCOME);
+          netPut8(w, NET_PROTO);
+          netPut8(w, (unsigned)c.id);
+          netPut32(w, netWorldSeed);
+          netPut8(w, (unsigned)netWorldDiff);
+          g_netSrv->send((int)(&c - &g_netSrv->conns[0]), w.data(), w.size());
+          netWelcomed++;
+          {
+            RemotePlayer rp; rp.id = c.id;
+            rp.x = pos.x + 0.9f; rp.z = pos.z; rp.yaw = yaw;
+            // spawn him down an open corridor with a clear line to the host, never inside a wall
+            {
+              static const float ox[4] = { 1.0f, -1.0f, 0.0f, 0.0f }, oz[4] = { 0.0f, 0.0f, 1.0f, -1.0f };
+              bool placed = false;
+              for(int k = 0; k < 4 && !placed; k++)
+                for(float d = 3.0f; d >= 1.2f && !placed; d -= 0.6f){
+                  bool clear = true;
+                  for(float t = 0.3f; t <= d + 0.01f && clear; t += 0.3f)
+                    if(solidAt(pos.x + ox[k] * t, pos.z + oz[k] * t)) clear = false;
+                  if(clear){ rp.x = pos.x + ox[k] * d; rp.z = pos.z + oz[k] * d; placed = true; }
+                }
+              if(!placed){ rp.x = pos.x; rp.z = pos.z; }
+            }
+            remotes.push_back(rp);
+          }
+          fprintf(stderr, "net: client %d joined room '%s' as player %d at %.2f,%.2f\n", c.id, netRoom.c_str(), c.id, remotes.back().x, remotes.back().z);
+        } else if(type == NET_C_INPUT){
+          r.u8();                                  // seq
+          unsigned char fl = (unsigned char)r.u8();
+          float yaw = r.f32();
+          r.f32(); r.f32();                        // the client's own guess, kept only to measure drift
+          if(r.bad) continue;
+          bool found = false;
+          for(auto& rp : remotes) if(rp.id == c.id){ rp.flags = fl; rp.yaw = yaw; found = true; }
+          if(!found){ RemotePlayer rp; rp.id = c.id; rp.x = pos.x; rp.z = pos.z; rp.yaw = yaw; rp.flags = fl; remotes.push_back(rp); }
+        }
+      }
+    }
+    for(auto& rp : remotes) netMoveRemote(rp, dt);
+    if(netClock >= netSnapT){
+      netSnapT = netClock + 0.05;                 // 20 Hz
+      std::vector<unsigned char> b;
+      netPut8(b, NET_H_SNAP);
+      netPut32(b, netTick);
+      netPut8(b, (unsigned)(remotes.size() + 1));
+      netPut8(b, 0); netPutF(b, pos.x); netPutF(b, pos.z); netPutF(b, yaw); netPut8(b, (crouching ? 1u : 0u) | (hidden ? 2u : 0u));
+      for(auto& rp : remotes){ netPut8(b, (unsigned)rp.id); netPutF(b, rp.x); netPutF(b, rp.z); netPutF(b, rp.yaw); netPut8(b, rp.flags); }
+      netPut8(b, (unsigned)monsters.size());
+      for(auto& mn : monsters){
+        netPut8(b, (unsigned)mn.kind); netPutF(b, mn.x); netPutF(b, mn.z); netPutF(b, mn.yaw);
+        netPut8(b, (unsigned)mn.state); netPutF(b, mn.animT);
+      }
+      netPut8(b, (unsigned)((doorOpen ? 1u : 0u) | (keysTaken >= keysNeeded ? 2u : 0u)));
+      netLastHash = netHashBytes(1469598103934665603ull, b.data(), b.size());
+      for(size_t i = 0; i < g_netSrv->conns.size(); i++) if(g_netSrv->conns[i].hs) g_netSrv->send((int)i, b.data(), b.size());
+      netSnapsSent++;
+      netTick++;
+    }
+  }
+  // ---------- client: send my input, apply the host's snapshot
+  if(netIsClient && g_netCli){
+    if(g_netCli->open && !netHelloSent){
+      std::vector<unsigned char> b;
+      netPut8(b, NET_C_HELLO);
+      netPut8(b, NET_PROTO);
+      netPut8(b, (unsigned)netRoom.size());
+      for(char ch : netRoom) netPut8(b, (unsigned char)ch);
+      netPut8(b, 4);
+      for(const char* q = "hero"; *q; q++) netPut8(b, (unsigned char)*q);
+      g_netCli->send(b.data(), b.size());
+      netHelloSent = true;
+    }
+    if(netClock >= netInputT){
+      netInputT = netClock + 0.033;               // 30 Hz
+      std::vector<unsigned char> b;
+      unsigned fl = 0;
+      if(st.down(p->in.down, p->in.mouse, A_FWD)) fl |= 1u;
+      if(st.down(p->in.down, p->in.mouse, A_BACK)) fl |= 2u;
+      if(st.down(p->in.down, p->in.mouse, A_LEFT)) fl |= 4u;
+      if(st.down(p->in.down, p->in.mouse, A_RIGHT)) fl |= 8u;
+      if(crouching) fl |= 16u;
+      if(st.down(p->in.down, p->in.mouse, A_RUN)) fl |= 32u;
+      netPut8(b, NET_C_INPUT);
+      netPut8(b, (unsigned)(netTick & 255));
+      netPut8(b, fl);
+      netPutF(b, yaw);
+      netPutF(b, pos.x); netPutF(b, pos.z);      // diagnostic: how far the client's guess drifted
+      g_netCli->send(b.data(), b.size());
+    }
+    while(!g_netCli->inbox.empty()){
+      std::vector<unsigned char> m = std::move(g_netCli->inbox.front());
+      g_netCli->inbox.erase(g_netCli->inbox.begin());
+      if(m.empty()) continue;
+      NetReader r(m);
+      unsigned type = r.u8();
+      if(type == NET_H_WELCOME){
+        r.u8();                                   // protocol
+        netMyId = (int)r.u8();
+        unsigned seed = r.u32();
+        int diff = (int)r.u8();
+        if(!r.bad){ netBuildFromHost(seed, diff); netWelcomed = 1; }
+      } else if(type == NET_H_BYE){
+        fprintf(stderr, "net: host refused the join (room code or version)\n");
+        g_netCli->close();
+      } else if(type == NET_H_SNAP){
+        netLastHash = netHashBytes(1469598103934665603ull, m.data(), m.size());
+        unsigned tick = r.u32();
+        netTick = tick;
+        unsigned np = r.u8();
+        remotes.clear();
+        for(unsigned k = 0; k < np; k++){
+          unsigned id = r.u8();
+          float x = r.f32(), z = r.f32(), yw = r.f32();
+          unsigned char fl = (unsigned char)r.u8();
+          if(r.bad) break;
+          if((int)id == netMyId){ pos.x = x; pos.z = z; continue; }   // my own body, from the host
+          if(netLastSeenX > -1e8f){
+            float dx = x - netLastSeenX, dz = z - netLastSeenZ;
+            netSeenRemoteTravelled += std::sqrt(dx * dx + dz * dz);
+          }
+          netLastSeenX = x; netLastSeenZ = z;
+          RemotePlayer rp; rp.id = (int)id; rp.x = x; rp.z = z; rp.yaw = yw; rp.flags = fl;
+          remotes.push_back(rp);
+        }
+        unsigned nm = r.u8();
+        if(!r.bad && nm != monsters.size()) monsters.resize(nm);
+        for(unsigned k = 0; k < nm && !r.bad; k++){
+          Monster& mn = monsters[k];
+          mn.kind = (int)r.u8();
+          mn.x = r.f32(); mn.z = r.f32(); mn.yaw = r.f32();
+          mn.state = (int)r.u8(); mn.animT = r.f32();
+        }
+        netSnapsRecv++;
+      }
+    }
+  }
+}
+
 void Game::updateGame(float dt){
+  netStep(dt);
   const Diff& d = DIFFS[diffSel];
   {
     static float logT = 0.0f;
@@ -1717,7 +1978,7 @@ void Game::updateGame(float dt){
           // reached the search point: listen here, then look somewhere else
           mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1;
           mn.searchPts++;
-          mn.listenT = 1.1f + ((float)(rand() % 1000) / 1000.0f) * 1.1f;
+          mn.listenT = 1.1f + (frand()) * 1.1f;
           if(mn.searchPts >= 6) mn.searchT = 0.0f;      // six places, then it gives up
           continue;
         }
@@ -1728,10 +1989,10 @@ void Game::updateGame(float dt){
           if(mn.searchPts == 0){
             sx = (int)(mn.lastSeenX / CELL); sz = (int)(mn.lastSeenZ / CELL);
           } else {
-            float side = ((float)(rand() % 1000) / 1000.0f) < 0.5f ? -1.0f : 1.0f;
-            float off = side * (0.85f + ((float)(rand() % 1000) / 1000.0f) * 1.15f);
+            float side = (frand()) < 0.5f ? -1.0f : 1.0f;
+            float off = side * (0.85f + (frand()) * 1.15f);
             float ang = mn.searchAng + off;
-            float rad = (4.0f + ((float)(rand() % 1000) / 1000.0f) * 8.0f) / CELL;
+            float rad = (4.0f + (frand()) * 8.0f) / CELL;
             sx = (int)(mn.lastSeenX / CELL + std::cos(ang) * rad);
             sz = (int)(mn.lastSeenZ / CELL + std::sin(ang) * rad);
           }
@@ -1748,13 +2009,13 @@ void Game::updateGame(float dt){
       // patrol: one destination at a time; on arrival stand and listen, then pick another
       if(exhausted){
         if(!mn.path.empty()){
-          mn.pauseT = d.pauseMin + ((float)(rand() % 1000) / 1000.0f) * (d.pauseMax - d.pauseMin);
+          mn.pauseT = d.pauseMin + (frand()) * (d.pauseMax - d.pauseMin);
           mn.path.clear();
           mn.pathI = 0;
           mn.goalX = mn.goalZ = -1;
         }
         if(mn.pauseT > 0.0f) continue;
-        int pick = keys.empty() ? -1 : (int)(rand() % (int)keys.size());
+        int pick = keys.empty() ? -1 : randi((int)keys.size());
         if(pick >= 0){ gtx = (int)(keys[pick].x / CELL); gtz = (int)(keys[pick].z / CELL); }
         else { gtx = maze.exitX; gtz = maze.exitZ; }
         if(bfsPath(maze, mcx, mcz, gtx, gtz, mn.path)){
@@ -1887,6 +2148,37 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
     }
     glBindTexture(GL_TEXTURE_2D, wallTex);
+  }
+  // the other player: a body you can actually see, with a lamp, so a friend is findable in the dark
+  for(auto& rp : remotes){
+    if(!seesPoint(rp.x, rp.z, 34.0f)) continue;
+    glBindTexture(GL_TEXTURE_2D, 0);
+    {
+      Mat4 sh = modelFor(rp.x, 0.02f, rp.z, 0.95f, 0.005f, 0.95f);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, sh.m);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.05f);
+      glUniform3f(uTintCol, 0.0f, 0.0f, 0.0f);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
+    glBindTexture(GL_TEXTURE_2D, wallTex);
+    Mat4 base = matT(rp.x, 0.0f, rp.z) * matRy(rp.yaw);
+    // legs, coat, head, then the lamp he carries: five boxes, each its own shade
+    static const float body[5][7] = {
+      { -0.11f, 0.42f, 0.00f, 0.16f, 0.84f, 0.22f, 1.90f },
+      {  0.11f, 0.42f, 0.00f, 0.16f, 0.84f, 0.22f, 1.90f },
+      {  0.00f, 1.06f, 0.00f, 0.52f, 0.64f, 0.30f, 3.00f },
+      {  0.00f, 1.54f, 0.00f, 0.30f, 0.30f, 0.30f, 2.40f },
+      {  0.20f, 1.26f, 0.18f, 0.12f, 0.12f, 0.12f, 4.00f },
+    };
+    for(auto& q : body){
+      Mat4 m = base * modelFor(q[0], q[1], q[2], q[3], q[4], q[5]);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), q[6]);
+      glUniform3f(uTintCol, 1.00f, 0.78f, 0.46f);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
+    glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   }
   // notes: a printed sheet lying on the floor, each at its own angle
   for(auto& n : notes){
@@ -3441,7 +3733,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.25", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.26", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -3826,6 +4118,8 @@ void Game::startRun(bool keepMaze){
     // turn the frame so its normal points down the corridor that leads in
     if(bestK >= 0) doorYaw = std::atan2((float)nbx[bestK], (float)nbz[bestK]);
   }
+  netWorldSeed = runSeed; netWorldDiff = diffSel;   // what a joining client is told to build
+  netBuildHash = netWorldHash();
   doorOpen = false;
   monsters.clear();
   for(int i = 0; d.roster[i] && i < (int)maze.monsterCells.size(); i++){
@@ -3861,6 +4155,9 @@ void Game::startRun(bool keepMaze){
   noteOpen = mapOpen = false; noteIdx = -1;
   for(int i = 0; i < 4; i++) inv[i] = -1;
   invSel = 0; boostT = 0.0f; flashT = 0.0f; zoomT = 0.0f;
+  // the loot is a pure function of the seed, not of how much generator state earlier code used:
+  // otherwise two machines that build the same maze from the same seed place different furniture
+  seedRng(runSeed ^ 0x9E3779B9u);
   spawnRoomItems(true);
   CrashLog::note("world built: seed=%u rooms=%d pieces=%d", (unsigned)runSeed, (int)maze.rooms.size(), (int)roomItems.size());
   {
@@ -3872,7 +4169,7 @@ void Game::startRun(bool keepMaze){
     };
     int made = 0;
     for(int tries = 0; tries < 4000 && made < 3; tries++){
-      int x = 1 + rand() % (maze.W - 2), z = 1 + rand() % (maze.H - 2);
+      int x = 1 + randi(maze.W - 2), z = 1 + randi(maze.H - 2);
       if(maze.isWall(x, z)) continue;
       int sdx = x - maze.spawnX, sdz = z - maze.spawnZ;
       if(sdx * sdx + sdz * sdz < 36) continue;
@@ -3893,11 +4190,11 @@ void Game::startRun(bool keepMaze){
   motes.clear();
   for(int i = 0; i < 20; i++){
     Mote m;
-    m.x = pos.x + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 12.0f;
-    m.z = pos.z + ((float)(rand() % 1000) / 1000.0f - 0.5f) * 12.0f;
-    m.y = 0.4f + ((float)(rand() % 1000) / 1000.0f) * 2.2f;
-    m.vy = 0.03f + ((float)(rand() % 1000) / 1000.0f) * 0.05f;
-    m.ph = (float)(rand() % 1000) / 1000.0f * 6.28f;
+    m.x = pos.x + (frand() - 0.5f) * 12.0f;
+    m.z = pos.z + (frand() - 0.5f) * 12.0f;
+    m.y = 0.4f + (frand()) * 2.2f;
+    m.vy = 0.03f + (frand()) * 0.05f;
+    m.ph = frand() * 6.28f;
     motes.push_back(m);
   }
   enc = Encounter();
@@ -4441,6 +4738,7 @@ int gameRun(Platform* p, int argc, char** argv){
   Game g;
   g.init(p);
   std::string shot;
+  double netWalkSecs = 0.0;        // --net-walk: how long the scripted walk runs in a session test
   int frames = 0;
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false, dangerShot = false;
   bool flashShot = false, verifyFlash = false; float flashAt = 0.30f;
@@ -4461,6 +4759,15 @@ int gameRun(Platform* p, int argc, char** argv){
   int diffOverride = -1;
   float insertShot = -1.0f;
   uint32_t seedOverride = 0;
+  bool verifySeed = false;
+  double netSessionSecs = 0.0;
+  std::string netRoom = "";
+  int netHostPort = 0, netbenchFrames = 0;      // step 1: transport only, no replication yet
+  std::string netConnectTo = "";
+  static NetServer netSrv;                      // one listener for the life of the process
+  static bool netOn = false;
+  static unsigned long long netMsgsIn = 0, netBytesIn = 0;
+  static NetClient netCli;
   float peekShotLean = 0.0f; bool haveSeed = false;
   bool standSet = false; float standX = 0, standZ = 0, standYaw = 0;
   const char* dumpSteps = nullptr;
@@ -4481,6 +4788,7 @@ int gameRun(Platform* p, int argc, char** argv){
   float battSizeOverride = -1.0f;
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
+    else if(!strcmp(argv[i], "--net-walk") && i + 1 < argc) netWalkSecs = atof(argv[++i]);
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--diff") && i + 1 < argc){ g.diffSel = atoi(argv[++i]); diffOverride = g.diffSel; }
     else if(!strcmp(argv[i], "--run")) autorun = true;
@@ -4540,6 +4848,12 @@ int gameRun(Platform* p, int argc, char** argv){
       BRAID_P = (float)atof(argv[++i]); STUB_P = (float)atof(argv[++i]); SIDE_P = (float)atof(argv[++i]);
     }
     else if(!strcmp(argv[i], "--seed") && i + 1 < argc) seedOverride = (uint32_t)strtoul(argv[++i], nullptr, 10);
+    else if(!strcmp(argv[i], "--verify-seed")) verifySeed = true;
+    else if(!strcmp(argv[i], "--room") && i + 1 < argc) netRoom = argv[++i];
+    else if(!strcmp(argv[i], "--net-session") && i + 1 < argc) netSessionSecs = atof(argv[++i]);
+    else if(!strcmp(argv[i], "--net-host") && i + 1 < argc) netHostPort = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--net-connect") && i + 1 < argc) netConnectTo = argv[++i];
+    else if(!strcmp(argv[i], "--netbench") && i + 1 < argc) netbenchFrames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--controls")) controlsShot = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
@@ -4595,6 +4909,24 @@ int gameRun(Platform* p, int argc, char** argv){
   if(devScaleOverride > 0.0f){ g.st.devScale = devScaleOverride; g.st.clampAll(); }
   if(aaShot) g.st.aa = 1;
   if(seedOverride){ haveSeed = true; g.runSeed = seedOverride; g.buildWorld(seedOverride); }
+  g_netSrv = &netSrv;
+  g_netCli = &netCli;
+  if(netHostPort > 0){
+    if(netSrv.listen(netHostPort)){ netOn = true; fprintf(stderr, "net: listening on ws://127.0.0.1:%d\n", netHostPort); }
+    else fprintf(stderr, "net: could not listen on port %d\n", netHostPort);
+  }
+  if(!netConnectTo.empty()){
+    std::string h = netConnectTo;
+    int p = 47001;
+    size_t cpos = h.find(':');
+    if(cpos != std::string::npos){ p = atoi(h.c_str() + cpos + 1); h = h.substr(0, cpos); }
+    netCli.connectTo(h.c_str(), p);
+    fprintf(stderr, "net: connecting to ws://%s:%d\n", h.c_str(), p);
+  }
+  // a real session, not the test harness: the flags arm the game itself
+  g.netIsHost = netOn;
+  g.netIsClient = !netConnectTo.empty();
+  g.netRoom = netRoom;
   if(dumpSteps){
     bool ok = g.audio.dumpFootsteps(dumpSteps);
     fprintf(stderr, "dump-steps: %s -> %s\n", ok ? "wrote" : "FAILED", dumpSteps);
@@ -6313,6 +6645,152 @@ int gameRun(Platform* p, int argc, char** argv){
     for(int k = 0; k < 512; k++) p->in.down[k] = false;
     return 0;
   }
+  if(verifySeed){
+    // the world must be a pure function of the seed, or two machines cannot build the same run
+    auto worldHash = [&](uint32_t seed) -> unsigned long long {
+      g.buildWorld(seed);
+      unsigned long long h = 1469598103934665603ull;
+      auto mix = [&](unsigned long long v){ h ^= v; h *= 1099511628211ull; };
+      mix(gridHash(g.maze));
+      for(auto& k : g.maze.keyCells) mix((unsigned long long)k);
+      for(auto& m : g.maze.monsterCells) mix((unsigned long long)m);
+      for(auto& r : g.roomItems){ mix((unsigned long long)(int)(r.x * 100.0f)); mix((unsigned long long)(int)(r.z * 100.0f)); mix((unsigned long long)r.kind); mix((unsigned long long)r.type); }
+      for(auto& m : g.monsters){ mix((unsigned long long)(int)(m.x * 100.0f)); mix((unsigned long long)(int)(m.z * 100.0f)); mix((unsigned long long)m.kind); }
+      return h;
+    };
+    unsigned long long a = worldHash(777001u), b = worldHash(777001u), c = worldHash(777002u);
+    int items = (int)g.roomItems.size();
+    fprintf(stderr, "verify-seed: seed 777001 twice: %016llx / %016llx same=%s | seed 777002: %016llx differs=%s | roomItems=%d hunters=%d\n",
+            a, b, a == b ? "YES" : "NO", c, a != c ? "YES" : "NO", items, (int)g.monsters.size());
+    return 0;
+  }
+  if(netSessionSecs > 0.0){
+    // two-player session: the host runs the world, the client receives it and sends its own body
+    g.netRoom = netRoom;
+    if(netHostPort > 0){
+      g.netIsHost = true;
+      if(!haveSeed){ g.runSeed = 424242u; g.buildWorld(424242u); }
+      g.startRun(true); g.loadT = 0.0f;
+      g.netBuildHash = g.netWorldHash();
+      g.netWorldSeed = g.runSeed; g.netWorldDiff = g.diffSel;
+      fprintf(stderr, "net: hosting room '%s' seed %u diff %d\n", g.netRoom.c_str(), g.netWorldSeed, g.netWorldDiff);
+    }
+    if(!netConnectTo.empty()) g.netIsClient = true;
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    p->in.down[g.st.keys[A_FWD]] = true;                        // scripted walk so movement shows
+    double t0 = netNow();
+    float lastPX = g.pos.x, lastPZ = g.pos.z;
+    int sessFrame = 0;
+    while(netNow() - t0 < netSessionSecs){
+      if(netOn) netSrv.poll();
+      netCli.poll();
+      bool walking = (netWalkSecs <= 0.0) || ((double)sessFrame / 60.0 < netWalkSecs);
+      if(walking){ g.yaw += 0.9f / 60.0f; g.aimYaw = g.yaw; }    // sweep the heading so the walk slides along walls
+      if(!shot.empty() && !g.remotes.empty()){
+        // capture: stand still and face the other player
+        float dx = g.remotes[0].x - g.pos.x, dz = g.remotes[0].z - g.pos.z;
+        g.yaw = g.aimYaw = std::atan2(-dx, -dz);                 // yaw eases toward aimYaw, so set both
+        g.pitch = g.aimPitch = 0.02f;
+        walking = false;
+      }
+      p->in.down[g.st.keys[A_FWD]] = walking;
+      g.updatePlayer(1.0f / 60.0f);
+      {
+        float dx = g.pos.x - lastPX, dz = g.pos.z - lastPZ;
+        g.netMyTravelled += std::sqrt(dx * dx + dz * dz);
+        lastPX = g.pos.x; lastPZ = g.pos.z;
+      }
+      g.updateGame(1.0f / 60.0f);
+      if(g.state != 1) g.state = 1;                             // keep the session running
+      g.loadT = 0.0f;                                           // no loading splash: the world is up
+      // the session is a 60 Hz tick; a surfaceless render every 10th frame keeps the timing honest
+      bool capFrame = !shot.empty() && sessFrame == 210;
+      if(capFrame){
+        // the multi-pass frame needs a few consecutive draws before it is a picture, not a black buffer
+        for(int k = 0; k < 40; k++){
+          p->beginFrame(); g.render();
+          if(k == 39){
+            p->screenshot(shot.c_str());
+            float rdx = g.remotes.empty() ? 0.0f : g.remotes[0].x - g.pos.x;
+            float rdz = g.remotes.empty() ? 0.0f : g.remotes[0].z - g.pos.z;
+            fprintf(stderr, "net-shot: %s at frame %d pos=%.2f,%.2f yaw=%.2f aimYaw=%.2f pitch=%.2f fwd=%.2f,%.2f cell=%d,%d remote=%.2f,%.2f cell=%d,%d dist=%.2f los=%d\n",
+                    shot.c_str(), sessFrame, g.pos.x, g.pos.z, g.yaw, g.aimYaw, g.pitch,
+                    -std::sin(g.yaw), -std::cos(g.yaw), (int)(g.pos.x / CELL), (int)(g.pos.z / CELL),
+                    g.remotes.empty() ? 0.0f : g.remotes[0].x, g.remotes.empty() ? 0.0f : g.remotes[0].z,
+                    g.remotes.empty() ? -1 : (int)(g.remotes[0].x / CELL), g.remotes.empty() ? -1 : (int)(g.remotes[0].z / CELL),
+                    std::sqrt(rdx * rdx + rdz * rdz), g.remotes.empty() ? 0 : (g.seesPoint(g.remotes[0].x, g.remotes[0].z, 34.0f) ? 1 : 0));
+          }
+          p->endFrame();
+        }
+      } else if((sessFrame % 10) == 0){ p->beginFrame(); g.render(); p->endFrame(); }
+      sessFrame++;
+      struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 8000000;  // ~60 Hz
+      nanosleep(&ts, nullptr);
+    }
+    unsigned long long wh = 1469598103934665603ull;
+    wh = netHashBytes(wh, g.maze.grid.data(), g.maze.grid.size());
+    for(auto& r : g.roomItems){ float v[2] = { r.x, r.z }; wh = netHashBytes(wh, v, sizeof v); }
+    if(g.netIsHost){
+      float rx = 0, rz = 0; int rid = -1;
+      if(!g.remotes.empty()){ rx = g.remotes[0].x; rz = g.remotes[0].z; rid = g.remotes[0].id; }
+      fprintf(stderr, "net-session host: maze=%dx%d spawn=%d,%d gridHash=%016llx itemHash=%016llx monsterHash=%016llx\n",
+              g.maze.W, g.maze.H, g.maze.spawnX, g.maze.spawnZ, (unsigned long long)gridHash(g.maze), g.netItemHash(), g.netMonsterHash());
+      fprintf(stderr, "net-session host: seconds=%.1f welcomed=%d clients=%d snapsSent=%d lastTick=%u hunters=%d items=%d buildHash=%016llx worldHash=%016llx remoteId=%d remotePos=%.2f,%.2f remoteTravelled=%.2f m hostTravelled=%.2f m hostPos=%.2f,%.2f\n",
+              netSessionSecs, g.netWelcomed, netSrv.clientCount(), g.netSnapsSent, g.netTick, (int)g.monsters.size(), (int)g.roomItems.size(), g.netBuildHash, wh, rid, rx, rz, g.netRemoteTravelled, g.netMyTravelled, g.pos.x, g.pos.z);
+    }
+    if(g.netIsClient){
+      fprintf(stderr, "net-session client: maze=%dx%d spawn=%d,%d gridHash=%016llx itemHash=%016llx monsterHash=%016llx\n",
+              g.maze.W, g.maze.H, g.maze.spawnX, g.maze.spawnZ, (unsigned long long)gridHash(g.maze), g.netItemHash(), g.netMonsterHash());
+      fprintf(stderr, "net-session client: seconds=%.1f welcomed=%d snapsRecv=%d lastTick=%u hunters=%d items=%d buildHash=%016llx worldHash=%016llx myPos=%.2f,%.2f myTravelled=%.2f m remotes=%d hostBodyTravelledSeen=%.2f m hostBodyPos=%.2f,%.2f\n",
+              netSessionSecs, g.netWelcomed, g.netSnapsRecv, g.netTick, (int)g.monsters.size(), (int)g.roomItems.size(), g.netBuildHash, wh, g.pos.x, g.pos.z, g.netMyTravelled, (int)g.remotes.size(),
+              (double)g.netSeenRemoteTravelled, g.remotes.empty() ? 0.0f : g.remotes[0].x, g.remotes.empty() ? 0.0f : g.remotes[0].z);
+    }
+    netSrv.closeAll();
+    netCli.close();
+    return 0;
+  }
+  if(netbenchFrames > 0){
+    // the whole loop with the transport running: net poll + updateGame + render, one fixed seed
+    g.diffSel = 2;
+    if(!haveSeed){ g.runSeed = 424242u; g.buildWorld(424242u); }
+    g.startRun(true); g.loadT = 0.0f;
+    for(int k = 0; k < 512; k++) p->in.down[k] = false;
+    for(int k = 0; k < 3; k++) p->in.mousePressed[k] = false;
+    std::vector<double> ms;
+    ms.reserve((size_t)netbenchFrames);
+    int maxClients = 0;
+    for(int i = 0; i < netbenchFrames; i++){
+      if(g.state != 1){ g.state = 1; g.pos = Vec3((g.maze.spawnX + 0.5f) * CELL, 1.62f, (g.maze.spawnZ + 0.5f) * CELL); }
+      double t0 = netNow();
+      if(netOn){
+        netSrv.poll();
+        for(auto& c : netSrv.conns){
+          netMsgsIn += (unsigned long long)c.inbox.size();
+          for(auto& m : c.inbox) netBytesIn += (unsigned long long)m.size();
+          c.inbox.clear();
+        }
+        if(netSrv.clientCount() > maxClients) maxClients = netSrv.clientCount();
+      }
+      netCli.poll();
+      while(!netCli.inbox.empty()) netCli.inbox.clear();
+      g.updateGame(1.0f / 60.0f);
+      p->beginFrame(); g.render(); p->endFrame();
+      ms.push_back((netNow() - t0) * 1000.0);
+    }
+    glFinish();
+    std::vector<double> sorted = ms;
+    std::sort(sorted.begin(), sorted.end());
+    double sum = 0; for(double v : ms) sum += v;
+    double mean = ms.empty() ? 0.0 : sum / (double)ms.size();
+    double p50 = sorted.empty() ? 0.0 : sorted[sorted.size() / 2];
+    double p99 = sorted.empty() ? 0.0 : sorted[(size_t)((double)sorted.size() * 0.99) < sorted.size() ? (size_t)((double)sorted.size() * 0.99) : sorted.size() - 1];
+    double mx = sorted.empty() ? 0.0 : sorted.back();
+    fprintf(stderr, "netbench: frames=%d clients_max=%d mean=%.2f ms p50=%.2f p99=%.2f max=%.2f | msgsIn=%llu bytesIn=%llu netPollMean=%.4f ms netPollWorst=%.4f ms\n",
+            netbenchFrames, maxClients, mean, p50, p99, mx, netMsgsIn, netBytesIn,
+            netSrv.lastPollMs, netSrv.worstPollMs);
+    netSrv.closeAll();
+    return 0;
+  }
   if(benchFrames > 0){
     // frame-time bench: render the current state N times and report the mean
     for(int i = 0; i < 8; i++){ p->beginFrame(); g.render(); p->endFrame(); }
@@ -6419,6 +6897,8 @@ int gameRun(Platform* p, int argc, char** argv){
       bool paper = g.noteOpen;
       p->setCursorVisible(!playing || paper || g.state == 2);
     }
+    if(netOn) netSrv.poll();                 // fill the inboxes before the game reads them
+    netCli.poll();
     g.fps = (g.fps > 0.0f) ? (g.fps * 0.90f + (float)(1.0 / std::max(p->dt, 1e-4)) * 0.10f) : (float)(1.0 / std::max(p->dt, 1e-4));
     g.render();
     frame++;
@@ -6427,6 +6907,10 @@ int gameRun(Platform* p, int argc, char** argv){
       if(frame >= frames) break;
     }
     p->endFrame();
+  }
+  if(g.netIsHost || g.netIsClient){
+    fprintf(stderr, "net: session ended role=%s welcomed=%d snapsSent=%d snapsRecv=%d remotes=%d world=%016llx\n",
+            g.netIsHost ? "host" : "client", g.netWelcomed, g.netSnapsSent, g.netSnapsRecv, (int)g.remotes.size(), g.netBuildHash);
   }
   g.saveCfg();
   return 0;
