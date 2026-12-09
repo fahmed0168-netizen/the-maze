@@ -665,7 +665,7 @@ struct Game {
   unsigned long long netBuildHash = 0;
   float netSeenRemoteTravelled = 0.0f;
   float netLastSeenX = -1e9f, netLastSeenZ = -1e9f, netMyTravelled = 0.0f;
-  int netUsesSent = 0, netUsesOk = 0, netUsesRefused = 0, netGrants = 0, netCaught = 0, netBlinded = 0, netCans = 0;
+  int netUsesSent = 0, netUsesOk = 0, netUsesRefused = 0, netGrants = 0, netCaught = 0, netBlinded = 0, netCans = 0, netWins = 0;
   bool netCaughtFlag = false;
   unsigned long long netWorldHash();
   unsigned long long netItemHash();
@@ -1835,6 +1835,7 @@ void Game::netStep(float dt){
         for(size_t i = 0; i < keys.size() && i < 32; i++) if(keys[i].taken) km |= (1u << i);
         netPut32(b, km);
         netPut8(b, (unsigned)keysTaken);            // how many keys are already in the lock
+        netPut8(b, (unsigned)state);                // 4 means the door was reached and the run is won
         netPut32(b, (unsigned)roomItems.size());
         unsigned char acc = 0; int bits = 0;
         for(auto& it : roomItems){
@@ -1938,9 +1939,11 @@ void Game::netStep(float dt){
           if(!r.bad) doorOpen = (ds & 1u) != 0;
           unsigned km = r.u32();
           unsigned lk = r.u8();
+          unsigned hs = r.u8();
           unsigned ni = r.u32();
           if(!r.bad){
             keysTaken = (int)lk;
+            if(hs == 4 && state != 4){ state = 4; endSel = 0; audio.win(); netWins++; }   // one door, one win
             for(size_t i = 0; i < keys.size() && i < 32; i++) keys[i].taken = ((km >> i) & 1u) != 0;
             unsigned char acc = 0; int bits = 0;
             for(unsigned i = 0; i < ni; i++){
@@ -3872,7 +3875,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.28", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.29", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -4884,6 +4887,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool netStageTest = false;       // --net-stage-test: host-side hook, walk the joining body through the test spots
   bool netCatchTest = false;       // --net-catch-test: host-side hook, stand the joining body in front of a hunter
   bool netEffectTest = false;      // --net-effect-test: the client uses the flash and the bottle
+  bool netWinTest = false;         // --net-win-test: host-side hook, end the run as won
   float netNearHunter = -1.0f;     // --net-near-hunter DIST: test hook, stand the joining body that far from hunter 0
   int frames = 0;
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false, dangerShot = false;
@@ -4942,6 +4946,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--net-stage-test")) netStageTest = true;
     else if(!strcmp(argv[i], "--net-catch-test")) netCatchTest = true;
     else if(!strcmp(argv[i], "--net-effect-test")) netEffectTest = true;
+    else if(!strcmp(argv[i], "--net-win-test")) netWinTest = true;
     else if(!strcmp(argv[i], "--net-near-hunter") && i + 1 < argc) netNearHunter = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--diff") && i + 1 < argc){ g.diffSel = atoi(argv[++i]); diffOverride = g.diffSel; }
@@ -6856,13 +6861,14 @@ int gameRun(Platform* p, int argc, char** argv){
         lastPX = g.pos.x; lastPZ = g.pos.z;
       }
       g.updateGame(1.0f / 60.0f);
-      if(g.state != 1 && !g.netCaughtFlag) g.state = 1;         // keep the session running unless the host called a catch
+      if(g.state != 1 && !g.netCaughtFlag && g.netWins == 0) g.state = 1;   // keep the session running unless the host ended it
       static bool nearPlaced = false;
       if(g.netIsHost && netNearHunter > 0.0f && !nearPlaced && sessFrame >= 150 && !g.remotes.empty() && !g.monsters.empty()){
         nearPlaced = true;
         g.remotes[0].x = g.monsters[0].x + netNearHunter; g.remotes[0].z = g.monsters[0].z;
         fprintf(stderr, "net-near-hunter: player 1 at %.1f m from hunter 0\n", netNearHunter);
       }
+      if(g.netIsHost && netWinTest && sessFrame == 200 && g.state == 1){ g.state = 4; g.endSel = 0; g.audio.win(); fprintf(stderr, "net-win: host ended the run as won\n"); }
       if(g.netIsClient && netEffectTest && (sessFrame == 200 || sessFrame == 240)){
         std::vector<unsigned char> b;
         netPut8(b, NET_C_USE); netPut8(b, sessFrame == 200 ? 4u : 5u); netPut32(b, 0);
@@ -6972,7 +6978,7 @@ int gameRun(Platform* p, int argc, char** argv){
               g.maze.W, g.maze.H, g.maze.spawnX, g.maze.spawnZ, (unsigned long long)gridHash(g.maze), g.netItemHash(), g.netMonsterHash());
       int itk = 0; for(auto& q : g.roomItems) if(q.taken) itk++;
       int ktk = 0; for(auto& q : g.keys) if(q.taken) ktk++;
-      fprintf(stderr, "net-session client: state itemsTaken=%d keysInPack=%d lock=%d/%d door=%d usesSent=%d grants=%d pack=%d,%d,%d,%d caught=%d state=%d\n", itk, ktk, g.keysTaken, g.keysNeeded, (int)g.doorOpen, g.netUsesSent, g.netGrants, g.inv[0], g.inv[1], g.inv[2], g.inv[3], g.netCaught, g.state);
+      fprintf(stderr, "net-session client: state itemsTaken=%d keysInPack=%d lock=%d/%d door=%d usesSent=%d grants=%d pack=%d,%d,%d,%d caught=%d wins=%d state=%d\n", itk, ktk, g.keysTaken, g.keysNeeded, (int)g.doorOpen, g.netUsesSent, g.netGrants, g.inv[0], g.inv[1], g.inv[2], g.inv[3], g.netCaught, g.netWins, g.state);
       fprintf(stderr, "net-session client: seconds=%.1f welcomed=%d snapsRecv=%d lastTick=%u hunters=%d items=%d buildHash=%016llx worldHash=%016llx myPos=%.2f,%.2f myTravelled=%.2f m remotes=%d hostBodyTravelledSeen=%.2f m hostBodyPos=%.2f,%.2f\n",
               netSessionSecs, g.netWelcomed, g.netSnapsRecv, g.netTick, (int)g.monsters.size(), (int)g.roomItems.size(), g.netBuildHash, wh, g.pos.x, g.pos.z, g.netMyTravelled, (int)g.remotes.size(),
               (double)g.netSeenRemoteTravelled, g.remotes.empty() ? 0.0f : g.remotes[0].x, g.remotes.empty() ? 0.0f : g.remotes[0].z);
