@@ -3875,7 +3875,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.29", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.30", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -4915,6 +4915,8 @@ int gameRun(Platform* p, int argc, char** argv){
   int netHostPort = 0, netbenchFrames = 0;
   bool netAny = false;            // --net-any: bind every interface, for a two-machine test on one WiFi      // step 1: transport only, no replication yet
   std::string netConnectTo = "";
+  std::string netCaFile = "";      // extra CA file (--net-ca): adds trust, never removes it
+  bool netSelftest = false;        // --net-selftest URL: connect, report, one verdict line
   static NetServer netSrv;                      // one listener for the life of the process
   static bool netOn = false;
   static unsigned long long netMsgsIn = 0, netBytesIn = 0;
@@ -5013,6 +5015,8 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--net-host") && i + 1 < argc) netHostPort = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--net-any")) netAny = true;
     else if(!strcmp(argv[i], "--net-connect") && i + 1 < argc) netConnectTo = argv[++i];
+    else if(!strcmp(argv[i], "--net-ca") && i + 1 < argc) netCaFile = argv[++i];
+    else if(!strcmp(argv[i], "--net-selftest") && i + 1 < argc){ netConnectTo = argv[++i]; netSelftest = true; }
     else if(!strcmp(argv[i], "--netbench") && i + 1 < argc) netbenchFrames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--controls")) controlsShot = true;
@@ -5075,13 +5079,14 @@ int gameRun(Platform* p, int argc, char** argv){
     if(netSrv.listen(netHostPort, netAny)){ netOn = true; fprintf(stderr, "net: listening on ws://%s:%d\n", netAny ? "0.0.0.0" : "127.0.0.1", netHostPort); }
     else fprintf(stderr, "net: could not listen on port %d\n", netHostPort);
   }
+  if(netSelftest && netSessionSecs < 12.0) netSessionSecs = 12.0;
   if(!netConnectTo.empty()){
-    std::string h = netConnectTo;
-    int p = 47001;
-    size_t cpos = h.find(':');
-    if(cpos != std::string::npos){ p = atoi(h.c_str() + cpos + 1); h = h.substr(0, cpos); }
-    netCli.connectTo(h.c_str(), p);
-    fprintf(stderr, "net: connecting to ws://%s:%d\n", h.c_str(), p);
+    NetUrl u;
+    bool okUrl = netParseUrl(netConnectTo.c_str(), u);
+    if(!netCaFile.empty()) netCli.extraCaFile = netCaFile;
+    netCli.connectToUrl(netConnectTo.c_str());
+    if(okUrl) fprintf(stderr, "net: connecting to %s://%s:%d%s\n", u.tls ? "wss" : "ws", u.host.c_str(), u.port, u.path.c_str());
+    else fprintf(stderr, "net: connecting to %s\n", netConnectTo.c_str());
   }
   // a real session, not the test harness: the flags arm the game itself
   g.netIsHost = netOn;
@@ -6982,6 +6987,20 @@ int gameRun(Platform* p, int argc, char** argv){
       fprintf(stderr, "net-session client: seconds=%.1f welcomed=%d snapsRecv=%d lastTick=%u hunters=%d items=%d buildHash=%016llx worldHash=%016llx myPos=%.2f,%.2f myTravelled=%.2f m remotes=%d hostBodyTravelledSeen=%.2f m hostBodyPos=%.2f,%.2f\n",
               netSessionSecs, g.netWelcomed, g.netSnapsRecv, g.netTick, (int)g.monsters.size(), (int)g.roomItems.size(), g.netBuildHash, wh, g.pos.x, g.pos.z, g.netMyTravelled, (int)g.remotes.size(),
               (double)g.netSeenRemoteTravelled, g.remotes.empty() ? 0.0f : g.remotes[0].x, g.remotes.empty() ? 0.0f : g.remotes[0].z);
+    }
+    if(netSelftest){
+      // one line that says whether a stranger can reach this host, and why not when they cannot
+      bool ok = g.netWelcomed > 0 && g.netSnapsRecv > 0;
+      fprintf(stderr, "SELFTEST %s url=%s welcomed=%d snaps=%d hash=%016llx tls=%s status=%s\n",
+              ok ? "OK" : "FAILED", netConnectTo.c_str(), g.netWelcomed, g.netSnapsRecv,
+              (unsigned long long)wh, netCli.tlsInfo.empty() ? "none" : netCli.tlsInfo.c_str(), netCli.status.c_str());
+      FILE* sf = fopen("selftest.txt", "a");
+      if(sf){
+        fprintf(sf, "SELFTEST %s url=%s welcomed=%d snaps=%d hash=%016llx tls=%s status=%s\n",
+                ok ? "OK" : "FAILED", netConnectTo.c_str(), g.netWelcomed, g.netSnapsRecv,
+                (unsigned long long)wh, netCli.tlsInfo.empty() ? "none" : netCli.tlsInfo.c_str(), netCli.status.c_str());
+        fclose(sf);
+      }
     }
     netSrv.closeAll();
     netCli.close();

@@ -1,0 +1,5 @@
+Certificate authorities bundled in third_party/ca_bundle.pem / ca_bundle.h
+Source: https://curl.se/ca/cacert.pem (downloaded 2026-12-09), derived from the Mozilla CA list.
+Licence: Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/). The bundle may be redistributed
+with this notice; the individual certificates are public data.
+Count: 113 certificates.

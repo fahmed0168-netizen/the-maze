@@ -533,6 +533,77 @@ struct NetServer {
   }
 };
 
+// ---------------------------------------------------------------- TLS (wss://) and DNS
+// Internet play goes through a Cloudflare tunnel, whose public side is https only, so the client has to
+// speak TLS. mbedTLS is vendored in third_party/mbedtls and the CA list is compiled into the exe
+// (third_party/ca_bundle.h), so the game stays one self-contained file. Certificate and hostname
+// verification are always on. LAN play stays plain ws:// and never enters this code.
+#include "mbedtls/net_sockets.h"
+#include "mbedtls/ssl.h"
+#include "mbedtls/entropy.h"
+#include "mbedtls/ctr_drbg.h"
+#include "mbedtls/x509_crt.h"
+#include "mbedtls/error.h"
+#include "ca_bundle.h"
+
+#ifdef _WIN32
+// getaddrinfo/ADDRINFOA declared by hand, same reason as the rest of this file: windows.h would break game.cpp
+struct net_addr_info {
+  int ai_flags, ai_family, ai_socktype, ai_protocol;
+  size_t ai_addrlen; char* ai_canonname; NetAddr* ai_addr; struct net_addr_info* ai_next;
+};
+extern "C" __declspec(dllimport) int __stdcall getaddrinfo(const char*, const char*, const net_addr_info*, net_addr_info**);
+extern "C" __declspec(dllimport) void __stdcall freeaddrinfo(net_addr_info*);
+#else
+#include <netdb.h>
+typedef struct addrinfo net_addr_info;
+#endif
+
+// a name or an address in host order; a bare "a.b.c.d" never touches DNS
+static bool netResolve(const char* host, unsigned int& ipHostOrder){
+  unsigned int ip = netParseIp(host);
+  if(ip){ ipHostOrder = ip; return true; }
+  net_addr_info hints;
+  std::memset(&hints, 0, sizeof hints);
+  hints.ai_family = NET_AF_INET;
+  hints.ai_socktype = NET_SOCK_STREAM;
+  net_addr_info* res = nullptr;
+  if(getaddrinfo(host, nullptr, &hints, &res) != 0 || !res) return false;
+  bool ok = false;
+  if(res->ai_addr && res->ai_addrlen >= sizeof(NetAddr)){
+    NetAddr na;                                                        // same layout as sockaddr_in
+    std::memcpy(&na, res->ai_addr, sizeof na);
+    const unsigned char* b = (const unsigned char*)&na.addr;           // network order bytes
+    ipHostOrder = ((unsigned int)b[0] << 24) | ((unsigned int)b[1] << 16) | ((unsigned int)b[2] << 8) | b[3];
+    ok = ipHostOrder != 0;
+  }
+  freeaddrinfo(res);
+  return ok;
+}
+
+struct NetUrl { bool tls; std::string host, path; int port; };
+
+// "wss://host[:port][/path]", "ws://host:port", or a bare "host:port" (what join.bat hands over)
+static bool netParseUrl(const char* in, NetUrl& u){
+  std::string s(in ? in : "");
+  u.tls = false; u.port = 0; u.path = "/";
+  if(s.rfind("wss://", 0) == 0){ u.tls = true; s = s.substr(6); }
+  else if(s.rfind("ws://", 0) == 0){ s = s.substr(5); }
+  else if(s.rfind("https://", 0) == 0){ u.tls = true; s = s.substr(8); }
+  else if(s.rfind("http://", 0) == 0){ s = s.substr(7); }
+  size_t slash = s.find('/');
+  if(slash != std::string::npos){ u.path = s.substr(slash); s = s.substr(0, slash); }
+  if(s.empty()) return false;
+  size_t colon = s.find(':');
+  if(colon != std::string::npos){
+    u.host = s.substr(0, colon);
+    int p = std::atoi(s.c_str() + colon + 1);
+    u.port = p;
+  } else u.host = s;
+  if(u.port <= 0) u.port = u.tls ? 443 : 80;
+  return !u.host.empty() && u.port > 0 && u.port < 65536;
+}
+
 // ---------------------------------------------------------------- client
 struct NetClient {
   net_sock fd = NET_BAD;
@@ -546,31 +617,96 @@ struct NetClient {
   double rttMs = 0.0;
   unsigned long long rxBytes = 0, txBytes = 0;
 
-  bool connectTo(const char* host, int port){
+  // TLS state: allocated only for a wss:// URL, untouched by LAN play
+  bool tls = false, tlsReady = false, tlsAlloc = false;
+  std::string tlsName;
+  std::string tlsInfo;              // "TLSv1.3 TLS1-3-..." once the handshake is done, empty for plain ws
+  std::string extraCaFile;          // test-only: an extra CA file for the local TLS harness
+  std::string hsOut;
+  size_t hsOff = 0;
+  mbedtls_ssl_context ssl; mbedtls_ssl_config conf;
+  mbedtls_entropy_context ent; mbedtls_ctr_drbg_context drbg; mbedtls_x509_crt ca;
+
+  static int bioSend(void* ctx, const unsigned char* b, size_t n){
+    net_sock s = *(net_sock*)ctx;
+    int r = (int)::send(s, (const char*)b, (int)n, 0);
+    if(r > 0) return r;
+    if(r == 0) return MBEDTLS_ERR_NET_SEND_FAILED;
+    return netWouldBlock() ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_NET_SEND_FAILED;
+  }
+  static int bioRecv(void* ctx, unsigned char* b, size_t n){
+    net_sock s = *(net_sock*)ctx;
+    int r = (int)recv(s, (char*)b, (int)n, 0);
+    if(r > 0) return r;
+    if(r == 0) return MBEDTLS_ERR_NET_CONN_RESET;
+    return netWouldBlock() ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_NET_RECV_FAILED;
+  }
+  static std::string tlsError(int r){
+    char e[192];
+    mbedtls_strerror(r, e, sizeof e);
+    return std::string(e);
+  }
+
+  bool tlsStart(){
+    mbedtls_ssl_init(&ssl); mbedtls_ssl_config_init(&conf); mbedtls_entropy_init(&ent);
+    mbedtls_ctr_drbg_init(&drbg); mbedtls_x509_crt_init(&ca);
+    tlsAlloc = true;
+    if(mbedtls_x509_crt_parse(&ca, (const unsigned char*)kCaBundlePem, sizeof kCaBundlePem) != 0){ status = "bad ca list"; return false; }
+    if(!extraCaFile.empty() && mbedtls_x509_crt_parse_file(&ca, extraCaFile.c_str()) != 0){ status = "bad extra ca"; return false; }
+    const char* pers = "mazebound";
+    if(mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, (const unsigned char*)pers, std::strlen(pers)) != 0){ status = "rng failed"; return false; }
+    if(mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT) != 0){ status = "tls config failed"; return false; }
+    mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);      // never turned off
+    mbedtls_ssl_conf_ca_chain(&conf, &ca, nullptr);
+    mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
+    if(mbedtls_ssl_setup(&ssl, &conf) != 0){ status = "tls setup failed"; return false; }
+    mbedtls_ssl_set_hostname(&ssl, tlsName.c_str());
+    mbedtls_ssl_set_bio(&ssl, &fd, bioSend, bioRecv, nullptr);
+    return true;
+  }
+
+  bool connectTo(const char* host, int port, bool useTls = false, const char* path = "/"){
     if(!netInit()){ status = "winsock init failed"; return false; }
     close();
+    unsigned int ip = 0;
+    if(!netResolve(host, ip)){ status = "cannot resolve host"; return false; }
     fd = socket(NET_AF_INET, NET_SOCK_STREAM, 0);
     if(fd == NET_BAD){ status = "socket failed"; return false; }
     netSetNoDelay(fd);
     netSetNonBlocking(fd);
-    unsigned int ip = netParseIp(host);
-    if(ip == 0){ status = "bad address"; netCloseSock(fd); fd = NET_BAD; return false; }
     NetAddr a;
     netFillAddr(a, ip, port);
     int r = ::connect(fd, NET_CAST_ADDR(&a), (int)sizeof a);
     if(r != 0 && !netWouldBlock()){ status = "connect failed"; netCloseSock(fd); fd = NET_BAD; return false; }
+    tls = useTls; tlsReady = false; hsOut.clear(); hsOff = 0;
+    tlsName = host;
+    if(tls && !tlsStart()){ netCloseSock(fd); fd = NET_BAD; return false; }
     connecting = true;
-    status = "connecting";
-    // the handshake goes out once the socket is writable, in poll()
+    status = tls ? "connecting (tls)" : "connecting";
     unsigned char nonce[16];
     for(int i = 0; i < 16; i++) nonce[i] = (unsigned char)(rand() & 255);
-    req = "GET / HTTP/1.1\r\nHost: " + std::string(host) + ":" + std::to_string(port) +
+    std::string hostHdr = host;
+    if(port != (useTls ? 443 : 80)) hostHdr += ":" + std::to_string(port);
+    req = std::string("GET ") + (path && *path ? path : "/") + " HTTP/1.1\r\nHost: " + hostHdr +
           "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
           "Sec-WebSocket-Key: " + netBase64(nonce, 16) + "\r\n\r\n";
     return true;
   }
 
+  // the address join.bat gives: a wss:// URL, a ws:// URL, or host:port
+  bool connectToUrl(const char* url){
+    NetUrl u;
+    if(!netParseUrl(url, u)){ status = "bad address"; return false; }
+    return connectTo(u.host.c_str(), u.port, u.tls, u.path.c_str());
+  }
+
   void close(){
+    if(tlsAlloc){
+      mbedtls_ssl_free(&ssl); mbedtls_ssl_config_free(&conf); mbedtls_ctr_drbg_free(&drbg);
+      mbedtls_entropy_free(&ent); mbedtls_x509_crt_free(&ca);
+      tlsAlloc = false;
+    }
+    tls = false; tlsReady = false; hsOut.clear(); hsOff = 0;
     netCloseSock(fd);
     fd = NET_BAD;
     connecting = hs = open = false;
@@ -582,6 +718,20 @@ struct NetClient {
     if(!open) return false;
     netEncode(outq, p, n, 0x2, true);       // client frames are masked
     return true;
+  }
+
+  // one read through whichever transport is up; -2 means "nothing right now", -1 means the link is bad
+  int readBytes(char* b, int n){
+    if(tls && tlsReady){
+      int r = mbedtls_ssl_read(&ssl, (unsigned char*)b, (size_t)n);
+      if(r > 0) return r;
+      if(r == 0) return 0;
+      if(r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) return -2;
+      return -1;
+    }
+    int r = (int)recv(fd, b, n, 0);
+    if(r >= 0) return r;
+    return netWouldBlock() ? -2 : -1;
   }
 
   void poll(){
@@ -600,12 +750,29 @@ struct NetClient {
       getsockopt(fd, NET_SOL_SOCKET, NET_SO_ERROR, (char*)&err, &el);
       if(err != 0){ failed = true; status = "connect error"; close(); return; }
       connecting = false;
+      if(tls){ status = "tls handshake"; return; }      // the handshake runs over the next frames
       if(::send(fd, req.data(), (int)req.size(), 0) < 0 && !netWouldBlock()){ status = "handshake send failed"; close(); return; }
       status = "handshaking";
       return;
     }
+    if(tls && !tlsReady){
+      int r = mbedtls_ssl_handshake(&ssl);
+      if(r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) return;
+      if(r != 0){ failed = true; status = "tls failed: " + tlsError(r); close(); return; }
+      tlsReady = true;
+      tlsInfo = std::string(mbedtls_ssl_get_version(&ssl)) + " " + mbedtls_ssl_get_ciphersuite(&ssl);
+      hsOut = req; hsOff = 0;
+      status = "handshaking";
+    }
+    if(tls && tlsReady && hsOff < hsOut.size()){
+      int r = mbedtls_ssl_write(&ssl, (const unsigned char*)hsOut.data() + hsOff, hsOut.size() - hsOff);
+      if(r > 0){ txBytes += (unsigned long long)r; hsOff += (size_t)r; }
+      else if(r == MBEDTLS_ERR_SSL_WANT_WRITE || r == MBEDTLS_ERR_SSL_WANT_READ) return;
+      else { status = "handshake send failed"; close(); return; }
+      if(hsOff < hsOut.size()) return;
+    }
     for(;;){
-      int n = (int)recv(fd, (char*)buf, sizeof buf, 0);
+      int n = readBytes((char*)buf, (int)sizeof buf);
       if(n > 0){
         rxBytes += (unsigned long long)n;
         if(!hs) resp.append((const char*)buf, (size_t)n);
@@ -614,8 +781,8 @@ struct NetClient {
         continue;
       }
       if(n == 0){ status = "peer closed"; close(); return; }
-      if(!netWouldBlock()){ status = "recv error"; close(); return; }
-      break;
+      if(n == -2) break;
+      status = "recv error"; close(); return;
     }
     if(!hs){
       size_t end = resp.find("\r\n\r\n");
@@ -645,15 +812,25 @@ struct NetClient {
     }
     while(!outq.empty()){
       size_t left = outq.size() - outOff;
-      int n = (int)::send(fd, (const char*)outq.data() + outOff, (int)left, 0);
+      int n = 0;
+      if(tls && tlsReady){
+        int r = mbedtls_ssl_write(&ssl, outq.data() + outOff, left);
+        if(r > 0) n = r;
+        else if(r == MBEDTLS_ERR_SSL_WANT_WRITE || r == MBEDTLS_ERR_SSL_WANT_READ) n = 0;
+        else { status = "send error"; close(); return; }
+      } else {
+        n = (int)::send(fd, (const char*)outq.data() + outOff, (int)left, 0);
+        if(n < 0){
+          if(netWouldBlock()) n = 0;
+          else { status = "send error"; close(); return; }
+        }
+      }
       if(n > 0){
         txBytes += (unsigned long long)n;
         outOff += (size_t)n;
         if(outOff >= outq.size()){ outq.clear(); outOff = 0; }
         continue;
       }
-      if(n == 0) break;
-      if(!netWouldBlock()){ status = "send error"; close(); return; }
       break;
     }
   }

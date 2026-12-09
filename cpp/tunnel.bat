@@ -1,0 +1,84 @@
+@echo off
+setlocal enabledelayedexpansion
+cd /d "%~dp0"
+set PORT=47101
+set ROOM=MAZE
+
+if not exist cloudflared.exe goto nocloudflared
+if exist selftest.txt del selftest.txt
+
+echo MAZEBOUND - play over the internet
+echo.
+echo  1. starting the game as host on this PC...
+start "" MAZEBOUND.exe --net-host %PORT% --room %ROOM%
+timeout /t 4 /nobreak >nul
+
+set ATTEMPT=0
+:attempt
+set /a ATTEMPT+=1
+if %ATTEMPT% GTR 4 goto notunnel
+echo.
+echo  2. opening the Cloudflare tunnel (attempt %ATTEMPT% of 4)...
+if exist cf.log del cf.log
+start "" /b cmd /c "cloudflared.exe tunnel --url http://127.0.0.1:%PORT% --no-autoupdate > cf.log 2>&1"
+
+set URL=
+for /f "usebackq delims=" %%u in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tunnel-url.ps1"`) do set URL=%%u
+
+if not defined URL (
+  findstr /c:"429" cf.log >nul 2>&1
+  if not errorlevel 1 (
+    echo    Cloudflare is busy with this address right now ^(429^).
+    echo    Waiting 30 seconds and trying again...
+    timeout /t 30 /nobreak >nul
+    goto attempt
+  )
+  echo    No address came back from Cloudflare.
+  goto notunnel
+)
+
+set ADDR=!URL:https://=!
+echo.
+echo  3. YOUR ADDRESS IS:   !ADDR!
+echo.
+echo     Send that to your friend. They run join.bat and paste it.
+echo.
+echo  4. checking that the tunnel really reaches this PC...
+MAZEBOUND.exe --net-selftest wss://!ADDR! --room %ROOM% > nul 2>&1
+
+findstr /c:"SELFTEST OK" selftest.txt >nul 2>&1
+if errorlevel 1 goto selftestfailed
+
+echo.
+echo  TUNNEL OK - a second copy of the game reached this host through Cloudflare.
+echo  TUNNEL OK url=!ADDR!>> selftest.txt
+goto playing
+
+:selftestfailed
+echo.
+echo  TUNNEL FAILED - the tunnel came up but the game could not reach it.
+echo  TUNNEL FAILED - see the line below and selftest.txt>> selftest.txt
+type selftest.txt
+goto playing
+
+:notunnel
+echo.
+echo  TUNNEL FAILED - Cloudflare did not give this PC an address.
+echo  TUNNEL FAILED - cloudflared could not start a tunnel>> selftest.txt
+echo  The game is still running as a host. For two PCs on the same WiFi,
+echo  run host.bat and join.bat instead, and use this PC's WiFi address.
+goto playing
+
+:nocloudflared
+echo  cloudflared.exe is missing from this folder, so there is no tunnel.
+echo  For two PCs on the same WiFi, use host.bat and join.bat instead.
+echo  TUNNEL FAILED - cloudflared.exe not found> selftest.txt
+pause
+exit /b 1
+
+:playing
+echo.
+echo  Leave this window open while you play: closing it ends the tunnel.
+echo  selftest.txt next to this file has the result of the check above.
+echo.
+pause

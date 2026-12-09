@@ -1,0 +1,5 @@
+cloudflared.exe - version 2026.12.0 (built 2026-12-03), Windows amd64
+Source: https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe
+Downloaded 2026-12-09. Licence: Apache License 2.0 (https://github.com/cloudflare/cloudflared/blob/master/LICENSE).
+It is bundled unchanged and used only to open the quick tunnel that tunnel.bat starts. It is not part of
+MAZEBOUND and needs no account.
