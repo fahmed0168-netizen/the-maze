@@ -650,7 +650,7 @@ struct Game {
   int invSel = 0;
   struct RoomItem { float x, z, fx, fz; int kind; int type; bool taken; bool open; float openT; };
   // ---- step 3: host-authoritative replication, two players
-  struct RemotePlayer { int id = 0; float x = 0, z = 0, yaw = 0; unsigned char flags = 0; };
+  struct RemotePlayer { int id = 0; float x = 0, z = 0, yaw = 0; unsigned char flags = 0; int invKeys = 0; bool caught = false; };
   bool netIsHost = false, netIsClient = false, netHelloSent = false;
   int netMyId = 0;
   unsigned int netWorldSeed = 0;
@@ -665,6 +665,8 @@ struct Game {
   unsigned long long netBuildHash = 0;
   float netSeenRemoteTravelled = 0.0f;
   float netLastSeenX = -1e9f, netLastSeenZ = -1e9f, netMyTravelled = 0.0f;
+  int netUsesSent = 0, netUsesOk = 0, netUsesRefused = 0, netGrants = 0, netCaught = 0;
+  bool netCaughtFlag = false;
   unsigned long long netWorldHash();
   unsigned long long netItemHash();
   unsigned long long netMonsterHash();
@@ -1124,6 +1126,32 @@ void Game::updateVisibility(){
   }
 }
 
+// ---------------------------------------------------------------- step 3 wire format
+static NetServer* g_netSrv = nullptr;
+static NetClient* g_netCli = nullptr;
+
+// ---------------------------------------------------------------- step 3 wire format
+// every message is one WebSocket binary frame, first byte is the type
+enum { NET_C_HELLO = 1, NET_H_WELCOME = 2, NET_C_INPUT = 3, NET_H_SNAP = 4, NET_H_BYE = 5,
+       NET_C_USE = 6, NET_H_GRANT = 7 };
+static const int NET_PROTO = 1;
+
+static void netPut8(std::vector<unsigned char>& b, unsigned v){ b.push_back((unsigned char)(v & 255)); }
+static void netPut32(std::vector<unsigned char>& b, unsigned v){ for(int i = 0; i < 4; i++) b.push_back((unsigned char)((v >> (i * 8)) & 255)); }
+static void netPutF(std::vector<unsigned char>& b, float v){ unsigned u; std::memcpy(&u, &v, 4); netPut32(b, u); }
+struct NetReader {
+  const unsigned char* p; size_t n, i = 0; bool bad = false;
+  NetReader(const std::vector<unsigned char>& v){ p = v.data(); n = v.size(); }
+  unsigned u8(){ if(i + 1 > n){ bad = true; return 0; } return p[i++]; }
+  unsigned u32(){ if(i + 4 > n){ bad = true; return 0; } unsigned v = 0; for(int k = 0; k < 4; k++) v |= ((unsigned)p[i + k]) << (k * 8); i += 4; return v; }
+  float f32(){ unsigned u = u32(); float v; std::memcpy(&v, &u, 4); return v; }
+};
+static unsigned long long netHashBytes(unsigned long long h, const void* d, size_t n){
+  const unsigned char* p = (const unsigned char*)d;
+  for(size_t i = 0; i < n; i++){ h ^= p[i]; h *= 1099511628211ull; }
+  return h;
+}
+
 void Game::updatePlayer(float dt){
   // speeds match the web build: crouch 1.7, walk 3.3, run 5.6
   const float speed = 3.3f, sprint = 5.6f, crouchSpeed = 1.7f;
@@ -1395,6 +1423,14 @@ void Game::updatePlayer(float dt){
     }
   }
   bool interactNow = st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT);
+  // in a session the client asks the host to change the world; it never does it itself
+  auto netAsk = [&](unsigned kind, unsigned idx){
+    if(!g_netCli || !netIsClient) return;
+    std::vector<unsigned char> b;
+    netPut8(b, NET_C_USE); netPut8(b, kind); netPut32(b, idx);
+    g_netCli->send(b.data(), b.size());
+    netUsesSent++;
+  };
   if(interactNow && hidden && !enc.active){
     // slide back out from under it: the same noise as going in, and he is on his feet in the open
     hidden = false;
@@ -1410,15 +1446,15 @@ void Game::updatePlayer(float dt){
   } else if(interactNow && !enc.active && !hidden && nearNote >= 0 && aimedAt(notes[nearNote].x, notes[nearNote].z, 0.966f)){
     noteIdx = nearNote; noteOpen = true;
   } else if(interactNow && !enc.active && !hidden && nearDoor && keysTaken >= keysNeeded && !doorOpen && aimedAt(doorX, doorZ, 0.966f)){
-    doorOpen = true; doorAnim = 0.0f; audio.door();
-    toast("THE DOOR IS OPEN");
+    if(netIsClient){ netAsk(3, 0); }
+    else { doorOpen = true; doorAnim = 0.0f; audio.door(); toast("THE DOOR IS OPEN"); }
   } else if(interactNow && !enc.active && !hidden && nearDoor && invKeys > 0 && keysTaken < keysNeeded && !doorOpen && !inserting && aimedAt(doorX, doorZ, 0.966f)){
     // one key at a time: the flight has to finish before the next one leaves your hand
-    invKeys--; inserting = true; insT = 0.0f; audio.key();
+    if(netIsClient) netAsk(3, 0);
+    else { invKeys--; inserting = true; insT = 0.0f; audio.key(); }
   } else if(interactNow && !enc.active && !hidden && lookKey >= 0){
-    keys[lookKey].taken = true; invKeys++;
-    audio.key();
-    toast("KEY TAKEN");
+    if(netIsClient){ netAsk(1, (unsigned)lookKey); }
+    else { keys[lookKey].taken = true; invKeys++; audio.key(); toast("KEY TAKEN"); }
   } else if(interactNow && !enc.active && !hidden && lookBatt >= 0){
     batteries[lookBatt].taken = true; invBatteries++;
     audio.key();
@@ -1435,7 +1471,8 @@ void Game::updatePlayer(float dt){
       searchT += (float)p->dt;
       if(searchT >= 1.2f){
         emitNoise(roomItems[searchIdx].x, roomItems[searchIdx].z, 5.0f);
-        takeRoomItem(searchIdx);          // opens the piece only if it can hand the item over
+        if(netIsClient) netAsk(2, (unsigned)searchIdx);   // the host decides whether that drawer opens
+        else takeRoomItem(searchIdx);     // opens the piece only if it can hand the item over
         searchIdx = -1; searchT = 0.0f;
       }
     }
@@ -1596,29 +1633,6 @@ void Game::updateEncounter(float dt){
 }
 
 
-static NetServer* g_netSrv = nullptr;
-static NetClient* g_netCli = nullptr;
-
-// ---------------------------------------------------------------- step 3 wire format
-// every message is one WebSocket binary frame, first byte is the type
-enum { NET_C_HELLO = 1, NET_H_WELCOME = 2, NET_C_INPUT = 3, NET_H_SNAP = 4, NET_H_BYE = 5 };
-static const int NET_PROTO = 1;
-
-static void netPut8(std::vector<unsigned char>& b, unsigned v){ b.push_back((unsigned char)(v & 255)); }
-static void netPut32(std::vector<unsigned char>& b, unsigned v){ for(int i = 0; i < 4; i++) b.push_back((unsigned char)((v >> (i * 8)) & 255)); }
-static void netPutF(std::vector<unsigned char>& b, float v){ unsigned u; std::memcpy(&u, &v, 4); netPut32(b, u); }
-struct NetReader {
-  const unsigned char* p; size_t n, i = 0; bool bad = false;
-  NetReader(const std::vector<unsigned char>& v){ p = v.data(); n = v.size(); }
-  unsigned u8(){ if(i + 1 > n){ bad = true; return 0; } return p[i++]; }
-  unsigned u32(){ if(i + 4 > n){ bad = true; return 0; } unsigned v = 0; for(int k = 0; k < 4; k++) v |= ((unsigned)p[i + k]) << (k * 8); i += 4; return v; }
-  float f32(){ unsigned u = u32(); float v; std::memcpy(&v, &u, 4); return v; }
-};
-static unsigned long long netHashBytes(unsigned long long h, const void* d, size_t n){
-  const unsigned char* p = (const unsigned char*)d;
-  for(size_t i = 0; i < n; i++){ h ^= p[i]; h *= 1099511628211ull; }
-  return h;
-}
 
 void Game::netBuildFromHost(unsigned int seed, int diff){
   netWorldSeed = seed;
@@ -1717,6 +1731,42 @@ void Game::netStep(float dt){
             remotes.push_back(rp);
           }
           fprintf(stderr, "net: client %d joined room '%s' as player %d at %.2f,%.2f\n", c.id, netRoom.c_str(), c.id, remotes.back().x, remotes.back().z);
+        } else if(type == NET_C_USE){
+          // a client never changes the world itself: it asks, and the host decides
+          unsigned kind = r.u8();
+          unsigned idx = r.u32();
+          if(r.bad) continue;
+          RemotePlayer* rp = nullptr;
+          for(auto& q : remotes) if(q.id == c.id) rp = &q;
+          if(!rp) continue;
+          int ci = (int)(&c - &g_netSrv->conns[0]);
+          auto near = [&](float x, float z, float lim){
+            float dx = x - rp->x, dz = z - rp->z;
+            return dx * dx + dz * dz <= lim * lim;
+          };
+          bool ok = false;
+          const char* why = "out of range";
+          if(kind == 1){
+            if(idx < keys.size() && !keys[idx].taken && near(keys[idx].x, keys[idx].z, 2.6f)){
+              keys[idx].taken = true; rp->invKeys++; ok = true;
+            } else why = (idx < keys.size() && keys[idx].taken) ? "key already taken" : "out of range";
+          } else if(kind == 2){
+            if(idx < roomItems.size() && !roomItems[idx].taken && !roomItems[idx].open && near(roomItems[idx].x, roomItems[idx].z, 2.4f)){
+              int got = roomItems[idx].kind;
+              roomItems[idx].taken = true; roomItems[idx].open = true; ok = true;
+              if(got >= 0){                       // the item goes to the player who searched, not to the host
+                std::vector<unsigned char> g; netPut8(g, NET_H_GRANT); netPut8(g, (unsigned)got);
+                g_netSrv->send(ci, g.data(), g.size()); netGrants++;
+              }
+            } else why = "drawer already empty or out of range";
+          } else if(kind == 3){
+            if(rp->invKeys > 0 && keysTaken < keysNeeded){
+              rp->invKeys--; keysTaken++; ok = true;
+              if(keysTaken >= keysNeeded){ doorOpen = true; doorAnim = 0.0f; audio.door(); }
+            } else why = "no key in hand";
+          }
+          if(ok) netUsesOk++; else netUsesRefused++;
+          fprintf(stderr, "net: use %s kind=%u idx=%u%s%s\n", ok ? "ok" : "refused", kind, idx, ok ? "" : " reason=", ok ? "" : why);
         } else if(type == NET_C_INPUT){
           r.u8();                                  // seq
           unsigned char fl = (unsigned char)r.u8();
@@ -1736,14 +1786,31 @@ void Game::netStep(float dt){
       netPut8(b, NET_H_SNAP);
       netPut32(b, netTick);
       netPut8(b, (unsigned)(remotes.size() + 1));
-      netPut8(b, 0); netPutF(b, pos.x); netPutF(b, pos.z); netPutF(b, yaw); netPut8(b, (crouching ? 1u : 0u) | (hidden ? 2u : 0u));
-      for(auto& rp : remotes){ netPut8(b, (unsigned)rp.id); netPutF(b, rp.x); netPutF(b, rp.z); netPutF(b, rp.yaw); netPut8(b, rp.flags); }
+      netPut8(b, 0); netPutF(b, pos.x); netPutF(b, pos.z); netPutF(b, yaw);
+      netPut8(b, (crouching ? 1u : 0u) | (hidden ? 2u : 0u) | (state == 5 ? 4u : 0u));
+      for(auto& rp : remotes){ netPut8(b, (unsigned)rp.id); netPutF(b, rp.x); netPutF(b, rp.z); netPutF(b, rp.yaw); netPut8(b, (unsigned)(rp.flags | (rp.caught ? 4u : 0u))); }
       netPut8(b, (unsigned)monsters.size());
       for(auto& mn : monsters){
         netPut8(b, (unsigned)mn.kind); netPutF(b, mn.x); netPutF(b, mn.z); netPutF(b, mn.yaw);
         netPut8(b, (unsigned)mn.state); netPutF(b, mn.animT);
       }
       netPut8(b, (unsigned)((doorOpen ? 1u : 0u) | (keysTaken >= keysNeeded ? 2u : 0u)));
+      {
+        // the world state both players share: which keys are in the lock, and which drawers are
+        // already open or empty. The host is the only one that decides any of it.
+        unsigned km = 0;
+        for(size_t i = 0; i < keys.size() && i < 32; i++) if(keys[i].taken) km |= (1u << i);
+        netPut32(b, km);
+        netPut8(b, (unsigned)keysTaken);            // how many keys are already in the lock
+        netPut32(b, (unsigned)roomItems.size());
+        unsigned char acc = 0; int bits = 0;
+        for(auto& it : roomItems){
+          unsigned v = (it.taken ? 1u : 0u) | (it.open ? 2u : 0u);
+          acc |= (unsigned char)(v << bits); bits += 2;
+          if(bits == 8){ netPut8(b, acc); acc = 0; bits = 0; }
+        }
+        if(bits > 0) netPut8(b, acc);
+      }
       netLastHash = netHashBytes(1469598103934665603ull, b.data(), b.size());
       for(size_t i = 0; i < g_netSrv->conns.size(); i++) if(g_netSrv->conns[i].hs) g_netSrv->send((int)i, b.data(), b.size());
       netSnapsSent++;
@@ -1792,6 +1859,12 @@ void Game::netStep(float dt){
         unsigned seed = r.u32();
         int diff = (int)r.u8();
         if(!r.bad){ netBuildFromHost(seed, diff); netWelcomed = 1; }
+      } else if(type == NET_H_GRANT){
+        unsigned kd = r.u8();
+        if(!r.bad && kd < IT_COUNT){
+          for(int q = 0; q < 4; q++) if(inv[q] < 0){ inv[q] = (int)kd; break; }
+          netGrants++;
+        }
       } else if(type == NET_H_BYE){
         fprintf(stderr, "net: host refused the join (room code or version)\n");
         g_netCli->close();
@@ -1806,7 +1879,11 @@ void Game::netStep(float dt){
           float x = r.f32(), z = r.f32(), yw = r.f32();
           unsigned char fl = (unsigned char)r.u8();
           if(r.bad) break;
-          if((int)id == netMyId){ pos.x = x; pos.z = z; continue; }   // my own body, from the host
+          if((int)id == netMyId){
+            pos.x = x; pos.z = z;                                     // my own body, from the host
+            if((fl & 4u) && !netCaughtFlag){ netCaughtFlag = true; netCaught++; state = 5; endSel = 0; audio.lose(); }   // the host says caught
+            continue;
+          }
           if(netLastSeenX > -1e8f){
             float dx = x - netLastSeenX, dz = z - netLastSeenZ;
             netSeenRemoteTravelled += std::sqrt(dx * dx + dz * dz);
@@ -1822,6 +1899,27 @@ void Game::netStep(float dt){
           mn.kind = (int)r.u8();
           mn.x = r.f32(); mn.z = r.f32(); mn.yaw = r.f32();
           mn.state = (int)r.u8(); mn.animT = r.f32();
+        }
+        {
+          unsigned ds = r.u8();
+          if(!r.bad) doorOpen = (ds & 1u) != 0;
+          unsigned km = r.u32();
+          unsigned lk = r.u8();
+          unsigned ni = r.u32();
+          if(!r.bad){
+            keysTaken = (int)lk;
+            for(size_t i = 0; i < keys.size() && i < 32; i++) keys[i].taken = ((km >> i) & 1u) != 0;
+            unsigned char acc = 0; int bits = 0;
+            for(unsigned i = 0; i < ni; i++){
+              if(bits == 0){ acc = (unsigned char)r.u8(); bits = 8; }
+              if(r.bad) break;
+              if(i < roomItems.size()){
+                roomItems[i].taken = (acc & 1u) != 0;
+                roomItems[i].open  = (acc & 2u) != 0;
+              }
+              acc = (unsigned char)(acc >> 2); bits -= 2;
+            }
+          }
         }
         netSnapsRecv++;
       }
@@ -1928,7 +2026,15 @@ void Game::updateGame(float dt){
     }
     if(mn.state == 2){ mn.searchT -= dt; if(mn.searchT <= 0){ mn.state = 0; mn.listenT = 0.0f; mn.path.clear(); mn.pathI = 0; mn.goalX = mn.goalZ = -1; } }
 
-    if(dist < 1.15f && !hidden){ state = 5; endSel = 0; audio.lose(); }
+    if(dist < 1.15f && !hidden && !netIsClient){ state = 5; endSel = 0; audio.lose(); }
+    // a remote body is caught the same way, and only the host gets to say so
+    if(netIsHost){
+      for(auto& rp : remotes){
+        if(rp.caught) continue;
+        float rdx = mn.x - rp.x, rdz = mn.z - rp.z;
+        if(rdx * rdx + rdz * rdz < 1.15f * 1.15f){ rp.caught = true; netCaught++; }
+      }
+    }
     if(state != 1) return;                      // caught: stop simulating this frame
 
     mn.animT += dt;
@@ -3733,7 +3839,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.26", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.27", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -4739,6 +4845,11 @@ int gameRun(Platform* p, int argc, char** argv){
   g.init(p);
   std::string shot;
   double netWalkSecs = 0.0;        // --net-walk: how long the scripted walk runs in a session test
+  int netPoke = -1;                // --net-poke: on the host, search this drawer mid-session (shared-state test)
+  bool netUseTest = false;         // --net-use-test: the client asks the host to search a drawer near it
+  int netPlace = -1;               // --net-place: test hook, put the joining body beside this drawer
+  bool netStageTest = false;       // --net-stage-test: host-side hook, walk the joining body through the test spots
+  bool netCatchTest = false;       // --net-catch-test: host-side hook, stand the joining body in front of a hunter
   int frames = 0;
   bool autorun = false, nearKey = false, atVent = false, wantPause = false, lookDown = false, diffScreen = false, nearMon = false, dangerShot = false;
   bool flashShot = false, verifyFlash = false; float flashAt = 0.30f;
@@ -4762,7 +4873,8 @@ int gameRun(Platform* p, int argc, char** argv){
   bool verifySeed = false;
   double netSessionSecs = 0.0;
   std::string netRoom = "";
-  int netHostPort = 0, netbenchFrames = 0;      // step 1: transport only, no replication yet
+  int netHostPort = 0, netbenchFrames = 0;
+  bool netAny = false;            // --net-any: bind every interface, for a two-machine test on one WiFi      // step 1: transport only, no replication yet
   std::string netConnectTo = "";
   static NetServer netSrv;                      // one listener for the life of the process
   static bool netOn = false;
@@ -4789,6 +4901,11 @@ int gameRun(Platform* p, int argc, char** argv){
   for(int i = 1; i < argc; i++){
     if(!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
     else if(!strcmp(argv[i], "--net-walk") && i + 1 < argc) netWalkSecs = atof(argv[++i]);
+    else if(!strcmp(argv[i], "--net-poke") && i + 1 < argc) netPoke = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--net-use-test")) netUseTest = true;
+    else if(!strcmp(argv[i], "--net-place") && i + 1 < argc) netPlace = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--net-stage-test")) netStageTest = true;
+    else if(!strcmp(argv[i], "--net-catch-test")) netCatchTest = true;
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--diff") && i + 1 < argc){ g.diffSel = atoi(argv[++i]); diffOverride = g.diffSel; }
     else if(!strcmp(argv[i], "--run")) autorun = true;
@@ -4852,6 +4969,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--room") && i + 1 < argc) netRoom = argv[++i];
     else if(!strcmp(argv[i], "--net-session") && i + 1 < argc) netSessionSecs = atof(argv[++i]);
     else if(!strcmp(argv[i], "--net-host") && i + 1 < argc) netHostPort = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--net-any")) netAny = true;
     else if(!strcmp(argv[i], "--net-connect") && i + 1 < argc) netConnectTo = argv[++i];
     else if(!strcmp(argv[i], "--netbench") && i + 1 < argc) netbenchFrames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
@@ -4912,7 +5030,7 @@ int gameRun(Platform* p, int argc, char** argv){
   g_netSrv = &netSrv;
   g_netCli = &netCli;
   if(netHostPort > 0){
-    if(netSrv.listen(netHostPort)){ netOn = true; fprintf(stderr, "net: listening on ws://127.0.0.1:%d\n", netHostPort); }
+    if(netSrv.listen(netHostPort, netAny)){ netOn = true; fprintf(stderr, "net: listening on ws://%s:%d\n", netAny ? "0.0.0.0" : "127.0.0.1", netHostPort); }
     else fprintf(stderr, "net: could not listen on port %d\n", netHostPort);
   }
   if(!netConnectTo.empty()){
@@ -6701,7 +6819,65 @@ int gameRun(Platform* p, int argc, char** argv){
         lastPX = g.pos.x; lastPZ = g.pos.z;
       }
       g.updateGame(1.0f / 60.0f);
-      if(g.state != 1) g.state = 1;                             // keep the session running
+      if(g.state != 1 && !g.netCaughtFlag) g.state = 1;         // keep the session running unless the host called a catch
+      if(g.netIsHost && netCatchTest && !g.remotes.empty() && !g.monsters.empty() && sessFrame == 400){
+        g.remotes[0].x = g.monsters[0].x + 0.3f; g.remotes[0].z = g.monsters[0].z;
+        fprintf(stderr, "net-catch: player 1 stood in front of hunter 0 at %.2f,%.2f\n", g.monsters[0].x, g.monsters[0].z);
+      }
+      if(g.netIsHost && netStageTest && !g.remotes.empty()){
+        // test hook: stand the joining body at the three places the request test uses
+        if(sessFrame == 200){
+          int best = -1;
+          for(int q = 0; q < (int)g.roomItems.size(); q++) if(g.roomItems[q].kind >= 0 && !g.roomItems[q].taken){ best = q; break; }
+          if(best >= 0){ g.remotes[0].x = g.roomItems[best].x + 1.2f; g.remotes[0].z = g.roomItems[best].z;
+            fprintf(stderr, "net-place: player beside item drawer %d\n", best); }
+        } else if(sessFrame == 400 && !g.keys.empty()){
+          g.remotes[0].x = g.keys[0].x + 1.0f; g.remotes[0].z = g.keys[0].z;
+          fprintf(stderr, "net-place: player beside key 0\n");
+        } else if(sessFrame == 600){
+          g.remotes[0].x = g.doorX + 1.0f; g.remotes[0].z = g.doorZ;
+          g.remotes[0].invKeys = g.keysNeeded;      // test hook: the earlier pickups are proven above
+          fprintf(stderr, "net-place: player beside the door carrying %d keys\n", g.keysNeeded);
+        }
+      }
+      if(g.netIsHost && netPlace >= 0 && sessFrame == 200 && !g.remotes.empty() && netPlace < (int)g.roomItems.size()){
+        // test hook: stand the joining player beside that drawer so the request has a real range to pass
+        g.remotes[0].x = g.roomItems[netPlace].x + 1.2f;
+        g.remotes[0].z = g.roomItems[netPlace].z;
+        fprintf(stderr, "net-place: player %d beside drawer %d at %.2f,%.2f\n", g.remotes[0].id, netPlace, g.remotes[0].x, g.remotes[0].z);
+      }
+      if(g.netIsClient && netUseTest && sessFrame == 120){
+        // one request that must be refused (a drawer across the maze) and one that must be accepted
+        g.netUsesSent++;
+        { std::vector<unsigned char> b; netPut8(b, NET_C_USE); netPut8(b, 2); netPut32(b, 0);
+          if(g_netCli) g_netCli->send(b.data(), b.size()); }
+        int best = -1; float bd = 1e9f;
+        for(int q = 0; q < (int)g.roomItems.size(); q++){
+          if(g.roomItems[q].taken || g.roomItems[q].open || g.roomItems[q].kind < 0) continue;
+          float dx = g.roomItems[q].x - g.pos.x, dz = g.roomItems[q].z - g.pos.z;
+          float dd = dx * dx + dz * dz;
+          if(dd < bd){ bd = dd; best = q; }
+        }
+        if(best >= 0){ std::vector<unsigned char> b; netPut8(b, NET_C_USE); netPut8(b, 2); netPut32(b, (unsigned)best);
+          if(g_netCli) g_netCli->send(b.data(), b.size()); g.netUsesSent++;
+          fprintf(stderr, "net-use: asking for drawer %d at %.2f m\n", best, std::sqrt(bd)); }
+      }
+      if(g.netIsClient && netUseTest && (sessFrame == 300 || (sessFrame >= 500 && sessFrame <= 760 && (sessFrame % 10) == 0))){
+        std::vector<unsigned char> b;
+        if(sessFrame == 300){ netPut8(b, NET_C_USE); netPut8(b, 1); netPut32(b, 0); }        // take key 0
+        else { netPut8(b, NET_C_USE); netPut8(b, 3); netPut32(b, 0); }                       // put a key in the lock
+        if(g_netCli) g_netCli->send(b.data(), b.size());
+        g.netUsesSent++;
+        fprintf(stderr, "net-use: asking %s\n", sessFrame == 300 ? "for key 0" : "to turn a key in the lock");
+      }
+      if(g.netIsHost && netPoke >= 0 && sessFrame == 90 && netPoke < (int)g.roomItems.size()){
+        // the host is the one that decides: a drawer is searched, a key goes in the lock, the door opens
+        g.roomItems[netPoke].taken = true;
+        g.roomItems[netPoke].open = true;
+        if(!g.keys.empty()) g.keys[0].taken = true;
+        g.doorOpen = true;
+        fprintf(stderr, "net-poke: host searched item %d, took key 0, opened the door\n", netPoke);
+      }
       g.loadT = 0.0f;                                           // no loading splash: the world is up
       // the session is a 60 Hz tick; a surfaceless render every 10th frame keeps the timing honest
       bool capFrame = !shot.empty() && sessFrame == 210;
@@ -6735,12 +6911,18 @@ int gameRun(Platform* p, int argc, char** argv){
       if(!g.remotes.empty()){ rx = g.remotes[0].x; rz = g.remotes[0].z; rid = g.remotes[0].id; }
       fprintf(stderr, "net-session host: maze=%dx%d spawn=%d,%d gridHash=%016llx itemHash=%016llx monsterHash=%016llx\n",
               g.maze.W, g.maze.H, g.maze.spawnX, g.maze.spawnZ, (unsigned long long)gridHash(g.maze), g.netItemHash(), g.netMonsterHash());
+      int itk = 0; for(auto& q : g.roomItems) if(q.taken) itk++;
+      int ktk = 0; for(auto& q : g.keys) if(q.taken) ktk++;
+      fprintf(stderr, "net-session host: state itemsTaken=%d keysInPack=%d lock=%d/%d door=%d uses ok=%d refused=%d grants=%d caught=%d\n", itk, ktk, g.keysTaken, g.keysNeeded, (int)g.doorOpen, g.netUsesOk, g.netUsesRefused, g.netGrants, g.netCaught);
       fprintf(stderr, "net-session host: seconds=%.1f welcomed=%d clients=%d snapsSent=%d lastTick=%u hunters=%d items=%d buildHash=%016llx worldHash=%016llx remoteId=%d remotePos=%.2f,%.2f remoteTravelled=%.2f m hostTravelled=%.2f m hostPos=%.2f,%.2f\n",
               netSessionSecs, g.netWelcomed, netSrv.clientCount(), g.netSnapsSent, g.netTick, (int)g.monsters.size(), (int)g.roomItems.size(), g.netBuildHash, wh, rid, rx, rz, g.netRemoteTravelled, g.netMyTravelled, g.pos.x, g.pos.z);
     }
     if(g.netIsClient){
       fprintf(stderr, "net-session client: maze=%dx%d spawn=%d,%d gridHash=%016llx itemHash=%016llx monsterHash=%016llx\n",
               g.maze.W, g.maze.H, g.maze.spawnX, g.maze.spawnZ, (unsigned long long)gridHash(g.maze), g.netItemHash(), g.netMonsterHash());
+      int itk = 0; for(auto& q : g.roomItems) if(q.taken) itk++;
+      int ktk = 0; for(auto& q : g.keys) if(q.taken) ktk++;
+      fprintf(stderr, "net-session client: state itemsTaken=%d keysInPack=%d lock=%d/%d door=%d usesSent=%d grants=%d pack=%d,%d,%d,%d caught=%d state=%d\n", itk, ktk, g.keysTaken, g.keysNeeded, (int)g.doorOpen, g.netUsesSent, g.netGrants, g.inv[0], g.inv[1], g.inv[2], g.inv[3], g.netCaught, g.state);
       fprintf(stderr, "net-session client: seconds=%.1f welcomed=%d snapsRecv=%d lastTick=%u hunters=%d items=%d buildHash=%016llx worldHash=%016llx myPos=%.2f,%.2f myTravelled=%.2f m remotes=%d hostBodyTravelledSeen=%.2f m hostBodyPos=%.2f,%.2f\n",
               netSessionSecs, g.netWelcomed, g.netSnapsRecv, g.netTick, (int)g.monsters.size(), (int)g.roomItems.size(), g.netBuildHash, wh, g.pos.x, g.pos.z, g.netMyTravelled, (int)g.remotes.size(),
               (double)g.netSeenRemoteTravelled, g.remotes.empty() ? 0.0f : g.remotes[0].x, g.remotes.empty() ? 0.0f : g.remotes[0].z);
