@@ -4393,11 +4393,19 @@ void Game::drawScreenState(float W, float H){
   } else if(state == 0){
     screenBg(W, H, 1.0f);
     titleBlock(W * 0.5f, H * 0.085f, "MAZEBOUND", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
+#ifdef MAZE_GLES2
+    // the phone has no cloudflared and no co-op, so the menu offers only what works there
+    const int menuCount = 3;
+    const char* items[3] = { "PLAY", "SETTINGS", "QUIT" };
+    const char* subs[3] = { "PICK A MODE", "", "" };
+#else
+    const int menuCount = 4;
     const char* items[4] = { "PLAY", "ONLINE", "SETTINGS", "QUIT" };
     const char* subs[4] = { "PICK A MODE", "HOST OR JOIN OVER THE INTERNET", "", "" };
+#endif
     float by = H * 0.375f;
-    for(int i = 0; i < 4; i++){
-      int kind = (i == 0) ? 1 : (i == 3 ? 2 : 0);
+    for(int i = 0; i < menuCount; i++){
+      int kind = (i == 0) ? 1 : (i == menuCount - 1 ? 2 : 0);
       float w2 = (kind == 2) ? 230.0f : 330.0f;
       float y = by + (float)i * 56.0f;
       bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
@@ -4408,12 +4416,16 @@ void Game::drawScreenState(float W, float H){
           st.setupDone = true;      // no first-run setup any more: PLAY goes straight to the mode screen
           goScreen(9, true);
         }
+#ifdef MAZE_GLES2
+        else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; goScreen(6, true); }
+#else
         else if(i == 1){ onlineSel = 0; onlineMsg.clear(); goScreen(20, true); }
         else if(i == 2){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; goScreen(6, true); }
+#endif
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.38", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.46", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
