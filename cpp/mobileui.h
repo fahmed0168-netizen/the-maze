@@ -43,4 +43,60 @@ static const float packBottom = 0.045f;   // gap under the bar, fraction of the 
 static inline float packWidth(){ return 4.0f * packSlot + 3.0f * packGap; }
 static inline float packLeft(){ return 0.5f - packWidth() * 0.5f; }
 
+// ---------------------------------------------------------------- the live layout
+// The table above is what the game ships with. The live copy below is what is drawn and hit-tested:
+// slot 0 is the movement stick, slots 1..buttonCount are the buttons in table order. The layout
+// editor writes into it, the settings file stores it, and both the game and the platform read it, so
+// a moved button is drawn exactly where a finger finds it.
+static const int slotCount = buttonCount + 1;
+
+struct Layout {
+  float x[slotCount], y[slotCount], r[slotCount];
+};
+
+static inline int slotOfAction(int a){
+  for(int i = 0; i < buttonCount; i++) if(buttons[i].action == a) return i + 1;
+  return -1;
+}
+
+static inline Layout defaultLayout(){
+  Layout L;
+  L.x[0] = stick.x; L.y[0] = stick.y; L.r[0] = stick.r;
+  for(int i = 0; i < buttonCount; i++){
+    L.x[i + 1] = buttons[i].x; L.y[i + 1] = buttons[i].y; L.r[i + 1] = buttons[i].r;
+  }
+  return L;
+}
+
+// the one table everything reads
+inline Layout& live(){
+  static Layout L = defaultLayout();
+  return L;
+}
+
+// the edges he cannot cross. The centre stays inside this box, so a control can never be parked off
+// the glass or under the system bar, and it never shrinks below what the smallest shipped one is.
+static const float keepX0 = 0.03f, keepX1 = 0.97f, keepY0 = 0.06f, keepY1 = 0.94f;
+static const float minR = 0.040f, minScale = 0.70f, maxScale = 1.60f;
+
+static inline float minRFor(int slot){
+  float m = (slot == 0 ? stick.r : buttons[slot - 1].r) * minScale;
+  return m < minR ? minR : m;
+}
+static inline float maxRFor(int slot){
+  return (slot == 0 ? stick.r : buttons[slot - 1].r) * maxScale;
+}
+
+static inline void sanitiseSlot(Layout& L, int i){
+  if(L.x[i] < keepX0) L.x[i] = keepX0;
+  if(L.x[i] > keepX1) L.x[i] = keepX1;
+  if(L.y[i] < keepY0) L.y[i] = keepY0;
+  if(L.y[i] > keepY1) L.y[i] = keepY1;
+  if(!(L.r[i] >= minRFor(i))) L.r[i] = minRFor(i);      // also catches a NaN from a hand-edited file
+  if(L.r[i] > maxRFor(i)) L.r[i] = maxRFor(i);
+}
+static inline void sanitise(Layout& L){
+  for(int i = 0; i < slotCount; i++) sanitiseSlot(L, i);
+}
+
 }  // namespace mobileui

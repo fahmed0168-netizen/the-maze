@@ -5,6 +5,9 @@
 #include <cstdlib>
 #include <cmath>
 #include <string>
+#ifdef MAZE_GLES2
+#include "mobileui.h"      // the on-screen control table the layout editor edits
+#endif
 
 enum Action {
   A_FWD = 0, A_BACK, A_LEFT, A_RIGHT, A_RUN, A_CROUCH, A_JUMP, A_INTERACT,
@@ -63,6 +66,10 @@ struct Settings {
   int fxOn[FX_COUNT];
   float fxAmt[FX_COUNT];
   int keys[A_COUNT];
+#ifdef MAZE_GLES2
+  // where every on-screen control sits and how big it is: slot 0 is the stick, then the buttons
+  float tlX[mobileui::slotCount], tlY[mobileui::slotCount], tlR[mobileui::slotCount];
+#endif
   float best[6];
   bool bestSet[6];
 
@@ -76,6 +83,10 @@ struct Settings {
     volume = 70; sfxVol = 85; monVol = 100; sens = 100.0f;
     invertY = false; bob = true; crosshair = true; showFps = false; full = true;
     for(int i = 0; i < A_COUNT; i++) keys[i] = ACTION_DEFAULT_KEYS[i];
+#ifdef MAZE_GLES2
+    mobileui::Layout dl = mobileui::defaultLayout();
+    for(int i = 0; i < mobileui::slotCount; i++){ tlX[i] = dl.x[i]; tlY[i] = dl.y[i]; tlR[i] = dl.r[i]; }
+#endif
     for(int i = 0; i < 6; i++){ best[i] = 0.0f; bestSet[i] = false; }
     // defaults tuned for a GT 210: the cheap ones on, the two that cost a pass or fight the
     // darkness off. Everything is switchable in SETTINGS > EFFECTS.
@@ -155,6 +166,9 @@ struct Settings {
     for(int i = 0; i < A_COUNT; i++) fprintf(f, "key%d %d\n", i, keys[i]);
     for(int i = 0; i < 6; i++) if(bestSet[i]) fprintf(f, "best%d %.2f\n", i, best[i]);
     for(int i = 0; i < FX_COUNT; i++) fprintf(f, "fx%d %d %.3f\n", i, fxOn[i], fxAmt[i]);
+#ifdef MAZE_GLES2
+    for(int i = 0; i < mobileui::slotCount; i++) fprintf(f, "tl%d %.4f %.4f %.4f\n", i, tlX[i], tlY[i], tlR[i]);
+#endif
     fclose(f);
     return true;
   }
@@ -165,8 +179,8 @@ struct Settings {
     char line[256];
     bool sawSetup = false;
     while(fgets(line, sizeof line, f)){
-      char k[32] = {0}; double v = 0, v2 = 0;
-      int got = sscanf(line, "%31s %lf %lf", k, &v, &v2);
+      char k[32] = {0}; double v = 0, v2 = 0, v3 = 0;
+      int got = sscanf(line, "%31s %lf %lf %lf", k, &v, &v2, &v3);
       if(got < 2) continue;
       if(!strcmp(k, "preset")) preset = (int)v;
       else if(!strcmp(k, "aa")) aa = (int)v;
@@ -192,6 +206,9 @@ struct Settings {
       else if(!strncmp(k, "key", 3)){ int i = atoi(k + 3); if(i >= 0 && i < A_COUNT) keys[i] = (int)v; }
       else if(!strncmp(k, "best", 4)){ int i = atoi(k + 4); if(i >= 0 && i < 6){ best[i] = (float)v; bestSet[i] = true; } }
       else if(!strncmp(k, "fx", 2)){ int i = atoi(k + 2); if(i >= 0 && i < FX_COUNT){ fxOn[i] = v != 0 ? 1 : 0; if(got >= 3) fxAmt[i] = (float)v2; } }
+#ifdef MAZE_GLES2
+      else if(!strncmp(k, "tl", 2)){ int i = atoi(k + 2); if(i >= 0 && i < mobileui::slotCount && got >= 4){ tlX[i] = (float)v; tlY[i] = (float)v2; tlR[i] = (float)v3; } }
+#endif
     }
     fclose(f);
     if(!sawSetup) setupDone = true;   // a settings.cfg from before the setup screen: skip it
@@ -225,7 +242,30 @@ struct Settings {
       if(fxAmt[i] < 0.0f) fxAmt[i] = 0.0f;
       if(fxAmt[i] > 1.0f) fxAmt[i] = 1.0f;
     }
+#ifdef MAZE_GLES2
+    for(int i = 0; i < mobileui::slotCount; i++){
+      if(tlX[i] < mobileui::keepX0) tlX[i] = mobileui::keepX0;
+      if(tlX[i] > mobileui::keepX1) tlX[i] = mobileui::keepX1;
+      if(tlY[i] < mobileui::keepY0) tlY[i] = mobileui::keepY0;
+      if(tlY[i] > mobileui::keepY1) tlY[i] = mobileui::keepY1;
+      if(!(tlR[i] >= mobileui::minRFor(i))) tlR[i] = mobileui::minRFor(i);
+      if(tlR[i] > mobileui::maxRFor(i)) tlR[i] = mobileui::maxRFor(i);
+    }
+#endif
   }
+
+#ifdef MAZE_GLES2
+  // the settings copy into the table the game draws from and the platform hit-tests
+  void toLive() const {
+    mobileui::Layout& L = mobileui::live();
+    for(int i = 0; i < mobileui::slotCount; i++){ L.x[i] = tlX[i]; L.y[i] = tlY[i]; L.r[i] = tlR[i]; }
+    mobileui::sanitise(L);
+  }
+  void fromLive(){
+    const mobileui::Layout& L = mobileui::live();
+    for(int i = 0; i < mobileui::slotCount; i++){ tlX[i] = L.x[i]; tlY[i] = L.y[i]; tlR[i] = L.r[i]; }
+  }
+#endif
 
   // rebinding: swap with whoever already holds the key
   void bind(int action, int code){

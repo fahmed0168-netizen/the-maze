@@ -380,19 +380,28 @@ struct AndroidPlatform : Platform {
   int slotForPointer[8] = {};
   bool latched[32] = {};        // toggle buttons (run, zoom) keep their state between taps
 
-  static bool inCircle(const mobileui::Circle& c, float x, float y, float W, float H){
-    float dx = x - c.x * W, dy = y - c.y * H, r = c.r * H;
+  // the stick is slot 0 of the live layout, so moving it in the editor moves it here too
+  // radii are a fraction of the short side, the same number the game draws with
+  static float radPx(float r, float W, float H){ return r * (W < H ? W : H); }
+
+  static bool inStick(float x, float y, float W, float H){
+    const mobileui::Layout& L = mobileui::live();
+    float dx = x - L.x[0] * W, dy = y - L.y[0] * H, r = radPx(L.r[0], W, H);
     return dx * dx + dy * dy <= r * r;
   }
 
   int controlAt(float x, float y, int& slot){
     const float W = (float)width, H = (float)height;
     slot = -1;
+    // the smallest control under the finger wins, so a button he drops on top of a bigger one still
+    // answers: with a movable layout two circles can overlap and the small one has to stay reachable
+    const mobileui::Layout& L = mobileui::live();
+    int best = -1; float bestR = 1e9f;
     for(int i = 0; i < mobileui::buttonCount; i++){
-      const mobileui::Btn& b = mobileui::buttons[i];
-      mobileui::Circle c = { b.x, b.y, b.r };
-      if(inCircle(c, x, y, W, H)) return b.action;
+      float dx = x - L.x[i + 1] * W, dy = y - L.y[i + 1] * H, r = radPx(L.r[i + 1], W, H);
+      if(dx * dx + dy * dy <= r * r && r < bestR){ best = i; bestR = r; }
     }
+    if(best >= 0) return mobileui::buttons[best].action;
     // the pack bar: a tap on a slot picks that slot
     const float sz = mobileui::packSlot * W, gap = mobileui::packGap * W;
     const float x0 = mobileui::packLeft() * W, y0 = H - mobileui::packBottom * H - sz;
@@ -505,12 +514,14 @@ struct AndroidPlatform : Platform {
         setControl(ctl, slot, true);
         return;
       }
-      if(touchControls && inCircle(mobileui::stick, x, y, W, H) && stickId < 0){ stickId = pointerId; return; }
+      if(touchControls && inStick(x, y, W, H) && stickId < 0){ stickId = pointerId; return; }
       if(lookId < 0){ lookId = pointerId; lookLX = x; lookLY = y; in.mouse[0] = true; }
     } else if(a == AMOTION_EVENT_ACTION_MOVE){
       if(pointerId == stickId){
-        float dx = (x - mobileui::stick.x * W) / (mobileui::stick.r * H);
-        float dy = (y - mobileui::stick.y * H) / (mobileui::stick.r * H);
+        const mobileui::Layout& SL = mobileui::live();
+        float sr = radPx(SL.r[0], W, H);
+        float dx = (x - SL.x[0] * W) / sr;
+        float dy = (y - SL.y[0] * H) / sr;
         if(dx < -1.0f) dx = -1.0f;
         if(dx > 1.0f) dx = 1.0f;
         if(dy < -1.0f) dy = -1.0f;

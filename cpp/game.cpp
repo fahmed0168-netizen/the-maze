@@ -855,7 +855,19 @@ struct Game {
   void startHostSession(); void startJoinSession(); void hostOpen();
   void drawInventory(float W, float H);
 #ifdef MAZE_GLES2
-  void drawTouchControls(float W, float H);
+  void drawTouchControls(float W, float H, float uis);
+#ifdef MAZE_GLES2
+  // the layout editor (state 23)
+  int edSel = -1;
+  bool edDown = false, edDrag = false;
+  float edDX = 0.0f, edDY = 0.0f, edFlash = 0.0f;
+  char edMsg[72] = {0};
+  float edEntry[mobileui::slotCount * 3] = {0};
+  void openLayoutEditor();
+  void layoutEditorInput();
+  void drawLayoutEditor();
+  void fixPauseOverlap();
+#endif
 #endif
   int roomAt(float x, float z);
   void spawnRoomItems(bool all);
@@ -3138,7 +3150,7 @@ void Game::render(){
 
   // menus, panels and the loading splash are opaque screens: drawing the maze behind
   // them cost a full world pass per frame and leaked walls through the slide fades.
-  bool guiOnly = (state == 0 || state == 3 || state == 6 || state == 8 || state == 9 || state == 12) || loadT > 0.0f;
+  bool guiOnly = (state == 0 || state == 3 || state == 6 || state == 8 || state == 9 || state == 12 || state == 23) || loadT > 0.0f;
   if(guiOnly){
     glBindFramebuffer(GL_FRAMEBUFFER, p->targetFbo());
     glViewport(0, 0, p->width, p->height);
@@ -3646,14 +3658,15 @@ void Game::drawInventory(float W, float H){
 #ifdef MAZE_GLES2
 // The phone has no keyboard, so the controls are on the glass. The table lives in mobileui.h and the
 // platform hit-tests the same entries, so what is drawn is exactly what answers a finger.
-void Game::drawTouchControls(float W, float H){
-  const float R = H;   // radii are a fraction of the height, the same numbers the platform uses
+void Game::drawTouchControls(float W, float H, float uis){
+  const float R = std::min(W, H);   // radii are a fraction of the short side, the same numbers the platform uses
+  const mobileui::Layout& L = mobileui::live();   // what the editor moved, what the platform hit-tests
   auto discAt = [&](float cx, float cy, float r, float cr, float cg, float cb, float ca){
     ui.disc(cx, cy, r, cr, cg, cb, ca, 40);
   };
   for(int i = 0; i < mobileui::buttonCount; i++){
     const mobileui::Btn& b = mobileui::buttons[i];
-    float cx = b.x * W, cy = b.y * H, r = b.r * R;
+    float cx = L.x[i + 1] * W, cy = L.y[i + 1] * H, r = L.r[i + 1] * R;
     bool lit = false;
     if(b.action == mobileui::A_LIGHT) lit = torchOn;
     else if(b.action == mobileui::A_MAP) lit = mapOpen;
@@ -3661,10 +3674,12 @@ void Game::drawTouchControls(float W, float H){
     discAt(cx, cy, r, lit ? 0.92f : 0.62f, lit ? 0.96f : 0.70f, lit ? 1.00f : 0.80f, 0.26f);
     discAt(cx, cy, r * 0.86f, 0.05f, 0.06f, 0.08f, 0.62f);
     discAt(cx, cy, r * 0.78f, 0.08f, 0.10f, 0.13f, 0.55f);
-    ui.textTrackedCentered(cx, cy - PXS(9.0f) * 0.55f, b.label, PXS(9.0f), 1.0f, 0.94f, 0.97f, 1.00f);
+    // the label follows the button: it never shrinks with a small GUI scale, which made it unreadable
+    const float lu = (uis < 1.0f) ? 1.0f : uis;
+    ui.textTrackedCentered(cx, cy - PXS(9.0f * lu) * 0.55f, b.label, PXS(9.0f * lu), 1.0f, 0.94f, 0.97f, 1.00f);
   }
   {
-    float cx = mobileui::stick.x * W, cy = mobileui::stick.y * H, r = mobileui::stick.r * R;
+    float cx = L.x[0] * W, cy = L.y[0] * H, r = L.r[0] * R;
     discAt(cx, cy, r, 0.62f, 0.70f, 0.80f, 0.22f);
     discAt(cx, cy, r * 0.94f, 0.05f, 0.06f, 0.08f, 0.42f);
     float kx = (p->in.down['D'] ? 1.0f : 0.0f) - (p->in.down['A'] ? 1.0f : 0.0f);
@@ -4724,7 +4739,13 @@ void Game::drawHud(){
   drawBootLayers(W, H);
 #ifdef MAZE_GLES2
   // on the glass, above the effect pass, so a finger can see what it is about to press
-  if(state == 1 && loadT <= 0.0f) drawTouchControls(W, H);
+  if(state == 1 && loadT <= 0.0f){
+    // the platform hit-tests in real pixels, so the controls are drawn in real pixels too: at any GUI
+    // scale a button is exactly where a finger finds it
+    ui.setScale(1.0f);
+    drawTouchControls((float)p->width, (float)p->height, uis);
+    ui.setScale(uis);
+  }
 #endif
   ui.flush(p->width, p->height);
 }
@@ -4800,7 +4821,11 @@ void Game::drawScreenState(float W, float H){
   // capture only: the item card shows the model on its own, so no HUD and no overlays
   if(g_itemCard >= 0) return;
   char buf[160];
-  if(state == 12){
+  if(state == 23){
+#ifdef MAZE_GLES2
+    drawLayoutEditor();
+#endif
+  } else if(state == 12){
     drawCutscene(W, H);
   } else if(state == 20 || state == 21 || state == 22){
     drawOnline(W, H);
@@ -5564,6 +5589,14 @@ void Game::init(Platform* pl){
 #endif
   if(st.full){ p->setFullscreen(true); p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h); }   // fullscreen by default
   st.clampAll();
+#ifdef MAZE_GLES2
+  st.toLive();                    // the saved layout is what the phone draws and hit-tests
+  fixPauseOverlap();
+  mazeGameLog("layout: stick %.3f,%.3f r %.3f | use %.3f,%.3f r %.3f | throw %.3f,%.3f r %.3f",
+              mobileui::live().x[0], mobileui::live().y[0], mobileui::live().r[0],
+              mobileui::live().x[mobileui::slotOfAction(mobileui::A_USE)], mobileui::live().y[mobileui::slotOfAction(mobileui::A_USE)], mobileui::live().r[mobileui::slotOfAction(mobileui::A_USE)],
+              mobileui::live().x[mobileui::slotOfAction(mobileui::A_THROW)], mobileui::live().y[mobileui::slotOfAction(mobileui::A_THROW)], mobileui::live().r[mobileui::slotOfAction(mobileui::A_THROW)]);
+#endif
   audio.setVolumes(st.volume, st.sfxVol, st.monVol);
   crumb("init world build begin");
   buildWorld(1234567u);
@@ -5580,7 +5613,11 @@ static int tabRows(int tab){
   switch(tab){
     case 0: return 12;  // preset, render scale, GUI scale, device size, power bar size, distance, fov, brightness, antialiasing, fullscreen, resolution, reset
     case 1: return 4;   // master, effects, monster, test
+#ifdef MAZE_GLES2
+    case 2: return A_COUNT + 3;   // the controls he uses, sensitivity, invert, edit layout
+#else
     case 2: return A_COUNT + 2;   // bindings, sensitivity, invert
+#endif
     case 3: return 4;  // bob, crosshair, fps, reset
     default: return 9; // the eight screen effects, then reset
   }
@@ -5657,6 +5694,9 @@ void Game::settingsInput(){
 #endif
     else if(setRow == A_COUNT && dir){ pend.sens = clampf(pend.sens + dir * 5.0f, 20.0f, 200.0f);  }
     else if(setRow == A_COUNT + 1 && (enter || dir)){ pend.invertY = !pend.invertY;  }
+#ifdef MAZE_GLES2
+    else if(setRow == A_COUNT + 2 && enter){ openLayoutEditor(); }
+#endif
   } else if(setTab == 4){
     if(setRow < Settings::FX_COUNT){
       if(enter){ pend.fxOn[setRow] = pend.fxOn[setRow] ? 0 : 1;  }
@@ -5678,6 +5718,10 @@ void Game::applySettings(){
   bool wasFull = st.full;
   st = pend;
   st.clampAll();
+#ifdef MAZE_GLES2
+  st.toLive();
+  fixPauseOverlap();
+#endif
   audio.setVolumes(st.volume, st.sfxVol, st.monVol);
   if(st.full != wasFull) p->setFullscreen(st.full);
   if(st.full) p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h);
@@ -5848,11 +5892,17 @@ void Game::drawSettings(){
 #endif
         snprintf(val, sizeof val, "%d%%", (int)(pend.sens + 0.5f));
         slider = (pend.sens - 20.0f) / 180.0f;
-      } else {
+      } else if(r == A_COUNT + 1){
         label = "INVERT LOOK Y";
         toggle = true;
         snprintf(val, sizeof val, "%s", pend.invertY ? "ON" : "OFF");
       }
+#ifdef MAZE_GLES2
+      else if(r == A_COUNT + 2){
+        label = "EDIT LAYOUT";
+        snprintf(val, sizeof val, "OPEN");
+      }
+#endif
     } else if(setTab == 4){
       const char* lb[8] = { "VIGNETTE", "CHROMATIC ABERRATION", "FILM GRAIN", "LOW FOG",
                             "COLD COLOUR GRADE", "VHS GLITCH", "BLOOM", "SCREEN CURVATURE" };
@@ -5983,6 +6033,264 @@ void Game::drawSettings(){
   ui.flush(p->width, p->height);
 }
 
+#ifdef MAZE_GLES2
+// ---------------------------------------------------------------- the layout editor
+// Every control can be moved and resized here. The editor draws in real pixels at scale 1, the same
+// space a finger reports, and it writes the one table the platform hit-tests, so what he places is
+// exactly what answers his thumb.
+struct EdRect { float x, y, w, h; };
+static const int ED_DONE = 0, ED_RESET = 1, ED_CANCEL = 2, ED_READ = 3, ED_PLUS = 4, ED_MINUS = 5;
+
+// The bar stops short of the right edge on purpose: the pause button ships in that corner, and a bar
+// over it would both hide it and swallow the tap that picks it up.
+static float edBarX0(float W){ return 0.015f * W; }
+static float edBarX1(float W){ return 0.870f * W; }
+
+static void edRects(float W, float H, EdRect* r, float& stripH){
+  float bh = 0.115f * H * 0.55f;
+  if(bh > W * 0.080f) bh = W * 0.080f;      // a narrow screen sizes the bar, not the height
+  if(bh < 26.0f) bh = 26.0f;
+  stripH = bh / 0.55f;
+  float by = (stripH - bh) * 0.5f;
+  const float x0 = edBarX0(W), x1 = edBarX1(W);
+  float gap = bh * 0.26f, rw = bh * 2.2f;
+  float cluster = bh * 2.0f + rw + 2.0f * gap;
+  float bw = (x1 - x0 - cluster - 4.0f * gap) / 3.0f;
+  if(bw > bh * 2.4f) bw = bh * 2.4f;
+  float x = x0;
+  r[ED_DONE]   = { x, by, bw, bh }; x += bw + gap;
+  r[ED_RESET]  = { x, by, bw, bh }; x += bw + gap;
+  r[ED_CANCEL] = { x, by, bw, bh };
+  r[ED_PLUS]  = { x1 - bh, by, bh, bh };
+  r[ED_READ]  = { r[ED_PLUS].x - rw - gap, by, rw, bh };
+  r[ED_MINUS] = { r[ED_READ].x - bh - gap, by, bh, bh };
+}
+
+// nothing may be dropped on top of a bar button: the bar answers first, so a control under it could
+// never be picked up again
+static bool edOnBarButton(float W, float H, float x, float y){
+  EdRect r[6]; float stripH = 0.0f;
+  edRects(W, H, r, stripH);
+  for(int i = 0; i < 6; i++){
+    if(x >= r[i].x - 6.0f && x <= r[i].x + r[i].w + 6.0f && y >= r[i].y - 6.0f && y <= r[i].y + r[i].h + 6.0f) return true;
+  }
+  return false;
+}
+
+static bool edIn(const EdRect& r, float x, float y){
+  return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+}
+
+void Game::openLayoutEditor(){
+  const mobileui::Layout& L = mobileui::live();
+  for(int i = 0; i < mobileui::slotCount; i++){
+    edEntry[i * 3 + 0] = L.x[i]; edEntry[i * 3 + 1] = L.y[i]; edEntry[i * 3 + 2] = L.r[i];
+  }
+  edSel = -1; edDrag = false; edDown = false; edFlash = 0.0f; edMsg[0] = 0;
+  mazeGameLog("layout: editor open");
+  state = 23;
+}
+
+// the pause button is the only way out of a run: if a layout puts it on top of another control, it
+// goes back to where it ships, because otherwise he can start a run and not be able to stop it
+void Game::fixPauseOverlap(){
+  mobileui::Layout& L = mobileui::live();
+  const float W = (float)p->width, H = (float)p->height;
+  int pp = mobileui::slotOfAction(mobileui::A_PAUSE);
+  if(pp < 0) return;
+  bool bad = false;
+  for(int i = 0; i < mobileui::slotCount && !bad; i++){
+    if(i == pp) continue;
+    float dx = (L.x[pp] - L.x[i]) * W, dy = (L.y[pp] - L.y[i]) * H;
+    float rr = (L.r[pp] + L.r[i]) * std::min(W, H);
+    if(dx * dx + dy * dy < rr * rr) bad = true;
+  }
+  if(bad){
+    L.x[pp] = mobileui::buttons[pp - 1].x; L.y[pp] = mobileui::buttons[pp - 1].y;
+    mazeGameLog("layout: pause was covering another control, put back to its default");
+  }
+}
+
+void Game::layoutEditorInput(){
+  const float W = (float)p->width, H = (float)p->height;
+  mobileui::Layout& L = mobileui::live();
+  const float mx = (float)p->in.mx, my = (float)p->in.my;
+  const bool down = p->in.mouse[0];              // on the glass a finger is the left mouse button
+  const bool fresh = down && !edDown;
+  edDown = down;
+  if(edFlash > 0.0f) edFlash -= clampf((float)p->dt, 0.0f, 0.1f);
+
+  EdRect r[6]; float stripH = 0.0f;
+  edRects(W, H, r, stripH);
+
+  // the phone's back key leaves the same way DONE does, so there is always a way out
+  if(p->in.pressed[KEY_ESC]){
+    st.fromLive(); st.clampAll(); saveCfg(); pend = st; settingsInit = false;
+    mazeGameLog("layout: back key, saved");
+    state = 6; edSel = -1; edDrag = false; return;
+  }
+
+  if(fresh){
+    if(edIn(r[ED_DONE], mx, my)){
+      st.fromLive(); st.clampAll(); saveCfg(); pend = st; settingsInit = false;
+      mazeGameLog("layout: done, saved");
+      state = 6; edSel = -1; edDrag = false; return;
+    }
+    if(edIn(r[ED_RESET], mx, my)){
+      L = mobileui::defaultLayout();
+      snprintf(edMsg, sizeof edMsg, "EVERY BUTTON IS BACK WHERE IT SHIPS");
+      edFlash = 2.6f;
+      mazeGameLog("layout: reset to defaults");
+      return;
+    }
+    if(edIn(r[ED_CANCEL], mx, my)){
+      for(int i = 0; i < mobileui::slotCount; i++){
+        L.x[i] = edEntry[i * 3 + 0]; L.y[i] = edEntry[i * 3 + 1]; L.r[i] = edEntry[i * 3 + 2];
+      }
+      mazeGameLog("layout: cancelled");
+      state = 6; edSel = -1; edDrag = false; return;
+    }
+    if(edIn(r[ED_PLUS], mx, my) || edIn(r[ED_MINUS], mx, my)){
+      if(edSel < 0){ snprintf(edMsg, sizeof edMsg, "TAP A BUTTON FIRST, THEN SIZE IT"); edFlash = 2.2f; return; }
+      float k = edIn(r[ED_PLUS], mx, my) ? 1.12f : (1.0f / 1.12f);
+      float nr = L.r[edSel] * k;
+      if(nr < mobileui::minRFor(edSel)) nr = mobileui::minRFor(edSel);
+      if(nr > mobileui::maxRFor(edSel)) nr = mobileui::maxRFor(edSel);
+      L.r[edSel] = nr;
+      mazeGameLog("layout: slot %d size %.3f", edSel, nr);
+      return;
+    }
+    // pick up whatever is under the finger, smallest first, the same rule play uses
+    int pick = -1; float bestR = 1e9f;
+    for(int i = 0; i < mobileui::slotCount; i++){
+      float dx = mx - L.x[i] * W, dy = my - L.y[i] * H, rr = L.r[i] * std::min(W, H);
+      if(dx * dx + dy * dy <= rr * rr && rr < bestR){ pick = i; bestR = rr; }
+    }
+    edSel = pick;
+    if(pick >= 0){
+      edDrag = true;
+      edDX = mx - L.x[pick] * W;
+      edDY = my - L.y[pick] * H;
+      mazeGameLog("layout: picked slot %d", pick);
+    } else {
+      edDrag = false;
+    }
+    return;
+  }
+
+  if(down && edDrag && edSel >= 0){
+    float nx = (mx - edDX) / W, ny = (my - edDY) / H;
+    if(nx < mobileui::keepX0) nx = mobileui::keepX0;
+    if(nx > mobileui::keepX1) nx = mobileui::keepX1;
+    if(ny < mobileui::keepY0) ny = mobileui::keepY0;
+    if(ny > mobileui::keepY1) ny = mobileui::keepY1;
+    if(edOnBarButton(W, H, nx * W, ny * H)){
+      snprintf(edMsg, sizeof edMsg, "THAT IS UNDER THE BUTTON BAR");
+      edFlash = 1.2f;
+      return;
+    }
+    int pp = mobileui::slotOfAction(mobileui::A_PAUSE);
+    if(edSel == pp){
+      // the pause button may not sit on another control: it is the only way out of a run
+      bool clash = false;
+      for(int i = 0; i < mobileui::slotCount && !clash; i++){
+        if(i == pp) continue;
+        float dx = (nx - L.x[i]) * W, dy = (ny - L.y[i]) * H, rr = (L.r[pp] + L.r[i]) * std::min(W, H);
+        if(dx * dx + dy * dy < rr * rr) clash = true;
+      }
+      if(clash){
+        snprintf(edMsg, sizeof edMsg, "PAUSE CANNOT SIT ON ANOTHER BUTTON");
+        edFlash = 1.2f;
+        return;
+      }
+    }
+    L.x[edSel] = nx; L.y[edSel] = ny;
+  }
+  if(!down) edDrag = false;
+}
+
+void Game::drawLayoutEditor(){
+  const float W = (float)p->width, H = (float)p->height;
+  const float uis = uiScaleNow();
+  ui.setScale(1.0f);
+  screenBg(W, H, 1.0f);
+
+  // the controls, exactly as they sit in play
+  drawTouchControls(W, H, uis);
+
+  const mobileui::Layout& L = mobileui::live();
+  // a frame on every control so it reads as something he can pick up
+  for(int i = 0; i < mobileui::slotCount; i++){
+    float cx = L.x[i] * W, cy = L.y[i] * H, rr = L.r[i] * std::min(W, H);
+    bool sel = (i == edSel);
+    float th = sel ? 3.0f : 1.0f;
+    float a = sel ? 0.95f : 0.22f;
+    if(sel){
+      ui.frame(cx - rr - 4, cy - rr - 4, 2 * rr + 8, 2 * rr + 8, 1.5f, AMB_R, AMB_G, AMB_B, 0.55f);
+      ui.frame(cx - rr - 8, cy - rr - 8, 2 * rr + 16, 2 * rr + 16, 1.0f, AMB_R, AMB_G, AMB_B, 0.22f);
+    }
+    ui.frame(cx - rr, cy - rr, 2 * rr, 2 * rr, th, 1.0f, 1.0f, 1.0f, a);
+  }
+
+  // the strip: drawn last, hit first, so a control can never be dropped over the way out
+  EdRect r[6]; float stripH = 0.0f;
+  edRects(W, H, r, stripH);
+  const float barX0 = edBarX0(W), barX1 = edBarX1(W);
+  ui.quad(barX0 - 8.0f, 0, barX1 - barX0 + 16.0f, stripH, 0.020f, 0.024f, 0.032f, 0.90f);
+  ui.quad(barX0 - 8.0f, stripH - 1.0f, barX1 - barX0 + 16.0f, 1.0f, AMB_R, AMB_G, AMB_B, 0.55f);
+
+  const float mx = (float)p->in.mx, my = (float)p->in.my;
+  auto edBtn = [&](const EdRect& rr, const char* label, int style, bool on){
+    bool hov = edIn(rr, mx, my);
+    float rad = rr.h * 0.42f;
+    auto rrect = [&](float x, float y, float w, float h, float r2, float cr, float cg, float cb, float ca){
+      if(r2 > h * 0.5f) r2 = h * 0.5f;
+      ui.quad(x + r2, y, w - 2 * r2, h, cr, cg, cb, ca);
+      ui.quad(x, y + r2, r2, h - 2 * r2, cr, cg, cb, ca);
+      ui.quad(x + w - r2, y + r2, r2, h - 2 * r2, cr, cg, cb, ca);
+      ui.disc(x + r2, y + r2, r2, cr, cg, cb, ca, 12);
+      ui.disc(x + w - r2, y + r2, r2, cr, cg, cb, ca, 12);
+      ui.disc(x + r2, y + h - r2, r2, cr, cg, cb, ca, 12);
+      ui.disc(x + w - r2, y + h - r2, r2, cr, cg, cb, ca, 12);
+    };
+    if(style == 1){        // the one that finishes the job: amber, filled
+      rrect(rr.x, rr.y, rr.w, rr.h, rad, AMB_R, AMB_G, AMB_B, on ? 0.30f : 0.22f);
+      ui.frame(rr.x, rr.y, rr.w, rr.h, 1.5f, AMB_R, AMB_G, AMB_B, on ? 1.0f : 0.85f);
+    } else {
+      rrect(rr.x, rr.y, rr.w, rr.h, rad, 0.10f, 0.12f, 0.15f, on ? 0.95f : 0.75f);
+      ui.frame(rr.x, rr.y, rr.w, rr.h, 1.0f, 0.28f, 0.32f, 0.38f, 0.9f);
+    }
+    ui.textTrackedCentered(rr.x + rr.w * 0.5f, rr.y + rr.h * 0.5f - rr.h * 0.20f, label, PXS(rr.h * 0.40f), 1.2f,
+                           style == 1 ? 1.00f : 0.86f, style == 1 ? 0.95f : 0.90f, style == 1 ? 0.86f : 0.96f);
+  };
+  edBtn(r[ED_DONE], "DONE", 1, edIn(r[ED_DONE], mx, my));
+  edBtn(r[ED_RESET], "RESET", 0, edIn(r[ED_RESET], mx, my));
+  edBtn(r[ED_CANCEL], "CANCEL", 0, edIn(r[ED_CANCEL], mx, my));
+  edBtn(r[ED_MINUS], "-", 0, edIn(r[ED_MINUS], mx, my));
+  edBtn(r[ED_PLUS], "+", 0, edIn(r[ED_PLUS], mx, my));
+
+  // what is selected, and how big it is now
+  char read[48];
+  if(edSel >= 0){
+    const char* nm = (edSel == 0) ? "MOVE" : mobileui::buttons[edSel - 1].label;
+    float def = (edSel == 0) ? mobileui::stick.r : mobileui::buttons[edSel - 1].r;
+    snprintf(read, sizeof read, "%s %d%%", nm, (int)(L.r[edSel] / def * 100.0f + 0.5f));
+  } else snprintf(read, sizeof read, "SIZE");
+  ui.textTrackedCentered(r[ED_READ].x + r[ED_READ].w * 0.5f, r[ED_READ].y + r[ED_READ].h * 0.5f - r[ED_READ].h * 0.22f,
+                        read, PXS(r[ED_READ].h * 0.40f), 1.0f, 0.88f, 0.84f, 0.78f);
+
+  // one line of help, and the flash when a drop is refused
+  const char* help = (edSel < 0) ? "TAP A BUTTON TO PICK IT UP" : "DRAG IT WHERE YOU WANT IT. - AND + CHANGE ITS SIZE.";
+  const float hs = r[ED_DONE].h * 0.34f;
+  ui.textTracked(12.0f, stripH + 8.0f, help, PXS(hs), 1.6f, 0.72f, 0.68f, 0.62f);
+  if(edFlash > 0.0f){
+    float a = clampf(edFlash, 0.0f, 1.0f);
+    ui.textTracked(12.0f, stripH + 8.0f + hs * 1.5f, edMsg, PXS(hs), 1.6f, 1.0f, 0.42f, 0.32f * a + 0.2f);
+  }
+  ui.setScale(uis);
+}
+#endif
+
 // is anything listening on this PC's own port? A tunnel that answers 502 is usually a host that never
 // bound, and that is worth one line in the log instead of a guess.
 static bool netLocalListening(int port){
@@ -6070,6 +6378,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool settingsShot = false, modesShot = false, winShot = false, loseShot = false, verifyPreview = false, verifyStage3 = false;
   int presetShot = -1;
   bool controlsShot = false;
+  bool edLayoutShot = false; int edSelShot = -1; bool layoutCustom = false;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
   bool verifyFurniture = false, underBedShot = false, verifyBed = false, toastShot = false;
   bool verifyZoom = false, verifyUse = false, verifyPack = false;
@@ -6222,6 +6531,9 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--netbench") && i + 1 < argc) netbenchFrames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--controls")) controlsShot = true;
+    else if(!strcmp(argv[i], "--edit-layout")) edLayoutShot = true;
+    else if(!strcmp(argv[i], "--edit-select") && i + 1 < argc) edSelShot = atoi(argv[++i]);
+    else if(!strcmp(argv[i], "--layout-custom")) layoutCustom = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
     else if(!strcmp(argv[i], "--verify-stage3")) verifyStage3 = true;
     else if(!strcmp(argv[i], "--verify-stage4")) verifyStage4 = true;
@@ -6448,6 +6760,25 @@ int gameRun(Platform* p, int argc, char** argv){
             g.st.fxOn[0], g.st.fxOn[1], g.st.keys[A_ZOOM], g.st.keys[A_DEVICE], g.st.keys[A_THROW]);
   }
   if(settingsShot){ g.state = 6; g.setTab = settingsTab; g.setRow = settingsRow; g.settingsReturn = 0; }
+#ifdef MAZE_GLES2
+  if(layoutCustom){
+    // a hand-made layout, for the capture: bigger buttons, stick moved, cluster shifted
+    mobileui::Layout& L = mobileui::live();
+    auto at = [&](int a, float x, float y, float r){ int s2 = mobileui::slotOfAction(a); if(s2 > 0){ L.x[s2] = x; L.y[s2] = y; L.r[s2] = r; } };
+    at(mobileui::A_USE,   0.860f, 0.700f, 0.115f);
+    at(mobileui::A_JUMP,  0.690f, 0.700f, 0.075f);
+    at(mobileui::A_THROW, 0.700f, 0.880f, 0.080f);
+    at(mobileui::A_INV,   0.600f, 0.780f, 0.060f);
+    at(mobileui::A_MAP,   0.900f, 0.500f, 0.050f);
+    at(mobileui::A_LIGHT, 0.965f, 0.555f, 0.058f);
+    at(mobileui::A_ZOOM,  0.965f, 0.415f, 0.048f);
+    mobileui::sanitise(L);
+    g.fixPauseOverlap();
+    fprintf(stderr, "layout-custom: stick %.3f,%.3f r %.3f, use %.3f,%.3f r %.3f\n",
+            L.x[0], L.y[0], L.r[0], L.x[mobileui::slotOfAction(mobileui::A_USE)], L.y[mobileui::slotOfAction(mobileui::A_USE)], L.r[mobileui::slotOfAction(mobileui::A_USE)]);
+  }
+  if(edLayoutShot){ g.openLayoutEditor(); if(edSelShot >= 0) g.edSel = edSelShot; }
+#endif
   if(battSizeOverride > 0.0f) g.st.battScale = battSizeOverride;
   if(rebindShot >= 0){ g.state = 6; g.setTab = 2; g.setRow = 0; g.settingsReturn = 0; g.rebindAction = rebindShot; }
   if(tabSlide >= 0){ g.state = 6; g.setTab = tabSlide; g.setRow = 0; g.settingsReturn = 0; g.tabSlideHold = true; }
@@ -8430,6 +8761,10 @@ int gameRun(Platform* p, int argc, char** argv){
           else if(g.state == 22 && !g.joinAddr.empty() && !g.joining) g.startJoinSession();
         }
       }
+    } else if(g.state == 23){
+#ifdef MAZE_GLES2
+      g.layoutEditorInput();
+#endif
     } else if(g.state == 6){
       g.settingsInput();
     } else if(g.state == 8){
