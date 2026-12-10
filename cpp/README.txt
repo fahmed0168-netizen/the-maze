@@ -1,4 +1,4 @@
-# MAZEBOUND v3.19.45 - Windows build
+# MAZEBOUND v3.19.46 - Windows build
 
 Unzip anywhere and run MAZEBOUND.exe. Keep the `assets` folder next to the exe; the intro cutscene
 lives in `assets/cutscene` (480 frames plus the audio), so do not move or trim that folder.
@@ -231,6 +231,19 @@ All models and textures are CC0; licences are in `assets/models/LICENSE-*.txt` a
 freesound.org/people/sheepfilms/sounds/154795/, trimmed to the lens motor run; source, licence and
 the exact processing are in `assets/CREDITS-zoom.txt`. The one exception to CC0 is the font,
 `assets/font.ttf` (Liberation Sans, SIL Open Font License 1.1), see `assets/LICENSE-font.txt`.
+
+--------------------------------------------------------------------------
+WHAT CHANGED IN v3.19.46
+
+The lamp the other player carries no longer burns a white hole in the picture. It was drawn at
+4.2 times brightness, which clipped every colour channel to 255, so at three metres it showed as a
+pure-white rectangle about 10 by 13 pixels sitting at his hip. It is now held to the same ceiling as
+his body, so it reads as a warm block you can still spot down a dark corridor.
+
+His body is lit but shaded, never clipped to white: the fill light covers him head to foot out to
+about 15 metres and fades out smoothly rather than cutting off, and the torch still wins when it
+lands on him. The pack slot bar sits along the bottom of the screen, out of the centre column where
+the other player stands.
 
 --------------------------------------------------------------------------
 ONLINE MENU (v3.19.45)

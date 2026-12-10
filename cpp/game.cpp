@@ -434,7 +434,7 @@ static const char* WORLD_FS =
   "  vec3 col=base*(vec3(uAmbient*0.035)+vec3(0.55,0.66,0.85)*moon*0.05+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.34+vec3(1.00,0.97,0.93)*fl*3.0)+fillv;\n"
   "  float f=clamp((dc-uFogNear)/(uFogFar-uFogNear),0.0,1.0);\n"
   "  col=col*1.18*uBright; col=col/(col+0.62);\n"
-  "  col=mix(col,min(col,vec3(0.85)),uCap);   // nothing on the other player clips to white\n"
+  "  col=mix(col,min(col,vec3(0.55)),uCap);   // nothing on the other player clips to white\n"
   "  FragColor=vec4(mix(col,uFogColor,f),1.0);\n"
   "}\n";
 static const char* PROP_VS =
@@ -2511,7 +2511,9 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glUniformMatrix4fv(uModel, 1, GL_FALSE, lamp.m);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 4.20f);
       glUniform3f(uTintCol, 1.00f, 0.82f, 0.52f);
+      glUniform1f(glGetUniformLocation(propProg, "uCap"), 1.0f);   // the lamp is his too: warm, never a white block
       glDrawArrays(GL_TRIANGLES, 0, 36);
+      glUniform1f(glGetUniformLocation(propProg, "uCap"), 0.0f);
       glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
     }
@@ -8079,6 +8081,18 @@ int gameRun(Platform* p, int argc, char** argv){
           }
           if(best >= 0){
             float d = std::min(g_friendDist, bestLen - 0.4f);
+            {   // what else is standing in this corridor, so a bright patch can be named
+              float ex = g.pos.x + ox[best] * d, ez = g.pos.z + oz[best] * d;
+              for(size_t ki = 0; ki < g.keys.size(); ki++){
+                float kdx = g.keys[ki].x - ex, kdz = g.keys[ki].z - ez;
+                if(kdx*kdx + kdz*kdz < 9.0f) fprintf(stderr, "near-friend: key %d at %.2f,%.2f (%.2f m away)\n", (int)ki, g.keys[ki].x, g.keys[ki].z, std::sqrt(kdx*kdx+kdz*kdz));
+              }
+              for(size_t ri = 0; ri < g.roomItems.size(); ri++){
+                auto& it = g.roomItems[ri];
+                float rdx = it.x - ex, rdz = it.z - ez;
+                if(rdx*rdx + rdz*rdz < 9.0f) fprintf(stderr, "near-friend: room item %d kind %d at %.2f,%.2f (%.2f m)\n", (int)ri, it.kind, it.x, it.z, std::sqrt(rdx*rdx+rdz*rdz));
+              }
+            }
             g.remotes[0].x = g.pos.x + ox[best] * d;
             g.remotes[0].z = g.pos.z + oz[best] * d;
             g.remotes[0].yaw = g.yaw + 3.14159265f;
