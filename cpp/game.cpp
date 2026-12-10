@@ -428,7 +428,7 @@ static const char* WORLD_FS =
   "  vec3 col=base*(vec3(uAmbient*0.035)+vec3(0.55,0.66,0.85)*moon*0.05+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.34+vec3(1.00,0.97,0.93)*fl*3.0)+fillv;\n"
   "  float f=clamp((dc-uFogNear)/(uFogFar-uFogNear),0.0,1.0);\n"
   "  col=col*1.18*uBright; col=col/(col+0.62);\n"
-  "  FragColor=vec4(mix(col,uFogColor,f),1.0);\n"
+  "  FragColor=vec4(mix(col,uFogColor,f),texture(uTex,vUV).a);\n"
   "}\n";
 static const char* PROP_VS =
   "#version 330 core\n"
@@ -588,6 +588,7 @@ static float g_shotNoise = -1.0f;        // capture hook: hold the noise meter a
 static bool g_hudOff = false;   // --hud-off photo hook: skip the HUD pass
 static bool g_forceMap = false; // --map photo hook: keep the handheld raised in a session
 static bool g_darkShot = false; // --net-dark photo hook: keep the torch out for a whole session
+static bool g_hunterShot = false;   // --hunter-shot photo hook: hold hunter 0 four metres ahead
 static float g_photoYaw = 0.0f;  // --yaw-deg photo hook: turn the camera for a comparison shot
 static float g_walkPhase = -1.0f; // --net-walk-phase photo hook: hold the friend mid-stride for a still
 static float g_flashHold = -1.0f;        // capture hook: hold the ultra flash at this age in seconds
@@ -778,7 +779,7 @@ struct Game {
   ObjMesh monMesh[3];
   SkelModel skelHunter, skelBat, skelSlime;   // CC0 rigged monsters, skinned on the CPU
   SkelModel skelFriend;                       // the other player: built in code, not shipped as an asset
-  GLuint hunterTex = 0, whiteTex = 0;
+  GLuint hunterTex = 0, whiteTex = 0, shadowTex = 0;
   ObjMesh mKey, mDoor, mBattery, mCan, mGrate, mKeypad, mNote;   // CC0 prop models
   // the item models built here, as lists of parts: every item is one object made of a few
   // surfaces of revolution, each part with its own shade so it reads at a glance
@@ -2371,19 +2372,21 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
   }
   // blob shadows under the hunters, so they read against the floor
   {
-    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindTexture(GL_TEXTURE_2D, shadowTex);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     for(auto& mn : monsters){
       int mx = (int)(mn.x / CELL), mz = (int)(mn.z / CELL);
       if(mx < 0 || mz < 0 || mx >= maze.W || mz >= maze.H) continue;
       if(!visible[maze.idx(mx, mz)]) continue;
       Mat4 m = modelFor(mn.x, 0.02f, mn.z, 1.25f, 0.005f, 1.25f);
       glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
-      glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.05f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.0f);
       glUniform3f(uTintCol, 0.0f, 0.0f, 0.0f);
       glDrawArrays(GL_TRIANGLES, 0, 36);
       glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
     }
+    glDisable(GL_BLEND);
     glBindTexture(GL_TEXTURE_2D, wallTex);
   }
   // the other player: the same rigged model the hunters use, driven by the host's snapshots, with the
@@ -2395,14 +2398,16 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     float at = v ? v->animT : 0.0f;
     bool walking = v && v->moving;
     if(g_walkPhase >= 0.0f){ walking = true; at = g_walkPhase; rp.yaw = yaw + 1.5707963f; }   // photo: a held stride, seen from the side
-    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindTexture(GL_TEXTURE_2D, shadowTex);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     {
       Mat4 sh = modelFor(rp.x, 0.02f, rp.z, 0.95f, 0.005f, 0.95f);
       glUniformMatrix4fv(uModel, 1, GL_FALSE, sh.m);
-      glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.05f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 0.0f);
       glUniform3f(uTintCol, 0.0f, 0.0f, 0.0f);
       glDrawArrays(GL_TRIANGLES, 0, 36);
     }
+    glDisable(GL_BLEND);
     glBindTexture(GL_TEXTURE_2D, wallTex);
     if(skelFriend.ok){
       // clip slot 0 is idle, 1 is a walk: walking when the host's snapshots moved him, idle when not
@@ -4782,6 +4787,21 @@ void Game::init(Platform* pl){
   {
     const unsigned char wpx[4] = { 255, 255, 255, 255 };
     whiteTex = texFromPixels(1, 1, wpx);
+    // a soft round blob for the entity shadows: a square quad reads as a black box on a lit floor,
+    // so the shadow carries its own alpha falloff and is drawn with blending on
+    {
+      const int N = 64;
+      std::vector<unsigned char> sp((size_t)N * N * 4);
+      for(int y = 0; y < N; y++)
+        for(int x = 0; x < N; x++){
+          float u = (x + 0.5f) / N * 2.0f - 1.0f, v = (y + 0.5f) / N * 2.0f - 1.0f;
+          float r = std::sqrt(u * u + v * v);
+          float a = r >= 1.0f ? 0.0f : (1.0f - r); a = a * a * (3.0f - 2.0f * a);
+          size_t o = ((size_t)y * N + x) * 4;
+          sp[o + 0] = 255; sp[o + 1] = 255; sp[o + 2] = 255; sp[o + 3] = (unsigned char)(a * 255.0f + 0.5f);
+        }
+      shadowTex = texFromPixels(N, N, sp.data());
+    }
   }
   usedAssets = (g_assetRoot.size() > 0);
   ui.loadFont((g_assetRoot + "assets/font.ttf").c_str());
@@ -5336,6 +5356,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--net-dark")) g_darkShot = true;
     else if(!strcmp(argv[i], "--net-walk-phase") && i + 1 < argc) g_walkPhase = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--yaw-deg") && i + 1 < argc) g_photoYaw = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--hunter-shot")) g_hunterShot = true;
 #endif
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--diff") && i + 1 < argc){ g.diffSel = atoi(argv[++i]); diffOverride = g.diffSel; }
@@ -7662,6 +7683,30 @@ int gameRun(Platform* p, int argc, char** argv){
     if(netOn) netSrv.poll();                 // fill the inboxes before the game reads them
     netCli.poll();
     g.fps = (g.fps > 0.0f) ? (g.fps * 0.90f + (float)(1.0 / std::max(p->dt, 1e-4)) * 0.10f) : (float)(1.0 / std::max(p->dt, 1e-4));
+    if(g_hunterShot && g.state == 1){
+      // photo hook: hold a hunter in the open floor ahead, facing the camera, so a build can be
+      // judged on whether the rigged model actually draws
+      float fx = -std::sin(g.yaw), fz = -std::cos(g.yaw);
+      int hi = -1;
+      for(int q = 0; q < (int)g.monsters.size(); q++) if(g.monsters[q].kind == 0){ hi = q; break; }
+      if(hi < 0) for(int q = 0; q < (int)g.monsters.size(); q++) hi = q;
+      if(hi >= 0){
+        float d = 2.0f;
+        for(float t = 2.6f; t < 3.6f; t += 0.2f){
+          float px = g.pos.x + fx * t, pz = g.pos.z + fz * t;
+          if(!g.maze.isWall((int)(px / CELL), (int)(pz / CELL))) d = t;
+        }
+        g.monsters[hi].x = g.pos.x + fx * d; g.monsters[hi].z = g.pos.z + fz * d;
+        g.monsters[hi].yaw = g.yaw + 3.14159265f; g.monsters[hi].state = 3; g.monsters[hi].pauseT = 1.0f;
+      }
+      static int dbg = 0;
+      if((dbg++ % 30) == 0)
+        fprintf(stderr, "hunter-shot: monsters=%d p=(%.2f,%.2f) yaw=%.2f hunter=(%.2f,%.2f) skel.ok=%d verts=%d cellvis=%d\n",
+                (int)g.monsters.size(), g.pos.x, g.pos.z, g.yaw,
+                hi<0?0.f:g.monsters[hi].x, hi<0?0.f:g.monsters[hi].z,
+                (int)g.skelHunter.ok, g.skelHunter.vertCount,
+                hi<0?0:(int)g.visible[g.maze.idx((int)(g.monsters[hi].x / CELL), (int)(g.monsters[hi].z / CELL))]);
+    }
     g.render();
     frame++;
     if(p->headless()){

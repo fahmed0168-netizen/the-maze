@@ -325,15 +325,16 @@ static bool humanBuild(SkelModel& m){
     m.anims[i].offset = 0;
   }
   int total = 0;
-  for(int i = 0; i < 3; i++){ m.anims[i].offset = total; total += frames[i] * m.jointCount; }
+  // offsets are in floats, matching what skelLoad writes, so one reader serves both
+  for(int i = 0; i < 3; i++){ m.anims[i].offset = total; total += frames[i] * m.jointCount * 16; }
 
   m.bindMats.assign((size_t)m.jointCount * 16, 0.0f);
   for(int j = 0; j < m.jointCount; j++) humanmodel::matT(humanmodel::kJoints[j].x, humanmodel::kJoints[j].y, humanmodel::kJoints[j].z, &m.bindMats[(size_t)j * 16]);
 
-  m.animMats.assign((size_t)total * 16, 0.0f);
+  m.animMats.assign((size_t)total, 0.0f);
   for(int a = 0; a < 3; a++)
     for(int f = 0; f < frames[a]; f++)
-      humanmodel::buildFrame(a, (float)f / (float)frames[a], &m.animMats[((size_t)m.anims[a].offset + (size_t)f * (size_t)m.jointCount) * 16]);
+      humanmodel::buildFrame(a, (float)f / (float)frames[a], &m.animMats[(size_t)m.anims[a].offset + (size_t)f * (size_t)m.jointCount * 16]);
 
   {
     float mx = 0.0f; int bad = 0;
