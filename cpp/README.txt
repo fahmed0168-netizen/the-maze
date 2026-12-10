@@ -1,4 +1,4 @@
-# MAZEBOUND v3.19.46 - Windows build
+# MAZEBOUND v3.19.47 - Windows build
 
 Unzip anywhere and run MAZEBOUND.exe. Keep the `assets` folder next to the exe; the intro cutscene
 lives in `assets/cutscene` (480 frames plus the audio), so do not move or trim that folder.
@@ -231,6 +231,18 @@ All models and textures are CC0; licences are in `assets/models/LICENSE-*.txt` a
 freesound.org/people/sheepfilms/sounds/154795/, trimmed to the lens motor run; source, licence and
 the exact processing are in `assets/CREDITS-zoom.txt`. The one exception to CC0 is the font,
 `assets/font.ttf` (Liberation Sans, SIL Open Font License 1.1), see `assets/LICENSE-font.txt`.
+
+--------------------------------------------------------------------------
+WHAT CHANGED IN v3.19.47
+
+The HOST screen now shows a second address, under the tunnel one: the machine's address on the local
+network, with a COPY WIFI ADDRESS button. Two machines on the same router reach each other by that
+address with no tunnel and no Cloudflare in the middle, which also means the rate limit that blocks
+new tunnels cannot stop a game in the same house. The game already listened on every interface; what
+was missing was showing you where to point the other player.
+
+The version line in the bottom corner of the title screen has been saying v3.19.38 since that build.
+It says v3.19.47 now.
 
 --------------------------------------------------------------------------
 WHAT CHANGED IN v3.19.46
