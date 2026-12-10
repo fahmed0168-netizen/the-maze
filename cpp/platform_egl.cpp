@@ -9,7 +9,15 @@
 #include <dlfcn.h>
 #include <cstdio>
 #include <cstring>
+#include <cerrno>
 #include <vector>
+#include <string>
+#include <unistd.h>
+#include <spawn.h>
+extern char** environ;
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
@@ -29,6 +37,83 @@ typedef int   (*PFN_getError)(void);
 #define EGL_CONTEXT_OPENGL_PROFILE_MASK 0x30FD
 #define EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT 0x00000001
 #endif
+
+
+// ---------------------------------------------------------------- child processes, Linux
+struct PosixProc : ChildProc {
+  pid_t pid = -1;
+  int fd = -1;
+  std::string buf;
+  bool eof = false;
+  bool running() override {
+    if(pid <= 0) return !eof;
+    int st = 0;
+    pid_t r = waitpid(pid, &st, WNOHANG);
+    return r == 0;
+  }
+  int readLine(char* out, int cap) override {
+    if(fd < 0) return -1;
+    char tmp[512];
+    for(;;){
+      size_t nl = buf.find('\n');
+      if(nl != std::string::npos){
+        std::string line = buf.substr(0, nl);
+        buf.erase(0, nl + 1);
+        if(!line.empty() && line.back() == '\r') line.pop_back();
+        snprintf(out, (size_t)cap, "%s", line.c_str());
+        return 1;
+      }
+      ssize_t n = ::read(fd, tmp, sizeof tmp);
+      if(n > 0){ buf.append(tmp, (size_t)n); continue; }
+      if(n == 0){ eof = true; close(fd); fd = -1; return -1; }
+      if(errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+      return -1;
+    }
+  }
+  void kill() override {
+    if(pid > 0){
+      ::kill(-pid, SIGTERM);                 // the whole group: sh and the program it started
+      usleep(150000);
+      ::kill(-pid, SIGKILL);
+      waitpid(pid, nullptr, 0);
+      pid = -1;
+    }
+    if(fd >= 0){ close(fd); fd = -1; }
+  }
+};
+
+ChildProc* eglSpawnCapture(const char* exe, const char* args){
+  int fds[2];
+  if(pipe(fds) != 0) return nullptr;
+  std::string cmd = std::string(exe) + " " + args;
+  /* posix_spawn, not fork: the game runs renderer and audio threads, and a fork in a
+     threaded process can leave the child holding a lock it never releases, so the
+     program never starts and the pipe stays silent. */
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+  posix_spawn_file_actions_adddup2(&fa, fds[1], 2);
+  posix_spawn_file_actions_addclose(&fa, fds[0]);
+  posix_spawn_file_actions_addclose(&fa, fds[1]);
+  posix_spawnattr_t at;
+  posix_spawnattr_init(&at);
+  posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
+  posix_spawnattr_setpgroup(&at, 0);
+  char* argv[4];
+  argv[0] = (char*)"/bin/sh"; argv[1] = (char*)"-c"; argv[2] = (char*)cmd.c_str(); argv[3] = nullptr;
+  pid_t pid = -1;
+  int rc = posix_spawn(&pid, "/bin/sh", &fa, &at, argv, environ);
+  posix_spawn_file_actions_destroy(&fa);
+  posix_spawnattr_destroy(&at);
+  close(fds[1]);
+  if(rc != 0 || pid <= 0){ close(fds[0]); return nullptr; }
+  int fl = fcntl(fds[0], F_GETFL, 0);
+  fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
+  PosixProc* pr = new PosixProc();
+  pr->pid = pid;
+  pr->fd = fds[0];
+  return pr;
+}
 
 struct EglPlatform : Platform {
   void* lib = nullptr;
@@ -108,6 +193,9 @@ struct EglPlatform : Platform {
     t0 = (double)clock() / CLOCKS_PER_SEC;
     return true;
   }
+  ChildProc* spawnCapture(const char* exe, const char* args) override { return eglSpawnCapture(exe, args); }
+  bool clipboardText(char* out, int cap) override { (void)out; (void)cap; return false; }
+  void setClipboardText(const char* s) override { (void)s; }
   unsigned targetFbo() override { return fbo; }
   bool headless() override { return true; }
   void* glProc(const char* name) override { return getProc ? (void*)getProc(name) : nullptr; }
@@ -115,7 +203,11 @@ struct EglPlatform : Platform {
     in.newFrame();
     dt = 1.0 / 60.0;
   }
-  void endFrame() override {}
+  void endFrame() override {
+    /* MAZE_PACE=1 runs the headless loop at a real 60 Hz: two copies on one machine, plus the
+       tunnel, need the same headroom they would have on a desktop. */
+    if(getenv("MAZE_PACE")) usleep(16000);
+  }
   bool alive() override { return true; }
   void screenshot(const char* path) override {
     std::vector<unsigned char> px((size_t)width * height * 4);

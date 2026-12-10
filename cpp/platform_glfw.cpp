@@ -6,9 +6,85 @@
 #include <GLFW/glfw3.h>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
+
+
+// ---------------------------------------------------------------- child processes, Windows
+// The tunnel must run without a console window: CreateProcess with CREATE_NO_WINDOW and its
+// stdout and stderr on a pipe the game reads, so the address lands in the menu instead of a shell.
+struct WinProc : ChildProc {
+  HANDLE proc = nullptr, rd = nullptr;
+  PROCESS_INFORMATION pi{};
+  std::string buf;
+  bool eof = false;
+  bool running() override {
+    if(!proc) return !eof;
+    DWORD c = 0;
+    if(!GetExitCodeProcess(proc, &c)) return false;
+    return c == STILL_ACTIVE;
+  }
+  int readLine(char* out, int cap) override {
+    if(!rd) return -1;
+    for(;;){
+      size_t nl = buf.find('\n');
+      if(nl != std::string::npos){
+        std::string line = buf.substr(0, nl);
+        buf.erase(0, nl + 1);
+        if(!line.empty() && line.back() == '\r') line.pop_back();
+        snprintf(out, (size_t)cap, "%s", line.c_str());
+        return 1;
+      }
+      DWORD avail = 0;
+      if(!PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr)){ eof = true; return -1; }
+      if(avail == 0){
+        if(!running()){ eof = true; return -1; }
+        return 0;
+      }
+      char tmp[512];
+      DWORD got = 0;
+      if(!ReadFile(rd, tmp, sizeof tmp, &got, nullptr) || got == 0){ eof = true; return -1; }
+      buf.append(tmp, (size_t)got);
+    }
+  }
+  void kill() override {
+    if(proc){
+      TerminateProcess(proc, 0);
+      CloseHandle(proc); proc = nullptr;
+    }
+    if(rd){ CloseHandle(rd); rd = nullptr; }
+  }
+};
+
+ChildProc* winSpawnCapture(const char* exe, const char* args){
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof sa;
+  sa.bInheritHandle = TRUE;
+  HANDLE rd = nullptr, wr = nullptr;
+  if(!CreatePipe(&rd, &wr, &sa, 0)) return nullptr;
+  SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+  STARTUPINFOA si{};
+  si.cb = sizeof si;
+  si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  si.hStdOutput = wr;
+  si.hStdError = wr;
+  si.hStdInput = nullptr;
+  std::string cmd = std::string("\"") + exe + "\" " + args;
+  PROCESS_INFORMATION pi{};
+  BOOL ok = CreateProcessA(nullptr, (LPSTR)cmd.c_str(), nullptr, nullptr, TRUE,
+                           CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &pi);
+  CloseHandle(wr);
+  if(!ok){ CloseHandle(rd); return nullptr; }
+  CloseHandle(pi.hThread);
+  WinProc* pr = new WinProc();
+  pr->proc = pi.hProcess;
+  pr->pi = pi;
+  pr->rd = rd;
+  return pr;
+}
 
 static Input* g_in = nullptr;
 static GLFWwindow* g_win = nullptr;
@@ -18,6 +94,15 @@ static void keyCb(GLFWwindow*, int key, int, int action, int){
   if(!g_in || key < 0 || key >= 512) return;
   if(action == GLFW_PRESS){ g_in->down[key] = true; g_in->pressed[key] = true; }
   else if(action == GLFW_RELEASE){ g_in->down[key] = false; }
+}
+static void charCb(GLFWwindow*, unsigned int cp){
+  if(!g_in || cp < 32 || cp == 127) return;
+  char b[4]; int n = 0;
+  if(cp < 0x80) b[n++] = (char)cp;
+  else if(cp < 0x800){ b[n++] = (char)(0xC0 | (cp >> 6)); b[n++] = (char)(0x80 | (cp & 0x3F)); }
+  else if(cp < 0x10000){ b[n++] = (char)(0xE0 | (cp >> 12)); b[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); b[n++] = (char)(0x80 | (cp & 0x3F)); }
+  else { b[n++] = (char)(0xF0 | (cp >> 18)); b[n++] = (char)(0x80 | ((cp >> 12) & 0x3F)); b[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); b[n++] = (char)(0x80 | (cp & 0x3F)); }
+  g_in->textIn.append(b, (size_t)n);
 }
 static void mouseBtnCb(GLFWwindow*, int b, int action, int){
   if(!g_in || b < 0 || b > 2) return;
@@ -51,6 +136,7 @@ struct GlfwPlatform : Platform {
     glfwMakeContextCurrent(g_win);
     glfwSwapInterval(1);
     glfwSetKeyCallback(g_win, keyCb);
+    glfwSetCharCallback(g_win, charCb);
     glfwSetMouseButtonCallback(g_win, mouseBtnCb);
     glfwSetCursorPosCallback(g_win, cursorCb);
     glfwSetScrollCallback(g_win, scrollCb);
@@ -60,6 +146,14 @@ struct GlfwPlatform : Platform {
     return true;
   }
   void* glProc(const char* name) override { return (void*)glfwGetProcAddress(name); }
+  ChildProc* spawnCapture(const char* exe, const char* args) override { return winSpawnCapture(exe, args); }
+  bool clipboardText(char* out, int cap) override {
+    const char* t = glfwGetClipboardString(g_win);
+    if(!t) return false;
+    snprintf(out, (size_t)cap, "%s", t);
+    return true;
+  }
+  void setClipboardText(const char* s) override { if(g_win) glfwSetClipboardString(g_win, s); }
   void setCursorVisible(bool v) override {
     if(!g_win || v == cursorShown) return;
     cursorShown = v;

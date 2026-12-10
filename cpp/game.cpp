@@ -38,7 +38,8 @@ static const float PLAYER_R = 0.42f;
 // key codes match GLFW's (letters are ASCII); the game never includes GLFW itself
 enum { KEY_A=65, KEY_D=68, KEY_F=70, KEY_S=83, KEY_W=87, KEY_Q=81, KEY_E=69,
        KEY_M=77, KEY_C=67, KEY_1=49, KEY_2=50, KEY_3=51, KEY_4=52, KEY_TAB=258, KEY_SPACE=32, KEY_ESC=256, KEY_ENTER=257, KEY_RIGHT=262, KEY_LEFT=263, KEY_DOWN=264, KEY_UP=265, KEY_LSHIFT=340,
-       KEY_R=82, KEY_F1=290, KEY_F11=300, KEY_LALT=342 };
+       KEY_R=82, KEY_F1=290, KEY_F11=300, KEY_LALT=342,
+       KEY_V=86, KEY_BACKSPACE=259, KEY_DELETE=261, KEY_LCTRL=341 };
 
 struct Rng {
   uint32_t s;
@@ -588,6 +589,12 @@ static float g_shotNoise = -1.0f;        // capture hook: hold the noise meter a
 static bool g_hudOff = false;   // --hud-off photo hook: skip the HUD pass
 static bool g_forceMap = false; // --map photo hook: keep the handheld raised in a session
 static bool g_darkShot = false; // --net-dark photo hook: keep the torch out for a whole session
+static const char* g_onlineScreen = nullptr;  // --online-screen menu|host|join: photo hook
+static const char* g_typeText = nullptr;      // --type-text STR: type into the join field
+static const char* g_tunnelTest = nullptr;   // --tunnel-test CMD: prove the child-process pipe
+static bool g_onlineAuto = false;   // --online-auto: press the button the player would press
+static bool g_tunnelWait = false;   // --tunnel-wait: hold the host screen until the address is up
+static float g_walkSecs = 0.0f;     // --walk-secs N: hold forward for N seconds after a join
 static bool g_hunterShot = false;   // --hunter-shot photo hook: hold hunter 0 four metres ahead
 static float g_photoYaw = 0.0f;  // --yaw-deg photo hook: turn the camera for a comparison shot
 static float g_walkPhase = -1.0f; // --net-walk-phase photo hook: hold the friend mid-stride for a still
@@ -764,7 +771,17 @@ struct Game {
   std::vector<Monster> monsters;
   float doorX = 0, doorZ = 0;
   bool doorOpen = false;
-  int menuSel = 0;                 // 0 PLAY, 1 SETTINGS, 2 CONTROLS, 3 QUIT
+  int menuSel = 0;                 // 0 PLAY, 1 ONLINE, 2 SETTINGS, 3 QUIT
+  // ---- online menu: host starts its own tunnel, join takes an address, both stay inside the game
+  int onlineSel = 0;               // 0 HOST, 1 JOIN, 2 BACK
+  int tunnelState = 0;             // 0 idle, 1 starting, 2 up, 3 failed
+  int netPort = 47101;
+  std::string hostAddr, joinAddr, onlineMsg, tunnelTail;
+  bool joining = false;            // the join screen is waiting for the other side to answer
+  double joinT0 = 0;
+  int tunnelTries = 0;             // quick tunnels are rate limited, so a failure retries itself
+  double tunnelRetryAt = 0;
+  ChildProc* tunnel = nullptr;
   int modeSel = 0, pauseSel = 0, endSel = 0;
   bool newBest = false;
   uint32_t runSeed = 0;
@@ -807,6 +824,10 @@ struct Game {
   int invKeys = 0, invBatteries = 0;
   int lookKey = -1, lookBatt = -1;
   void drawDevice(float W, float H);
+  void drawOnline(float W, float H);
+  void onlineInput();
+  void tunnelStart(); void tunnelPoll(); void tunnelStop();
+  void startHostSession(); void startJoinSession();
   void drawInventory(float W, float H);
 #ifdef MAZE_GLES2
   void drawTouchControls(float W, float H);
@@ -3588,6 +3609,207 @@ void Game::drawTouchControls(float W, float H){
 }
 #endif
 
+
+// ---------------------------------------------------------------- the online menu
+void Game::tunnelStart(){
+  if(tunnel) return;
+  std::string exe = std::string(p->assetRoot()) + "cloudflared";
+#ifdef _WIN32
+  exe += ".exe";
+#else
+  if(exe.find('/') == std::string::npos) exe = "./" + exe;   // the folder the game was started from
+#endif
+  FILE* have = fopen(exe.c_str(), "rb");
+  if(!have){
+    tunnelState = 3;
+    onlineMsg = "THE TUNNEL PROGRAM (cloudflared) IS NOT IN THE GAME FOLDER.";
+    fprintf(stderr, "tunnel: missing %s\n", exe.c_str());
+    return;
+  }
+  fclose(have);
+  fprintf(stderr, "tunnel: starting %s %s\n", exe.c_str(), "tunnel");
+  char args[160];
+  snprintf(args, sizeof args, "tunnel --url http://127.0.0.1:%d --no-autoupdate", netPort);
+  hostAddr.clear(); tunnelTail.clear();
+  tunnelTries++;
+  tunnelRetryAt = 0;
+  tunnel = p->spawnCapture(exe.c_str(), args);
+  tunnelState = tunnel ? 1 : 3;
+  onlineMsg = tunnel ? "STARTING THE TUNNEL. THIS TAKES A FEW SECONDS."
+                     : "THE TUNNEL PROGRAM (cloudflared) IS NOT IN THE GAME FOLDER.";
+}
+
+void Game::tunnelPoll(){
+  if(!tunnel){ return; }
+  for(int i = 0; i < 8; i++){
+    char line[512];
+    int r = tunnel->readLine(line, sizeof line);
+    if(r < 0) break;
+    if(r == 0) break;
+    std::string ln(line);
+    if(ln.empty()) continue;
+    tunnelTail = ln;
+    size_t at = ln.find("trycloudflare.com");
+    if(at != std::string::npos && hostAddr.empty()){
+      size_t h0 = ln.rfind("https://", at);
+      if(h0 == std::string::npos) h0 = ln.rfind("http://", at);
+      if(h0 != std::string::npos){
+        size_t h1 = ln.find_first_of(" \t", h0);
+        std::string url = ln.substr(h0, h1 == std::string::npos ? std::string::npos : h1 - h0);
+        std::string host = url.substr(url.find("//") + 2);
+        hostAddr = "wss://" + host;
+        tunnelState = 2;
+        fprintf(stderr, "TUNNEL-ADDR %s\n", hostAddr.c_str());
+        onlineMsg = "THE TUNNEL IS UP. SEND THIS ADDRESS TO YOUR FRIEND, THEN PRESS ENTER.";
+      }
+    }
+  }
+  if(tunnelState == 1 && tunnel && !tunnel->running()){
+    tunnelState = 3;
+    // say it in plain words, and keep the program's own last line so the reason is on screen
+    std::string t = tunnelTail;
+    size_t sp = t.find("INF ");
+    if(sp == std::string::npos) sp = t.find("ERR ");
+    if(sp != std::string::npos && sp < 40) t = t.substr(sp + 4);
+    if(t.size() > 95) t = t.substr(0, 95);
+    if(tunnel){ tunnel->kill(); delete tunnel; tunnel = nullptr; }
+    if(tunnelTries < 3){
+      tunnelRetryAt = netNow() + 20.0;
+      onlineMsg = "THE TUNNEL DID NOT COME UP. TRYING AGAIN IN 20 SECONDS.";
+    } else {
+      onlineMsg = "THE TUNNEL DID NOT COME UP. WAIT A MINUTE, THEN PRESS ENTER TO TRY AGAIN.";
+    }
+    if(!t.empty()) onlineMsg += " " + t;
+    fprintf(stderr, "tunnel: failed try %d: %s\n", tunnelTries, onlineMsg.c_str());
+  }
+}
+
+void Game::tunnelStop(){
+  if(tunnel){ tunnel->kill(); delete tunnel; tunnel = nullptr; }
+  tunnelState = 0; hostAddr.clear();
+}
+
+void Game::startHostSession(){
+  if(!g_netSrv){ onlineMsg = "THE NETWORK IS NOT READY IN THIS BUILD."; return; }
+  if(!g_netSrv->listen(netPort, true)){ onlineMsg = "THE GAME COULD NOT OPEN ITS PORT. CLOSE ANY OTHER COPY AND TRY AGAIN."; return; }
+  netIsHost = true; netIsClient = false;
+  startRun(false);
+  state = 1;
+  pos = Vec3((maze.spawnX + 0.5f) * CELL, 1.62f, (maze.spawnZ + 0.5f) * CELL);
+}
+
+void Game::startJoinSession(){
+  if(!g_netCli){ onlineMsg = "THE NETWORK IS NOT READY IN THIS BUILD."; return; }
+  std::string url = joinAddr;
+  if(url.rfind("https://", 0) == 0) url = "wss://" + url.substr(8);
+  else if(url.rfind("http://", 0) == 0) url = "ws://" + url.substr(7);
+  if(url.rfind("wss://", 0) != 0 && url.rfind("ws://", 0) != 0){
+    onlineMsg = "THAT DOES NOT LOOK LIKE AN ADDRESS. IT SHOULD START WITH wss://";
+    return;
+  }
+  netIsClient = true; netIsHost = false;
+  joining = true; joinT0 = netNow();
+  onlineMsg = "CONNECTING TO YOUR FRIEND. THIS CAN TAKE A FEW SECONDS.";
+  if(!g_netCli->connectToUrl(url.c_str())){
+    joining = false;
+    onlineMsg = "THAT ADDRESS DID NOT WORK. CHECK IT AND TRY AGAIN.";
+  }
+}
+
+void Game::onlineInput(){
+  Input& in = p->in;
+  if(state == 20){
+    if(in.pressed[KEY_DOWN] || in.pressed[KEY_S]) onlineSel = (onlineSel + 1) % 3;
+    if(in.pressed[KEY_UP] || in.pressed[KEY_W]) onlineSel = (onlineSel + 2) % 3;
+    if(in.pressed[KEY_ESC]){ state = 0; return; }
+    if(in.pressed[KEY_ENTER]){
+      if(onlineSel == 0){ state = 21; onlineMsg.clear(); tunnelTries = 0; tunnelStart(); }
+      else if(onlineSel == 1){ state = 22; joinAddr.clear(); onlineMsg = "TYPE OR PASTE THE ADDRESS YOUR FRIEND SENT YOU."; }
+      else state = 0;
+    }
+    return;
+  }
+  if(state == 21){
+    tunnelPoll();
+    if(in.pressed[KEY_ESC]){ tunnelStop(); tunnelTries = 0; state = 20; return; }
+    if(tunnelState == 3){
+      bool retry = in.pressed[KEY_ENTER] || in.pressed[KEY_R];
+      if(tunnelRetryAt > 0 && netNow() > tunnelRetryAt) retry = true;
+      if(retry){ tunnelTries = (in.pressed[KEY_ENTER] || in.pressed[KEY_R]) ? 0 : tunnelTries; tunnelStart(); }
+      return;
+    }
+    if(in.pressed[KEY_C] && !hostAddr.empty()){
+      p->setClipboardText(hostAddr.c_str());
+      onlineMsg = "ADDRESS COPIED. PASTE IT TO YOUR FRIEND.";
+    }
+    if(in.pressed[KEY_ENTER] && tunnelState == 2) startHostSession();
+    return;
+  }
+  for(char c : in.textIn) if((unsigned char)c >= 32 && joinAddr.size() < 120) joinAddr += c;
+  if(in.pressed[KEY_BACKSPACE] && !joinAddr.empty()) joinAddr.pop_back();
+  if(in.down[KEY_LCTRL] && in.pressed[KEY_V]){
+    char cb[256];
+    if(p->clipboardText(cb, sizeof cb) && cb[0]){ joinAddr = cb; onlineMsg = "PASTED. PRESS ENTER TO CONNECT."; }
+  }
+  if(in.pressed[KEY_ESC]){ state = 20; return; }
+  if(in.pressed[KEY_ENTER] && !joinAddr.empty()) startJoinSession();
+}
+
+void Game::drawOnline(float W, float H){
+  screenBg(W, H, 1.0f);
+  if(state == 20){
+    titleBlock(W * 0.5f, H * 0.11f, "ONLINE", "PLAY OVER THE INTERNET WITH ONE FRIEND");
+    const char* items[3] = { "HOST", "JOIN", "BACK" };
+    const char* subs[3] = { "START A GAME AND GET AN ADDRESS TO SEND", "TYPE OR PASTE YOUR FRIEND'S ADDRESS", "" };
+    float by = H * 0.42f;
+    for(int i = 0; i < 3; i++){
+      float w2 = (i == 2) ? 230.0f : 460.0f;
+      float y = by + (float)i * 62.0f;
+      bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 50.0f);
+      if(hov) onlineSel = i;
+      int kind = (i == 0) ? 1 : (i == 2 ? 2 : 0);
+      if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, onlineSel == i && !hov)){
+        if(i == 0){ state = 21; onlineMsg.clear(); tunnelTries = 0; tunnelStart(); }
+        else if(i == 1){ state = 22; joinAddr.clear(); onlineMsg = "TYPE OR PASTE THE ADDRESS YOUR FRIEND SENT YOU."; }
+        else state = 0;
+      }
+    }
+  } else if(state == 21){
+    titleBlock(W * 0.5f, H * 0.10f, "HOST", "KEEP THIS SCREEN OPEN WHILE THE TUNNEL STARTS");
+    if(!hostAddr.empty()){
+      float bw = 760.0f, bx = W * 0.5f - bw * 0.5f, by = H * 0.34f;
+      ui.quad(bx, by, bw, 86.0f, 0.012f, 0.020f, 0.030f, 0.96f);
+      ui.frame(bx, by, bw, 86.0f, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
+      ui.textTracked(bx + 16.0f, by + 10.0f, "SEND THIS TO YOUR FRIEND", PXS(11.0f), 2.0f, 0.52f, 0.76f, 0.84f);
+      ui.text(bx + 16.0f, by + 40.0f, hostAddr.c_str(), PXS(22.0f), 0.98f, 0.99f, 1.0f);
+      float cw = 210.0f;
+      if(btn3(W * 0.5f, by + 108.0f, cw, "COPY ADDRESS", "", 1, false)){
+        p->setClipboardText(hostAddr.c_str());
+        onlineMsg = "ADDRESS COPIED. PASTE IT TO YOUR FRIEND.";
+      }
+    }
+    if(btn3(W * 0.5f, H * 0.72f, 230.0f, "BACK", "", 2, false)){ tunnelStop(); state = 20; }
+    if(tunnelState == 2 && btn3(W * 0.5f, H * 0.80f, 300.0f, "START PLAYING", "", 1, false)) startHostSession();
+  } else {
+    titleBlock(W * 0.5f, H * 0.14f, "JOIN", "PASTE THE ADDRESS YOUR FRIEND SENT YOU");
+    float bw = 760.0f, bx = W * 0.5f - bw * 0.5f, by = H * 0.40f;
+    ui.quad(bx, by, bw, 54.0f, 0.012f, 0.020f, 0.030f, 0.96f);
+    ui.frame(bx, by, bw, 54.0f, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
+    std::string shown = joinAddr.empty() ? std::string("wss://") : joinAddr;
+    const float avail = bw - 34.0f;
+    while(!shown.empty() && ui.textWidth(shown.c_str(), PXS(18.0f)) > avail) shown.erase(shown.begin());
+    ui.text(bx + 14.0f, by + 17.0f, shown.c_str(), PXS(18.0f), joinAddr.empty() ? 0.45f : 0.95f, joinAddr.empty() ? 0.50f : 0.97f, joinAddr.empty() ? 0.55f : 1.0f);
+    if(std::fmod(timeSec, 1.0f) < 0.5f){
+      float cxp = bx + 14.0f + ui.textWidth(shown.c_str(), PXS(18.0f)) + 2.0f;
+      ui.quad(cxp, by + 14.0f, 2.0f, 26.0f, 0.44f, 0.93f, 1.0f, 0.95f);
+    }
+    if(btn3(W * 0.5f, by + 84.0f, 300.0f, "CONNECT", "", 1, false) && !joinAddr.empty()) startJoinSession();
+    if(btn3(W * 0.5f, by + 148.0f, 230.0f, "BACK", "", 2, false)) state = 20;
+  }
+  if(!onlineMsg.empty())
+    ui.textTrackedCentered(W * 0.5f, H - 74.0f, onlineMsg.c_str(), PXS(12.0f), 1.6f, 0.72f, 0.90f, 0.96f);
+}
+
 void Game::drawDevice(float W, float H){
   // Layout taken from the reference shot: a dark translucent tablet with a cyan rim light,
   // a header of three badges (red ring, big white counter, red segmented bars) and
@@ -4119,14 +4341,16 @@ void Game::drawScreenState(float W, float H){
   char buf[160];
   if(state == 12){
     drawCutscene(W, H);
+  } else if(state == 20 || state == 21 || state == 22){
+    drawOnline(W, H);
   } else if(state == 0){
     screenBg(W, H, 1.0f);
     titleBlock(W * 0.5f, H * 0.085f, "MAZEBOUND", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
-    const char* items[3] = { "PLAY", "SETTINGS", "QUIT" };
-    const char* subs[3] = { "PICK A MODE", "", "" };
+    const char* items[4] = { "PLAY", "ONLINE", "SETTINGS", "QUIT" };
+    const char* subs[4] = { "PICK A MODE", "HOST OR JOIN OVER THE INTERNET", "", "" };
     float by = H * 0.375f;
-    for(int i = 0; i < 3; i++){
-      int kind = (i == 0) ? 1 : (i == 2 ? 2 : 0);
+    for(int i = 0; i < 4; i++){
+      int kind = (i == 0) ? 1 : (i == 3 ? 2 : 0);
       float w2 = (kind == 2) ? 230.0f : 330.0f;
       float y = by + (float)i * 56.0f;
       bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
@@ -4137,7 +4361,8 @@ void Game::drawScreenState(float W, float H){
           st.setupDone = true;      // no first-run setup any more: PLAY goes straight to the mode screen
           goScreen(9, true);
         }
-        else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; goScreen(6, true); }
+        else if(i == 1){ onlineSel = 0; onlineMsg.clear(); goScreen(20, true); }
+        else if(i == 2){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; goScreen(6, true); }
         else p->requestClose();
       }
     }
@@ -5375,6 +5600,12 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--net-walk-phase") && i + 1 < argc) g_walkPhase = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--yaw-deg") && i + 1 < argc) g_photoYaw = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--hunter-shot")) g_hunterShot = true;
+    else if(!strcmp(argv[i], "--tunnel-test") && i + 1 < argc) g_tunnelTest = argv[++i];
+    else if(!strcmp(argv[i], "--online-screen") && i + 1 < argc) g_onlineScreen = argv[++i];
+    else if(!strcmp(argv[i], "--type-text") && i + 1 < argc) g_typeText = argv[++i];
+    else if(!strcmp(argv[i], "--online-auto")) g_onlineAuto = true;
+    else if(!strcmp(argv[i], "--tunnel-wait")) g_tunnelWait = true;
+    else if(!strcmp(argv[i], "--walk-secs") && i + 1 < argc) g_walkSecs = (float)atof(argv[++i]);
 #endif
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--diff") && i + 1 < argc){ g.diffSel = atoi(argv[++i]); diffOverride = g.diffSel; }
@@ -7621,19 +7852,34 @@ int gameRun(Platform* p, int argc, char** argv){
       p->in.pressed[KEY_ENTER] = false;
     }
     if(g.state == 0){
-      if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.menuSel = (g.menuSel + 1) % 3;
-      if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.menuSel = (g.menuSel + 2) % 3;
+      if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.menuSel = (g.menuSel + 1) % 4;
+      if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.menuSel = (g.menuSel + 3) % 4;
       if(p->in.pressed[KEY_ENTER]){
         if(g.menuSel == 0){
           g.modeSel = 0;
           if(!g.st.setupDone){ g.setupMode = true; g.setupStep = 0; g.setTab = 0; g.setRow = 0; g.rebindAction = -1; g.pend = g.st; g.settingsInit = true; g.settingsReturn = 9; g.state = 6; }
           else g.state = 9;
         }
-        else if(g.menuSel == 1){ g.setTab = 0; g.setRow = 0; g.rebindAction = -1; g.settingsReturn = 0; g.state = 6; }
+        else if(g.menuSel == 1){ g.onlineSel = 0; g.onlineMsg.clear(); g.state = 20; }
+        else if(g.menuSel == 2){ g.setTab = 0; g.setRow = 0; g.rebindAction = -1; g.settingsReturn = 0; g.state = 6; }
         else if(!p->headless()) break;
       }
       if(p->in.pressed[KEY_F1]) g.goScreen(8, true);
       if(p->in.pressed[KEY_ESC] && !p->headless()) break;
+    } else if(g.state == 20 || g.state == 21 || g.state == 22){
+      if(g_typeText && frame >= 20){ p->in.textIn += g_typeText; g_typeText = nullptr; }
+      g.onlineInput();
+      if(g_onlineAuto){
+        static int aw = 0; aw++;
+        static double walkT0 = -1.0;
+        if(g.state == 1 && walkT0 < 0.0) walkT0 = netNow();
+        if(g.state == 1 && g_walkSecs > 0.0f && netNow() - walkT0 < g_walkSecs)
+          p->in.down[g.st.keys[A_FWD]] = true;
+        if(aw > 60){
+          if(g.state == 21 && g.tunnelState == 2) g.startHostSession();
+          else if(g.state == 22 && !g.joinAddr.empty() && !g.joining) g.startJoinSession();
+        }
+      }
     } else if(g.state == 6){
       g.settingsInput();
     } else if(g.state == 8){
@@ -7700,7 +7946,40 @@ int gameRun(Platform* p, int argc, char** argv){
     }
     if(netOn) netSrv.poll();                 // fill the inboxes before the game reads them
     netCli.poll();
+    if(g.state == 22 && g.joining){
+      // the join screen stays up until the other side answers, and says why when it does not
+      if(g.netWelcomed > 0){
+        g.joining = false;
+        g.startRun(false);
+        g.state = 1;
+      } else {
+        std::string why;
+        if(netCli.failed && !netCli.connecting && !netCli.open && !netCli.resolving){
+          std::string k = netCli.failKind.empty() ? netCli.lastKind : netCli.failKind;
+          if(k == "resolve") why = "THE ADDRESS DID NOT RESOLVE. CHECK IT AND TRY AGAIN.";
+          else if(k == "refused") why = "THE TUNNEL ANSWERED, BUT THE GAME WAS NOT THERE. ASK YOUR FRIEND TO START HOSTING AGAIN.";
+          else why = "THE OTHER SIDE DID NOT ANSWER. CHECK THE ADDRESS AND TRY AGAIN.";
+        } else if(netNow() - g.joinT0 > 25.0){
+          why = "THE OTHER SIDE DID NOT ANSWER. CHECK THE ADDRESS AND TRY AGAIN.";
+        }
+        if(!why.empty()){
+          g.joining = false;
+          g.onlineMsg = why;
+          netCli.close();
+          fprintf(stderr, "join: %s\n", why.c_str());
+        }
+      }
+    }
     g.fps = (g.fps > 0.0f) ? (g.fps * 0.90f + (float)(1.0 / std::max(p->dt, 1e-4)) * 0.10f) : (float)(1.0 / std::max(p->dt, 1e-4));
+    if(g_onlineScreen){
+      static bool placed = false;
+      if(!placed){
+        placed = true;
+        if(!strcmp(g_onlineScreen, "menu")) g.state = 20;
+        else if(!strcmp(g_onlineScreen, "host")){ g.state = 21; g.onlineMsg.clear(); g.tunnelStart(); }
+        else if(!strcmp(g_onlineScreen, "join")){ g.state = 22; g.onlineMsg = "TYPE OR PASTE THE ADDRESS YOUR FRIEND SENT YOU."; }
+      }
+    }
     if(g_hunterShot && g.state == 1){
       // photo hook: hold a hunter in the open floor ahead, facing the camera, so a build can be
       // judged on whether the rigged model actually draws
@@ -7726,6 +8005,26 @@ int gameRun(Platform* p, int argc, char** argv){
                 hi<0?0:(int)g.visible[g.maze.idx((int)(g.monsters[hi].x / CELL), (int)(g.monsters[hi].z / CELL))]);
     }
     g.render();
+    if(g_onlineAuto && !shot.empty() && g.state == 1 && g.netWelcomed > 0 && !g.remotes.empty()){
+      float dx = g.remotes[0].x - g.pos.x, dz = g.remotes[0].z - g.pos.z;
+      static int oh = 0;
+      if(dx * dx + dz * dz > 2.25f && ++oh >= 20){
+        for(int k = 0; k < 40; k++){ p->beginFrame(); g.render(); }
+        p->screenshot(shot.c_str());
+        fprintf(stderr, "online-auto: shot taken, friend %.2f m ahead, welcomed=%d snaps=%d/%d remotes=%d\n",
+                std::sqrt(dx * dx + dz * dz), g.netWelcomed, g.netSnapsSent, g.netSnapsRecv, (int)g.remotes.size());
+        break;
+      }
+    }
+    if(g_tunnelWait && !shot.empty() && g.tunnelState == 2){
+      static int th = 0;
+      if(++th >= 30){
+        for(int k = 0; k < 40; k++){ p->beginFrame(); g.render(); }
+        p->screenshot(shot.c_str());
+        fprintf(stderr, "tunnel-wait: host screen captured, address %s\n", g.hostAddr.c_str());
+        break;
+      }
+    }
     frame++;
     if(p->headless()){
       if(!shot.empty() && frame == frames) p->screenshot(shot.c_str());
@@ -7737,6 +8036,26 @@ int gameRun(Platform* p, int argc, char** argv){
     fprintf(stderr, "net: session ended role=%s welcomed=%d snapsSent=%d snapsRecv=%d remotes=%d world=%016llx\n",
             g.netIsHost ? "host" : "client", g.netWelcomed, g.netSnapsSent, g.netSnapsRecv, (int)g.remotes.size(), g.netBuildHash);
   }
+  if(g_tunnelTest){
+    // test hook: run a command the way the tunnel will be run and print every captured line
+    ChildProc* pr = p->spawnCapture("/bin/sh", (std::string("-c '") + g_tunnelTest + "'").c_str());
+    if(!pr){ fprintf(stderr, "tunnel-test: spawn failed\n"); return 1; }
+    fprintf(stderr, "tunnel-test: spawned\n");
+    int lines = 0;
+    for(int i = 0; i < 400 && lines < 12; i++){
+      char line[512];
+      int r = pr->readLine(line, sizeof line);
+      if(r == 1){ fprintf(stderr, "tunnel-test: [%s]\n", line); lines++; }
+      else if(r < 0) break;
+      struct timespec ts{0, 20 * 1000 * 1000};
+      nanosleep(&ts, nullptr);
+    }
+    pr->kill();
+    delete pr;
+    fprintf(stderr, "tunnel-test: done, %d lines, killed\n", lines);
+    return 0;
+  }
+  g.tunnelStop();
   g.saveCfg();
   return 0;
 }

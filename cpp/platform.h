@@ -9,11 +9,21 @@ struct Input {
   bool mousePressed[3] = {};
   double mx = 0, my = 0, dx = 0, dy = 0;
   int wheel = 0;
+  std::string textIn;        // characters typed this frame, UTF-8, cleared every newFrame
   bool packToggle = false;   // mobile only: the INV button was tapped this frame
   // mobile only: the key (or negative mouse button) each game action is bound to, filled by the game
   // from its own settings every frame so an on-screen button always writes the key the game reads
   int keyForAction[24] = {};
-  void newFrame(){ for(int i=0;i<512;i++) pressed[i]=false; for(int i=0;i<3;i++) mousePressed[i]=false; dx=dy=0; wheel=0; }
+  void newFrame(){ for(int i=0;i<512;i++) pressed[i]=false; for(int i=0;i<3;i++) mousePressed[i]=false; dx=dy=0; wheel=0; textIn.clear(); }
+};
+
+// a child process whose stdout the game reads a line at a time: the tunnel is started and watched
+// from inside the game, so nothing may open a console window
+struct ChildProc {
+  virtual ~ChildProc() {}
+  virtual bool running() = 0;                 // still alive
+  virtual int readLine(char* out, int cap) = 0;   // 1 = a line, 0 = nothing yet, -1 = end of output
+  virtual void kill() = 0;
 };
 
 struct Platform {
@@ -30,6 +40,10 @@ struct Platform {
   virtual bool fullscreen() { return false; }
   virtual void requestClose() {}
   virtual void* glProc(const char* name) = 0;
+  // start a child with its stdout and stderr captured, no console window; nullptr if it could not start
+  virtual ChildProc* spawnCapture(const char* exe, const char* args) { (void)exe; (void)args; return nullptr; }
+  virtual bool clipboardText(char* out, int cap) { (void)out; (void)cap; return false; }
+  virtual void setClipboardText(const char* s) { (void)s; }
   virtual unsigned targetFbo() { return 0; }
   virtual bool headless() { return false; }
   virtual const char* assetRoot() { return ""; }   // directory of the executable, with a trailing slash
