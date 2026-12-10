@@ -125,6 +125,9 @@ struct EglPlatform : Platform {
   unsigned fbo = 0, colorTex = 0, depthRb = 0;
   double t0 = 0;
 
+  struct InEntry { int frame = 0, kind = 0, a = 0, b = 0; };
+  long frameNo = 0;
+
   bool init(int w, int h, const char* title) override {
     (void)title;
     width = w; height = h;
@@ -202,6 +205,43 @@ struct EglPlatform : Platform {
   void beginFrame() override {
     in.newFrame();
     dt = 1.0 / 60.0;
+    // Capture-only input script, for driving a real playthrough in the headless harness. It lives in
+    // this file only, so no shipped build (GLFW on Windows, Android on the phone) can ever read it.
+    // Format, one entry per line:  FRAME KEY STATE   (STATE 1 = down, 0 = up)
+    //                              FRAME mouse DX DY  (look delta in pixels)
+    //                              FRAME click STATE  (left mouse button)
+    static bool loaded = false;
+    static std::vector<InEntry> script;
+    if(!loaded){
+      loaded = true;
+      if(const char* path = getenv("MAZE_INPUT")){
+        FILE* f = fopen(path, "r");
+        if(f){
+          char line[256];
+          while(fgets(line, sizeof line, f)){
+            if(line[0] == '#' || line[0] == '\n') continue;
+            int fr = -1, a = 0, b = 0; char what[16] = {0};
+            if(sscanf(line, "%d %15s %d %d", &fr, what, &a, &b) < 3) continue;
+            InEntry e; e.frame = fr;
+            if(!strcmp(what, "mouse")){ e.kind = 1; e.a = a; e.b = b; }
+            else if(!strcmp(what, "look")){ e.kind = 3; e.a = a; e.b = b; }
+            else if(!strcmp(what, "click")){ e.kind = 2; e.a = a; }
+            else { e.kind = 0; e.a = atoi(what); e.b = a; }
+            script.push_back(e);
+          }
+          fclose(f);
+          fprintf(stderr, "input script: %d entries from %s\n", (int)script.size(), path);
+        }
+      }
+    }
+    for(const InEntry& e : script){
+      if(e.frame != frameNo) continue;
+      if(e.kind == 0){ in.down[e.a & 511] = (e.b != 0); if(e.b) in.pressed[e.a & 511] = true; }
+      else if(e.kind == 1){ in.mx = e.a; in.my = e.b; }
+      else if(e.kind == 3){ in.dx += e.a; in.dy += e.b; }
+      else { in.mouse[0] = (e.a != 0); if(e.a) in.mousePressed[0] = true; }
+    }
+    frameNo++;
   }
   void endFrame() override {
     /* MAZE_PACE=1 runs the headless loop at a real 60 Hz: two copies on one machine, plus the

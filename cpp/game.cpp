@@ -682,11 +682,19 @@ struct Game {
     // the GUI scale is tied to the resolution: 2K and 1080p 150%, 720p 100%, 480p 90%,
     // 360p 85%, 240p 75%. Read off the window height, so a resize or a mode change follows.
     int h = p->height;
-    if(h >= 1080) return 1.50f;
-    if(h >= 720) return 1.00f;
-    if(h >= 480) return 0.90f;
-    if(h >= 360) return 0.85f;
-    return 0.75f;
+    float s = 1.00f;
+    if(h >= 1080) s = 1.50f;
+    else if(h >= 720) s = 1.00f;
+    else if(h >= 480) s = 0.90f;
+    else if(h >= 360) s = 0.85f;
+    else s = 0.75f;
+    // The menus are laid out for about 1000 px of UI space across. A phone held upright hands us a
+    // tall narrow window, and scaling on height alone gave a 480 px wide UI space, which clipped
+    // every menu off both edges. Cap the scale so the width always fits, whatever the height is.
+    float byWidth = (float)p->width / 1000.0f;
+    if(s > byWidth) s = byWidth;
+    if(s < 0.35f) s = 0.35f;
+    return s;
   }
   GLuint floorTex = 0, wallTex = 0, metalTex = 0;
   GLuint floorVao = 0, floorVbo = 0;
@@ -3896,49 +3904,73 @@ void Game::drawOnline(float W, float H){
       }
     }
   } else if(state == 21){
-    titleBlock(W * 0.5f, H * 0.10f, "HOST", "KEEP THIS SCREEN OPEN WHILE THE TUNNEL STARTS");
+    titleBlock(W * 0.5f, H * 0.075f, "HOST", "KEEP THIS SCREEN OPEN WHILE THE TUNNEL STARTS");
     if(!hostAddr.empty() && (hostAddr.rfind("ws://127.", 0) == 0 || hostAddr.rfind("ws://0.0.0.0", 0) == 0)){
       char lip[64];
       if(netLocalIp(lip, sizeof lip)){ char lb[96]; snprintf(lb, sizeof lb, "ws://%s:%d", lip, netPort); hostAddr = lb; }
     }
-    if(!hostAddr.empty()){
-      float bw = 760.0f, bx = W * 0.5f - bw * 0.5f, by = H * 0.345f;
-      ui.quad(bx, by, bw, 86.0f, 0.012f, 0.020f, 0.030f, 0.96f);
-      ui.frame(bx, by, bw, 86.0f, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
-      ui.textTracked(bx + 16.0f, by + 10.0f, "SEND THIS TO YOUR FRIEND", PXS(11.0f), 2.0f, 0.52f, 0.76f, 0.84f);
-      ui.text(bx + 16.0f, by + 40.0f, hostAddr.c_str(), PXS(22.0f), 0.98f, 0.99f, 1.0f);
-      float cw = 210.0f;
-      if(btn3(W * 0.5f, by + 108.0f, cw, "COPY ADDRESS", "", 1, false)){
-        p->setClipboardText(hostAddr.c_str());
-        onlineMsg = "ADDRESS COPIED. PASTE IT TO YOUR FRIEND.";
-      }
+    // one column, laid out top to bottom against the height we actually have, so a short window
+    // stacks the same rows instead of piling labels on top of each other
+    char lan[96] = {0};
+    {
+      char ip[64];
+      if(netLocalIp(ip, sizeof ip)) snprintf(lan, sizeof lan, "ws://%s:%d", ip, netPort);
+    }
+    bool haveAddr = !hostAddr.empty();
+    bool wifiSeparate = haveAddr && lan[0] && hostAddr != std::string(lan);
+    float row = PXS(11.0f) + 14.0f;                     // a text row plus its gap
+    float btnH = 44.0f;
+    float boxH = 86.0f;
+    float need = (haveAddr ? boxH + 10.0f + row : 0.0f)
+               + (hostReady ? row : 0.0f)
+               + (haveAddr ? btnH + 14.0f : 0.0f)
+               + (wifiSeparate ? row + 26.0f + btnH + 14.0f : 0.0f)
+               + btnH + 8.0f + (tunnelState == 2 ? btnH + 8.0f : 0.0f);
+    // the title block is a fixed size in UI space, so its bottom is a fixed distance below its top
+    float titleTop = H * 0.075f, titleH = 156.0f;
+    float y = titleTop + titleH;
+    if(y + need > H - 16.0f) y = std::max(titleTop + 60.0f, H - 16.0f - need);
+    if(haveAddr){
+      float bw = std::min(760.0f, W - 48.0f), bx = W * 0.5f - bw * 0.5f;
+      ui.quad(bx, y, bw, boxH, 0.012f, 0.020f, 0.030f, 0.96f);
+      ui.frame(bx, y, bw, boxH, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
+      ui.textTracked(bx + 16.0f, y + 10.0f, "SEND THIS TO YOUR FRIEND", PXS(11.0f), 2.0f, 0.52f, 0.76f, 0.84f);
+      ui.text(bx + 16.0f, y + 40.0f, hostAddr.c_str(), PXS(22.0f), 0.98f, 0.99f, 1.0f);
+      y += boxH + 10.0f;
     }
     if(hostReady){
       int cc = g_netSrv ? g_netSrv->clientCount() : 0;
       const char* st = cc > 0 ? "A PLAYER IS CONNECTED" : "WAITING - NOBODY HAS REACHED THIS PORT YET";
-      ui.textTrackedCentered(W * 0.5f, H * 0.30f, st, PXS(11.0f), 1.4f,
+      ui.textTrackedCentered(W * 0.5f, y, st, PXS(11.0f), 1.4f,
                              cc > 0 ? 0.55f : 0.86f, cc > 0 ? 0.95f : 0.62f, cc > 0 ? 0.60f : 0.36f);
+      y += row;
     }
-    // The game already listens on every interface, so two devices in the same house reach each
-    // other by this address with no tunnel and no Cloudflare in the middle.
-    {
-      char ip[64];
-      if(netLocalIp(ip, sizeof ip)){
-        char lan[96];
-        snprintf(lan, sizeof lan, "ws://%s:%d", ip, netPort);
-        ui.textTrackedCentered(W * 0.5f, H * 0.578f, "SAME WIFI - NO TUNNEL NEEDED", PXS(11.0f), 1.6f, 0.52f, 0.76f, 0.84f);
-        ui.textTrackedCentered(W * 0.5f, H * 0.615f, lan, PXS(20.0f), 1.2f, 0.96f, 0.99f, 1.0f);
-        if(btn3(W * 0.5f, H * 0.645f, 250.0f, "COPY WIFI ADDRESS", "", 1, false)){
-          p->setClipboardText(lan);
-          onlineMsg = "WIFI ADDRESS COPIED. IT ONLY WORKS ON THE SAME NETWORK.";
-        }
+    if(haveAddr){
+      if(btn3(W * 0.5f, y, 210.0f, "COPY ADDRESS", "", 1, false)){
+        p->setClipboardText(hostAddr.c_str());
+        onlineMsg = "ADDRESS COPIED. PASTE IT TO YOUR FRIEND.";
       }
+      y += btnH + 14.0f;
     }
-    if(btn3(W * 0.5f, H * 0.72f, 230.0f, "BACK", "", 2, false)){ tunnelStop(); state = 20; }
-    if(tunnelState == 2 && btn3(W * 0.5f, H * 0.80f, 300.0f, "START PLAYING", "", 1, false)) startHostSession();
+    // the same-WiFi address is only worth a second line when it is a different address: with no
+    // tunnel the box above already holds it, and two identical strings on one screen reads as a bug
+    if(wifiSeparate){
+      ui.textTrackedCentered(W * 0.5f, y, "SAME WIFI - NO TUNNEL NEEDED", PXS(11.0f), 1.6f, 0.52f, 0.76f, 0.84f);
+      y += row;
+      ui.textTrackedCentered(W * 0.5f, y, lan, PXS(20.0f), 1.2f, 0.96f, 0.99f, 1.0f);
+      y += 26.0f;
+      if(btn3(W * 0.5f, y, 250.0f, "COPY WIFI ADDRESS", "", 1, false)){
+        p->setClipboardText(lan);
+        onlineMsg = "WIFI ADDRESS COPIED. IT ONLY WORKS ON THE SAME NETWORK.";
+      }
+      y += btnH + 14.0f;
+    }
+    if(btn3(W * 0.5f, y, 230.0f, "BACK", "", 2, false)){ tunnelStop(); state = 20; }
+    y += btnH + 8.0f;
+    if(tunnelState == 2 && btn3(W * 0.5f, y, 300.0f, "START PLAYING", "", 1, false)) startHostSession();
   } else {
     titleBlock(W * 0.5f, H * 0.14f, "JOIN", "PASTE THE ADDRESS YOUR FRIEND SENT YOU");
-    float bw = 760.0f, bx = W * 0.5f - bw * 0.5f, by = H * 0.40f;
+    float bw = std::min(760.0f, W - 48.0f), bx = W * 0.5f - bw * 0.5f, by = H * 0.40f;
     ui.quad(bx, by, bw, 54.0f, 0.012f, 0.020f, 0.030f, 0.96f);
     ui.frame(bx, by, bw, 54.0f, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
     std::string shown = joinAddr.empty() ? std::string("wss://") : joinAddr;
@@ -4537,7 +4569,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.50", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.51", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -4819,7 +4851,7 @@ void Game::drawScreenState(float W, float H){
     ui.flush(p->width, p->height);
     if(state == 2){
       screenBg(W, H, 1.0f);
-      titleBlock(W * 0.5f, H * 0.10f, "PAUSED", "THE HUNTERS ARE STILL MOVING");
+      titleBlock(W * 0.5f, H * 0.10f, "PAUSED", "GAME PAUSED");
       const char* pitems[4] = { "RESUME", "SETTINGS", "RESTART", "MAIN MENU" };
       for(int i = 0; i < 4; i++){
         float y = H * 0.40f + (float)i * 54.0f;
