@@ -950,7 +950,7 @@ struct Game {
   void panelBox(float x, float y, float w, float h);
   void paperBox(float x, float y, float w, float h, float tilt = 0.0f);
   void statChip(float x, float y, float w, const char* val, const char* lab);
-  bool btn3(float cx, float y, float w, const char* label, const char* sub, int kind, bool hot = false);
+  bool btn3(float cx, float y, float w, const char* label, const char* sub, int kind, bool hot = false, float hOverride = 0.0f);
   void meterBar(float x, float y, float w, float h, float t, float r, float g, float b);
   void togglePill(float x, float y, bool on);
   void keyCell(float x, float y, float w, const char* txt, bool listening);
@@ -3900,7 +3900,24 @@ void Game::onlineInput(){
   if(in.pressed[KEY_ENTER] && !joinAddr.empty()) startJoinSession();
 }
 
+// one place for every menu row on a phone: a thumb needs about 7 mm, and on a 5-inch 720p screen
+// that is 64 px of this surface. The desktop keeps the numbers it has always had.
+#ifdef MAZE_GLES2
+static const float ONLINE_BTN_H = 64.0f;
+static const float ONLINE_PITCH  = 74.0f;
+static const float MENU_BTN_H    = 64.0f;
+static const float TITLE_PITCH   = 74.0f;
+static const float STACK_PITCH   = 72.0f;
+#else
+static const float ONLINE_BTN_H = 44.0f;
+static const float ONLINE_PITCH  = 62.0f;
+static const float MENU_BTN_H    = 46.0f;
+static const float TITLE_PITCH   = 56.0f;
+static const float STACK_PITCH   = 54.0f;
+#endif
+
 void Game::drawOnline(float W, float H){
+  bool msgRoom = true;               // the foot line only draws when the block above left it room
   screenBg(W, H, 1.0f);
   if(state == 20){
     titleBlock(W * 0.5f, H * 0.11f, "ONLINE", "PLAY OVER THE INTERNET WITH ONE FRIEND");
@@ -3910,14 +3927,18 @@ void Game::drawOnline(float W, float H){
 #else
     const char* subs[3] = { "START A GAME AND GET AN ADDRESS TO SEND", "TYPE OR PASTE YOUR FRIEND'S ADDRESS", "" };
 #endif
+#ifdef MAZE_GLES2
+    float by = std::max(H * 0.36f, (H - 3.0f * ONLINE_PITCH) * 0.5f);
+#else
     float by = H * 0.42f;
+#endif
     for(int i = 0; i < 3; i++){
       float w2 = (i == 2) ? 230.0f : 460.0f;
-      float y = by + (float)i * 62.0f;
-      bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 50.0f);
+      float y = by + (float)i * ONLINE_PITCH;
+      bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, ONLINE_BTN_H);
       if(hov) onlineSel = i;
       int kind = (i == 0) ? 1 : (i == 2 ? 2 : 0);
-      if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, onlineSel == i && !hov)){
+      if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, onlineSel == i && !hov, ONLINE_BTN_H)){
         mazeGameLog("ui: online row %d (%s) pressed", i, items[i]);
 #ifdef MAZE_GLES2
         if(i == 0){ onlineMsg = "HOSTING NEEDS A PC. THE PHONE CAN JOIN A GAME, NOT START ONE."; }
@@ -3938,7 +3959,7 @@ void Game::drawOnline(float W, float H){
     // your name: the only thing the other end shows about you, so it is set here, once, for both roles
     {
       float nw = std::min(420.0f, W - 48.0f), nx = W * 0.5f - nw * 0.5f;
-      float ny = by + 3.0f * 62.0f + 14.0f;
+      float ny = by + 3.0f * ONLINE_PITCH + 14.0f;
       ui.textTrackedCentered(W * 0.5f, ny, "YOUR NAME - YOUR FRIEND SEES THIS", PXS(11.0f), 1.6f, 0.52f, 0.76f, 0.84f);
       float nb = ny + 20.0f;
       ui.quad(nx, nb, nw, 46.0f, 0.012f, 0.020f, 0.030f, 0.96f);
@@ -3970,22 +3991,48 @@ void Game::drawOnline(float W, float H){
     bool haveAddr = !hostAddr.empty();
     bool haveName = !netPlayerName.empty();
     bool wifiSeparate = haveAddr && lan[0] && hostAddr != std::string(lan);
-    float row = PXS(11.0f) + 14.0f;                     // a text row plus its gap
-    float btnH = 44.0f;
-    float boxH = 86.0f;
-    float need = (haveName ? row : 0.0f) + (haveAddr ? boxH + 10.0f + row : 0.0f)
-               + (hostReady ? row : 0.0f)
-               + (haveAddr ? btnH + 14.0f : 0.0f)
-               + (wifiSeparate ? row + 26.0f + btnH + 14.0f : 0.0f)
-               + btnH + 8.0f + (tunnelState == 2 ? btnH + 8.0f : 0.0f);
-    // the title block is a fixed size in UI space, so its bottom is a fixed distance below its top
-    float titleTop = H * 0.075f, titleH = 156.0f;
-    float y = titleTop + titleH;
-    if(y + need > H - 16.0f) y = std::max(titleTop + 60.0f, H - 16.0f - need);
-    if(haveName){                                   // who I am, on its own row above the address
+    // ---- one vertical flow: every row's height is measured, the next row is placed below it with the
+    // same gap, and the whole block is centred in the space under the title. Nothing sits at a fixed
+    // offset, so no row can land on another one at any width or height, and a new row cannot break it.
+    const float nameH = ui.lineHeight(PXS(12.0f));
+    const float statusH = ui.lineHeight(PXS(11.0f));
+    const float labelH = ui.lineHeight(PXS(11.0f));
+    const float lanH = ui.lineHeight(PXS(20.0f));
+    int cc = g_netSrv ? g_netSrv->clientCount() : 0;
+    std::string statusStr = cc > 0 ? ((netPeerName.empty() ? std::string("A PLAYER") : netPeerName) + " IS CONNECTED")
+                                   : std::string("WAITING - NOBODY HAS REACHED THIS PORT YET");
+    // the block's height for a given gap and control size, so a short screen can shrink to fit instead
+    // of running under the message line at the foot
+    auto blockFor = [&](float g, float b, float bh){
+      float h = 0.0f; int n = 0;
+      if(haveName){ h += nameH; n++; }
+      if(haveAddr){ h += bh; n++; }
+      if(hostReady){ h += statusH; n++; }
+      if(haveAddr){ h += b; n++; }                       // COPY ADDRESS
+      if(wifiSeparate){ h += labelH + lanH + b; n += 3; }
+      h += b; n++;                                       // BACK
+      if(tunnelState == 2){ h += b; n++; }               // START PLAYING
+      if(n > 1) h += g * (float)(n - 1);
+      return h;
+    };
+    float gap = 20.0f, btnH = ONLINE_BTN_H, boxH = 86.0f;
+    float titleTop = H * 0.075f, titleH = std::min(156.0f, H * 0.28f);
+    float top = titleTop + titleH, bottom = H - 96.0f;  // the message line owns the foot of the screen
+    float blockH = blockFor(gap, btnH, boxH);
+    // the gap never drops below 14: text needs air above its cap, so a tight screen shrinks the
+    // controls first and only then gives up the foot line
+    if(blockH > bottom - top){ gap = 14.0f; btnH = ONLINE_BTN_H * 0.82f; blockH = blockFor(gap, btnH, boxH); }
+    if(blockH > bottom - top){ gap = 14.0f; btnH = ONLINE_BTN_H * 0.70f; blockH = blockFor(gap, btnH, boxH); }
+    if(blockH > bottom - top){                          // very short screen: the rows win, the foot line gives way
+      bottom = H - 8.0f; msgRoom = false;
+    }
+    float y = top + std::max(0.0f, (bottom - top - blockH) * 0.5f);
+    if(blockH > bottom - top) y = top;                  // still too tall: start right under the title
+    auto next = [&](float h){ y += h + gap; };
+    if(haveName){
       std::string you = "YOU ARE " + netPlayerName;
       ui.textTrackedCentered(W * 0.5f, y, you.c_str(), PXS(12.0f), 1.6f, 0.60f, 0.90f, 0.95f);
-      y += row;
+      next(nameH);
     }
     if(haveAddr){
       float bw = std::min(760.0f, W - 48.0f), bx = W * 0.5f - bw * 0.5f;
@@ -3993,49 +4040,66 @@ void Game::drawOnline(float W, float H){
       ui.frame(bx, y, bw, boxH, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
       ui.textTracked(bx + 16.0f, y + 10.0f, "SEND THIS TO YOUR FRIEND", PXS(11.0f), 2.0f, 0.52f, 0.76f, 0.84f);
       ui.text(bx + 16.0f, y + 40.0f, hostAddr.c_str(), PXS(22.0f), 0.98f, 0.99f, 1.0f);
-      y += boxH + 10.0f;
+      next(boxH);
     }
     if(hostReady){
-      int cc = g_netSrv ? g_netSrv->clientCount() : 0;
-      std::string st = cc > 0 ? ((netPeerName.empty() ? std::string("A PLAYER") : netPeerName) + " IS CONNECTED")
-                              : std::string("WAITING - NOBODY HAS REACHED THIS PORT YET");
-      ui.textTrackedCentered(W * 0.5f, y, st.c_str(), PXS(11.0f), 1.4f,
+      ui.textTrackedCentered(W * 0.5f, y, statusStr.c_str(), PXS(11.0f), 1.4f,
                              cc > 0 ? 0.55f : 0.86f, cc > 0 ? 0.95f : 0.62f, cc > 0 ? 0.60f : 0.36f);
-      y += row;
+      next(statusH);
     }
     if(haveAddr){
-      if(btn3(W * 0.5f, y, 210.0f, "COPY ADDRESS", "", 1, false)){
+      if(btn3(W * 0.5f, y, 210.0f, "COPY ADDRESS", "", 1, false, btnH)){
         p->setClipboardText(hostAddr.c_str());
         onlineMsg = "ADDRESS COPIED. PASTE IT TO YOUR FRIEND.";
       }
-      y += btnH + 14.0f;
+      next(btnH);
     }
-    // the same-WiFi address is only worth a second line when it is a different address: with no
+    // the same-WiFi address is only worth a second block when it is a different address: with no
     // tunnel the box above already holds it, and two identical strings on one screen reads as a bug
     if(wifiSeparate){
       ui.textTrackedCentered(W * 0.5f, y, "SAME WIFI - NO TUNNEL NEEDED", PXS(11.0f), 1.6f, 0.52f, 0.76f, 0.84f);
-      y += row;
+      next(labelH);
       ui.textTrackedCentered(W * 0.5f, y, lan, PXS(20.0f), 1.2f, 0.96f, 0.99f, 1.0f);
-      y += 26.0f;
-      if(btn3(W * 0.5f, y, 250.0f, "COPY WIFI ADDRESS", "", 1, false)){
+      next(lanH);
+      if(btn3(W * 0.5f, y, 250.0f, "COPY WIFI ADDRESS", "", 1, false, btnH)){
         p->setClipboardText(lan);
         onlineMsg = "WIFI ADDRESS COPIED. IT ONLY WORKS ON THE SAME NETWORK.";
       }
-      y += btnH + 14.0f;
+      next(btnH);
     }
-    if(btn3(W * 0.5f, y, 230.0f, "BACK", "", 2, false)){ tunnelStop(); state = 20; }
-    y += btnH + 8.0f;
-    if(tunnelState == 2 && btn3(W * 0.5f, y, 300.0f, "START PLAYING", "", 1, false)) startHostSession();
+    if(btn3(W * 0.5f, y, 230.0f, "BACK", "", 2, false, btnH)){ tunnelStop(); state = 20; }
+    next(btnH);
+    if(tunnelState == 2 && btn3(W * 0.5f, y, 300.0f, "START PLAYING", "", 1, false, btnH)) startHostSession();
   } else {
     titleBlock(W * 0.5f, H * 0.14f, "JOIN", "PASTE THE ADDRESS YOUR FRIEND SENT YOU");
-    {
-      std::string you = netPlayerName.empty() ? std::string("YOU ARE PLAYER") : ("YOU ARE " + netPlayerName);
-      if(!netHostName.empty()) you += "  -  HOST IS " + netHostName;
-      ui.textTrackedCentered(W * 0.5f, H * 0.14f + 168.0f, you.c_str(), PXS(12.0f), 1.6f, 0.60f, 0.90f, 0.95f);
-    }
-    float bw = std::min(760.0f, W - 48.0f), bx = W * 0.5f - bw * 0.5f, by = H * 0.40f;
-    ui.quad(bx, by, bw, 54.0f, 0.012f, 0.020f, 0.030f, 0.96f);
-    ui.frame(bx, by, bw, 54.0f, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
+    std::string you = netPlayerName.empty() ? std::string("YOU ARE PLAYER") : ("YOU ARE " + netPlayerName);
+    if(!netHostName.empty()) you += "  -  HOST IS " + netHostName;
+    // ---- the same vertical flow as HOST: measured rows, one gap, the block centred in the space
+    // between the title and the message line at the foot
+    float gap = 20.0f, btnH = ONLINE_BTN_H;
+    const float boxH = 54.0f;
+    const float nameH = ui.lineHeight(PXS(12.0f));
+    auto jblock = [&](float g, float b){
+      float h = nameH + g + boxH + g + b + g + b;
+#ifdef MAZE_GLES2
+      h += g + b;                                           // PASTE FROM CLIPBOARD sits above CONNECT
+#endif
+      return h;
+    };
+    float titleTop = H * 0.14f, titleH = std::min(156.0f, H * 0.26f);
+    float top = titleTop + titleH, bottom = H - 96.0f;      // the message line owns the foot of the screen
+    float blockH = jblock(gap, btnH);
+    // the same ladder as HOST: shrink the rows, then give up the foot line, before anything overlaps
+    if(blockH > bottom - top){ gap = 14.0f; btnH = ONLINE_BTN_H * 0.82f; blockH = jblock(gap, btnH); }
+    if(blockH > bottom - top){ gap = 14.0f; btnH = ONLINE_BTN_H * 0.70f; blockH = jblock(gap, btnH); }
+    if(blockH > bottom - top){ bottom = H - 8.0f; msgRoom = false; }
+    float y = top + std::max(0.0f, (bottom - top - blockH) * 0.5f);
+    if(blockH > bottom - top) y = top;
+    ui.textTrackedCentered(W * 0.5f, y, you.c_str(), PXS(12.0f), 1.6f, 0.60f, 0.90f, 0.95f);
+    y += nameH + gap;
+    float bw = std::min(760.0f, W - 48.0f), bx = W * 0.5f - bw * 0.5f, by = y;
+    ui.quad(bx, by, bw, boxH, 0.012f, 0.020f, 0.030f, 0.96f);
+    ui.frame(bx, by, bw, boxH, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
     std::string shown = joinAddr.empty() ? std::string("wss://") : joinAddr;
     const float avail = bw - 34.0f;
     while(!shown.empty() && ui.textWidth(shown.c_str(), PXS(18.0f)) > avail) shown.erase(shown.begin());
@@ -4044,8 +4108,9 @@ void Game::drawOnline(float W, float H){
       float cxp = bx + 14.0f + ui.textWidth(shown.c_str(), PXS(18.0f)) + 2.0f;
       ui.quad(cxp, by + 14.0f, 2.0f, 26.0f, 0.44f, 0.93f, 1.0f, 0.95f);
     }
+    y += boxH + gap;
 #ifdef MAZE_GLES2
-    if(btn3(W * 0.5f, by + 76.0f, 340.0f, "PASTE FROM CLIPBOARD", "", 0, false)){
+    if(btn3(W * 0.5f, y, 340.0f, "PASTE FROM CLIPBOARD", "", 0, false, btnH)){
       mazeGameLog("ui: paste pressed, asking the clipboard");
       char cb[512];
       if(p->clipboardText(cb, sizeof cb)){
@@ -4059,18 +4124,21 @@ void Game::drawOnline(float W, float H){
         onlineMsg = "THE CLIPBOARD COULD NOT BE READ. COPY THE LINE YOUR FRIEND SENT.";
       }
     }
-    if(btn3(W * 0.5f, by + 140.0f, 300.0f, "CONNECT", "", 1, false)){
+    y += btnH + gap;
+    if(btn3(W * 0.5f, y, 300.0f, "CONNECT", "", 1, false, btnH)){
       mazeGameLog("ui: connect pressed, box holds '%s' (%d chars)", joinAddr.c_str(), (int)joinAddr.size());
       if(joinAddr.empty()) onlineMsg = "THE BOX IS EMPTY. PRESS PASTE FROM CLIPBOARD FIRST.";
       else startJoinSession();
     }
-    if(btn3(W * 0.5f, by + 204.0f, 230.0f, "BACK", "", 2, false)) state = 20;
+    y += btnH + gap;
+    if(btn3(W * 0.5f, y, 230.0f, "BACK", "", 2, false, btnH)) state = 20;
 #else
-    if(btn3(W * 0.5f, by + 84.0f, 300.0f, "CONNECT", "", 1, false) && !joinAddr.empty()) startJoinSession();
-    if(btn3(W * 0.5f, by + 148.0f, 230.0f, "BACK", "", 2, false)) state = 20;
+    if(btn3(W * 0.5f, y, 300.0f, "CONNECT", "", 1, false, btnH) && !joinAddr.empty()) startJoinSession();
+    y += btnH + gap;
+    if(btn3(W * 0.5f, y, 230.0f, "BACK", "", 2, false)) state = 20;
 #endif
   }
-  if(!onlineMsg.empty())
+  if(!onlineMsg.empty() && (state == 20 || msgRoom))
     ui.textTrackedCentered(W * 0.5f, H - 74.0f, onlineMsg.c_str(), PXS(12.0f), 1.6f, 0.72f, 0.90f, 0.96f);
 }
 
@@ -4308,8 +4376,72 @@ void Game::statChip(float x, float y, float w, const char* val, const char* lab)
   ui.textTrackedCentered(x + w * 0.5f, y + 28, lab, PXS(8.5f), 1.6f, 0.427f, 0.482f, 0.525f);
 }
 
-bool Game::btn3(float cx, float y, float w, const char* label, const char* sub, int kind, bool hot){
-  float h = (kind == 2) ? 38.0f : 46.0f;
+bool Game::btn3(float cx, float y, float w, const char* label, const char* sub, int kind, bool hot, float hOverride){
+#ifdef MAZE_GLES2
+  // ---- phone buttons: a rounded slab with a lit edge and a real pressed state, sized for a thumb,
+  // instead of the flat outlined box the desktop keeps. Same palette and tracking as the rest of the
+  // game, so a phone screen still reads as MAZEBOUND and not as a different app.
+  float h = (hOverride > 0.0f) ? hOverride : ((kind == 2) ? MENU_BTN_H - 8.0f : MENU_BTN_H);
+  bool hov = hot || hit(cx - w * 0.5f, y, w, h);
+  bool pressed = hov && p->in.mouse[0];
+  float hv = animStep(1000 + (int)(((size_t)label >> 3) % 200), hov, 14.0f);
+  float lift = hv * 1.0f - (pressed ? 3.0f : 0.0f);
+  float x = cx - w * 0.5f, yy = y - lift;
+  bool click = clickNow && hit(cx - w * 0.5f, y, w, h);
+  float rad = std::min(14.0f, h * 0.32f);
+  auto rrect = [&](float rx, float ry, float rw, float rh, float rr, float r2, float g2, float b2, float a2){
+    float rr2 = std::min(rr, std::min(rw, rh) * 0.5f);
+    ui.quad(rx + rr2, ry, rw - 2.0f * rr2, rh, r2, g2, b2, a2);
+    ui.quad(rx, ry + rr2, rr2, rh - 2.0f * rr2, r2, g2, b2, a2);
+    ui.quad(rx + rw - rr2, ry + rr2, rr2, rh - 2.0f * rr2, r2, g2, b2, a2);
+    ui.disc(rx + rr2, ry + rr2, rr2, r2, g2, b2, a2, 10);
+    ui.disc(rx + rw - rr2, ry + rr2, rr2, r2, g2, b2, a2, 10);
+    ui.disc(rx + rr2, ry + rh - rr2, rr2, r2, g2, b2, a2, 10);
+    ui.disc(rx + rw - rr2, ry + rh - rr2, rr2, r2, g2, b2, a2, 10);
+  };
+  float pr = pressed ? 0.80f : 1.0f;
+  // the slab is drawn 3 px inside its row, so a stack of rows that touch in the layout still reads as
+  // separate pills on a phone. The touch target does not shrink: hit() still uses the whole row.
+  float vy = yy + 3.0f, vh = h - 6.0f;
+  float radv = std::min(rad, vh * 0.5f);
+  // a soft halo under the row: warm for the primary action, cool for everything else
+  float gr = (kind == 1) ? AMB_R : 0.30f, gg = (kind == 1) ? AMB_G : 0.72f, gb = (kind == 1) ? AMB_B : 0.84f;
+  for(int k = 6; k >= 1; k--)
+    rrect(x - (float)k, vy - (float)k + 2.0f, w + 2.0f * k, vh + 2.0f * k, radv + (float)k, gr, gg, gb,
+          0.020f * (float)k * (0.35f + 0.65f * hv) * (kind == 2 ? 0.5f : 1.0f));
+  // the slab: a border ring, then the fill inset inside it
+  float br2 = (kind == 1) ? 0.78f : (kind == 2 ? 0.16f : 0.34f + 0.30f * hv);
+  float bg2 = (kind == 1) ? 0.62f : (kind == 2 ? 0.19f : 0.52f + 0.32f * hv);
+  float bb2 = (kind == 1) ? 0.24f : (kind == 2 ? 0.22f : 0.58f + 0.32f * hv);
+  rrect(x, vy, w, vh, radv, br2, bg2, bb2, 0.95f);
+  float fx = x + 2.0f, fy = vy + 2.0f, fw = w - 4.0f, fh = vh - 4.0f;
+  if(kind == 1){
+    rrect(fx, fy, fw, fh, rad - 2.0f, 0.235f * pr, 0.155f * pr, 0.055f * pr, 1.0f);
+    rrect(fx, fy, fw, fh * 0.55f, rad - 2.0f, 0.330f * pr, 0.225f * pr, 0.090f * pr, 0.55f);
+  } else if(kind == 2){
+    rrect(fx, fy, fw, fh, rad - 2.0f, 0.042f * pr, 0.054f * pr, 0.066f * pr, 0.98f);
+  } else {
+    rrect(fx, fy, fw, fh, rad - 2.0f, 0.052f * pr, 0.076f * pr, 0.096f * pr, 1.0f);
+    rrect(fx, fy, fw, fh * 0.55f, rad - 2.0f, 0.085f * pr, 0.115f * pr, 0.140f * pr, 0.45f);
+    // a lit strip down the left edge, the same cyan the menus already use
+    rrect(fx + 1.0f, fy + 3.0f, 4.0f, fh - 6.0f, 2.0f, 0.44f, 0.93f, 1.0f, 0.55f + 0.45f * hv);
+  }
+  // a bright line along the top edge, so the slab reads as lit from above
+  ui.quad(fx + rad, fy + 0.5f, fw - 2.0f * rad, 1.0f, 1.0f, 1.0f, 1.0f, (kind == 1) ? 0.30f : 0.10f + 0.10f * hv);
+  float tr = (kind == 1) ? 1.00f : (kind == 2 ? 0.52f + 0.40f * hv : 0.82f + 0.18f * hv);
+  float tg = (kind == 1) ? 0.97f : (kind == 2 ? 0.60f + 0.35f * hv : 0.90f + 0.10f * hv);
+  float tb = (kind == 1) ? 0.92f : (kind == 2 ? 0.66f + 0.30f * hv : 0.96f + 0.04f * hv);
+  float ls = (kind == 2) ? PXS(12.0f) : PXS(13.5f);
+  float track = (kind == 2) ? 2.6f : 3.4f;
+  if(sub && *sub){
+    ui.textTrackedCentered(cx, vy + vh * 0.5f - 19.0f, label, ls, track, tr, tg, tb);
+    ui.textTrackedCentered(cx, vy + vh * 0.5f + 6.0f, sub, PXS(9.5f), 1.6f, 0.52f, 0.58f, 0.63f);
+  } else {
+    ui.textTrackedCentered(cx, vy + vh * 0.5f - 7.0f, label, ls, track, tr, tg, tb);
+  }
+  return click;
+#else
+  float h = (hOverride > 0.0f) ? hOverride : ((kind == 2) ? 38.0f : 46.0f);
   bool hov = hot || hit(cx - w * 0.5f, y, w, h);
   bool pressed = hov && p->in.mouse[0];
   // .btn transition: transform .16s, color .16s, border-color .16s, box-shadow .2s
@@ -4357,6 +4489,7 @@ bool Game::btn3(float cx, float y, float w, const char* label, const char* sub, 
     ui.textTrackedCentered(cx, yy + h * 0.5f - 5.0f, label, ls, track, tr, tg, tb);
   }
   return click;
+#endif
 }
 
 void Game::meterBar(float x, float y, float w, float h, float t, float r, float g, float b){
@@ -4613,14 +4746,14 @@ void Game::drawScreenState(float W, float H){
     const int menuCount = 4;
     const char* items[4] = { "PLAY", "ONLINE", "SETTINGS", "QUIT" };
     const char* subs[4] = { "PICK A MODE", "HOST OR JOIN OVER THE INTERNET", "", "" };
-    float by = H * 0.375f;
+    float by = std::max(H * 0.30f, (H - (float)menuCount * TITLE_PITCH) * 0.5f);
     for(int i = 0; i < menuCount; i++){
       int kind = (i == 0) ? 1 : (i == menuCount - 1 ? 2 : 0);
       float w2 = (kind == 2) ? 230.0f : 330.0f;
-      float y = by + (float)i * 56.0f;
-      bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
+      float y = by + (float)i * TITLE_PITCH;
+      bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, MENU_BTN_H);
       if(hov) menuSel = i;
-      if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, menuSel == i && !hov)){
+      if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, menuSel == i && !hov, MENU_BTN_H)){
         mazeGameLog("ui: main menu item %d (%s) pressed", i, items[i]);
         if(i == 0){
           modeSel = 0;
@@ -4632,7 +4765,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.51", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.52", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -4668,7 +4801,7 @@ void Game::drawScreenState(float W, float H){
       ui.textTracked(x + 24, cy + lift + ch - 32, locked ? "LOCKED" : "PLAY", PXS(9.0f), 2.6f, AMB_R, AMB_G, AMB_B);
       if(hov && clickNow){ buildPreview(); }
     }
-    if(btn3(W * 0.5f, cy + ch + 36.0f, 230, "BACK", "", 2, false)) goScreen(0, false);
+    if(btn3(W * 0.5f, cy + ch + 36.0f, 230, "BACK", "", 2, false, MENU_BTN_H)) goScreen(0, false);
   } else if(state == 3){
     screenBg(W, H, 1.0f);
     // the roster is fixed per difficulty now, so the card says who is coming, not how many
@@ -4787,7 +4920,8 @@ void Game::drawScreenState(float W, float H){
       keyCell(x + pw * 0.5f - 130.0f, y, 74, Settings::keyName(st.keys[i], kb, sizeof kb), false);
     }
     ui.text(px + 22, py + ph - 84, "Click a key in SETTINGS > CONTROLS to rebind it. Peek with the peek keys to lean around corners.", PXS(10.0f), 0.420f, 0.384f, 0.349f);
-    ui.quad(px + 1, py + ph - 56, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
+    float footH = MENU_BTN_H + 10.0f;
+  ui.quad(px + 1, py + ph - footH, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
     if(btn3(px + pw - 122, py + ph - 44, 100, "BACK", "", 2, false)) goScreen(0, false);
   } else if(state == 1 || state == 2){
     // #vignette: an inset shadow, banded here; #dangerVignette reddens as a hunter closes in
@@ -4917,12 +5051,13 @@ void Game::drawScreenState(float W, float H){
       titleBlock(W * 0.5f, H * 0.10f, "PAUSED", "GAME PAUSED");
       const char* pitems[4] = { "RESUME", "SETTINGS", "RESTART", "MAIN MENU" };
       for(int i = 0; i < 4; i++){
-        float y = H * 0.40f + (float)i * 54.0f;
+        float py0 = std::max(H * 0.36f, (H - 4.0f * STACK_PITCH) * 0.5f);
+        float y = py0 + (float)i * STACK_PITCH;
         int kind = (i == 0) ? 1 : (i == 3 ? 2 : 0);
         float w2 = (kind == 2) ? 230.0f : 330.0f;
-        bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
+        bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, MENU_BTN_H);
         if(hov) pauseSel = i;
-        if(btn3(W * 0.5f, y, w2, pitems[i], "", kind, pauseSel == i && !hov)){
+        if(btn3(W * 0.5f, y, w2, pitems[i], "", kind, pauseSel == i && !hov, MENU_BTN_H)){
           if(i == 0) state = 1;
           else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 2; state = 6; }
           else if(i == 2) startRun(false);
@@ -4949,12 +5084,13 @@ void Game::drawScreenState(float W, float H){
     }
     const char* eitems[2] = { win ? "PLAY AGAIN" : "RESTART", "MAIN MENU" };
     for(int i = 0; i < 2; i++){
-      float y = H * 0.50f + (float)i * 54.0f;
+      float ey0 = std::max(H * 0.48f, (H - 2.0f * STACK_PITCH) * 0.5f);
+      float y = ey0 + (float)i * STACK_PITCH;
       int kind = (i == 0) ? 1 : 2;
       float w2 = (kind == 2) ? 230.0f : 330.0f;
-      bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
+      bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, MENU_BTN_H);
       if(hov) endSel = i;
-      if(btn3(W * 0.5f, y, w2, eitems[i], "", kind, endSel == i && !hov)){
+      if(btn3(W * 0.5f, y, w2, eitems[i], "", kind, endSel == i && !hov, MENU_BTN_H)){
         if(i == 0) startRun(false);
         else state = 0;
       }
@@ -5475,8 +5611,12 @@ void Game::drawSettings(){
   screenBg(W, H, 1.0f);
   float pw = std::min(760.0f, W * 0.94f);
   int nrows = tabRows(setTab);
+#ifdef MAZE_GLES2
+  float rowH0 = 46.0f;          // a thumb cannot hit a 36 px row on a 5-inch screen
+#else
   float rowH0 = 36.0f;
-  float ph = std::min(H * 0.90f, 96.0f + (float)nrows * rowH0 + 78.0f);
+#endif
+  float ph = std::min(H * 0.90f, 96.0f + (float)nrows * rowH0 + (MENU_BTN_H + 32.0f));
   float px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
   panelBox(px, py, pw, ph);
   // .panelHead
@@ -5701,9 +5841,14 @@ void Game::drawSettings(){
     if(btn3(px + pw - 190.0f, py + ph - 44.0f, 168, "SKIP", "", 2, false)) setupFinish(false);
     if(btn3(px + pw - 372.0f, py + ph - 44.0f, 168, "CONFIRM", "", 1, false)) setupNext();
   } else {
-    if(btn3(px + pw - 240.0f, py + ph - 44.0f, 100, "BACK", "", 2, false)){ pend = st; state = settingsReturn; }
-    if(btn3(px + pw - 350.0f, py + ph - 44.0f, 100, "RESET", "", 2, false)){ pend.defaults(); }
-    if(btn3(px + pw - 460.0f, py + ph - 44.0f, 100, "APPLY", "", 1, false)) applySettings();
+#ifdef MAZE_GLES2
+    const float fbtn = MENU_BTN_H - 8.0f, fy2 = py + ph - fbtn - 10.0f;
+#else
+    const float fbtn = 46.0f, fy2 = py + ph - 44.0f;
+#endif
+    if(btn3(px + pw - 240.0f, fy2, 100, "BACK", "", 2, false, fbtn)){ pend = st; state = settingsReturn; }
+    if(btn3(px + pw - 350.0f, fy2, 100, "RESET", "", 2, false, fbtn)){ pend.defaults(); }
+    if(btn3(px + pw - 460.0f, fy2, 100, "APPLY", "", 1, false, fbtn)) applySettings();
   }
   if(applyFlash > 0.0f){
     applyFlash -= clampf((float)p->dt, 0.0f, 0.1f);

@@ -203,6 +203,13 @@ struct UiBatch {
   // scale keeps its old meaning: the bitmap face was 6 px wide per character,
   // so scale 2 is about a 12 px cap height. Map that onto a real point size.
   static float pxForScale(float scale){ return 11.5f * scale; }
+  // the real height of one line at this scale, so a layout can place the next row below it instead of
+  // guessing an offset. Uses the same face the text will use, so the two always agree.
+  float lineHeight(float scale){
+    float k = 1.0f; const UiFace& f = faceFor(pxForScale(scale), &k);
+    if(!f.ok) return 8.0f * scale;                 // the bitmap fallback face
+    return (f.ascent - f.descent + f.lineGap) * k;
+  }
 
   float textWidth(const char* s, float scale){
     float k = 1.0f; const UiFace& f = faceFor(pxForScale(scale), &k);
