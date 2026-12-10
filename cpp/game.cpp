@@ -3059,7 +3059,11 @@ void Game::ensureMsTarget(int w, int h){
 void Game::render(){
   {
     static int lastLoggedState = -1;
-    if(state != lastLoggedState){ lastLoggedState = state; mazeGameLog("screen: %d", state); }
+    if(state != lastLoggedState){
+      lastLoggedState = state;
+      mazeGameLog("screen: %d", state);
+      p->setTouchControls(state == 1);      // the stick and buttons belong to play, not to menus
+    }
   }
   {
     static int frameNo = 0;
@@ -3780,6 +3784,12 @@ void Game::hostOpen(){
   pos = Vec3((maze.spawnX + 0.5f) * CELL, 1.62f, (maze.spawnZ + 0.5f) * CELL);
   hostReady = true;
   fprintf(stderr, "host: serving on port %d, the run is live\n", netPort);
+  mazeGameLog("host: listening on port %d on every interface, clients now %d", netPort, g_netSrv->clientCount());
+  {
+    char ip[64];
+    if(netLocalIp(ip, sizeof ip)) mazeGameLog("host: give the other player ws://%s:%d", ip, netPort);
+    mazeGameLog("host: socket is listening: %s - the next line to look for is 'srv: accept id=1', which only appears if a connection actually reached this machine", g_netSrv->listening() ? "yes" : "NO");
+  }
 }
 
 void Game::startHostSession(){
@@ -3789,18 +3799,23 @@ void Game::startHostSession(){
 }
 
 void Game::startJoinSession(){
-  if(!g_netCli){ onlineMsg = "THE NETWORK IS NOT READY IN THIS BUILD."; return; }
+  mazeGameLog("join: starting with '%s'", joinAddr.c_str());
+  if(!g_netCli){ mazeGameLog("join: no client in this build"); onlineMsg = "THE NETWORK IS NOT READY IN THIS BUILD."; return; }
   std::string url = joinAddr;
   if(url.rfind("https://", 0) == 0) url = "wss://" + url.substr(8);
   else if(url.rfind("http://", 0) == 0) url = "ws://" + url.substr(7);
   if(url.rfind("wss://", 0) != 0 && url.rfind("ws://", 0) != 0){
+    mazeGameLog("join: rejected, '%s' is not a ws:// or wss:// address", url.c_str());
     onlineMsg = "THAT DOES NOT LOOK LIKE AN ADDRESS. IT SHOULD START WITH wss://";
     return;
   }
+  mazeGameLog("join: using '%s'", url.c_str());
   netIsClient = true; netIsHost = false;
   joining = true; joinT0 = netNow();
   onlineMsg = "CONNECTING TO YOUR FRIEND. THIS CAN TAKE A FEW SECONDS.";
-  if(!g_netCli->connectToUrl(url.c_str())){
+  bool started = g_netCli->connectToUrl(url.c_str());
+  mazeGameLog("join: connectToUrl returned %d", (int)started);
+  if(!started){
     joining = false;
     onlineMsg = "THAT ADDRESS DID NOT WORK. CHECK IT AND TRY AGAIN.";
   }
@@ -3882,8 +3897,12 @@ void Game::drawOnline(float W, float H){
     }
   } else if(state == 21){
     titleBlock(W * 0.5f, H * 0.10f, "HOST", "KEEP THIS SCREEN OPEN WHILE THE TUNNEL STARTS");
+    if(!hostAddr.empty() && (hostAddr.rfind("ws://127.", 0) == 0 || hostAddr.rfind("ws://0.0.0.0", 0) == 0)){
+      char lip[64];
+      if(netLocalIp(lip, sizeof lip)){ char lb[96]; snprintf(lb, sizeof lb, "ws://%s:%d", lip, netPort); hostAddr = lb; }
+    }
     if(!hostAddr.empty()){
-      float bw = 760.0f, bx = W * 0.5f - bw * 0.5f, by = H * 0.34f;
+      float bw = 760.0f, bx = W * 0.5f - bw * 0.5f, by = H * 0.345f;
       ui.quad(bx, by, bw, 86.0f, 0.012f, 0.020f, 0.030f, 0.96f);
       ui.frame(bx, by, bw, 86.0f, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
       ui.textTracked(bx + 16.0f, by + 10.0f, "SEND THIS TO YOUR FRIEND", PXS(11.0f), 2.0f, 0.52f, 0.76f, 0.84f);
@@ -3893,6 +3912,12 @@ void Game::drawOnline(float W, float H){
         p->setClipboardText(hostAddr.c_str());
         onlineMsg = "ADDRESS COPIED. PASTE IT TO YOUR FRIEND.";
       }
+    }
+    if(hostReady){
+      int cc = g_netSrv ? g_netSrv->clientCount() : 0;
+      const char* st = cc > 0 ? "A PLAYER IS CONNECTED" : "WAITING - NOBODY HAS REACHED THIS PORT YET";
+      ui.textTrackedCentered(W * 0.5f, H * 0.30f, st, PXS(11.0f), 1.4f,
+                             cc > 0 ? 0.55f : 0.86f, cc > 0 ? 0.95f : 0.62f, cc > 0 ? 0.60f : 0.36f);
     }
     // The game already listens on every interface, so two devices in the same house reach each
     // other by this address with no tunnel and no Cloudflare in the middle.
@@ -3929,14 +3954,21 @@ void Game::drawOnline(float W, float H){
       mazeGameLog("ui: paste pressed, asking the clipboard");
       char cb[512];
       if(p->clipboardText(cb, sizeof cb)){
+        std::string raw(cb);
         std::string got = netAddrFromText(cb);
+        mazeGameLog("paste: clipboard %d chars, starts '%s', address '%s'",
+                    (int)raw.size(), raw.substr(0, 40).c_str(), got.c_str());
         if(got.empty()) onlineMsg = "THERE IS NO ADDRESS IN THE CLIPBOARD. COPY THE LINE YOUR FRIEND SENT.";
         else { joinAddr = got; onlineMsg = "ADDRESS PASTED. PRESS CONNECT."; }
       } else {
         onlineMsg = "THE CLIPBOARD COULD NOT BE READ. COPY THE LINE YOUR FRIEND SENT.";
       }
     }
-    if(btn3(W * 0.5f, by + 140.0f, 300.0f, "CONNECT", "", 1, false) && !joinAddr.empty()) startJoinSession();
+    if(btn3(W * 0.5f, by + 140.0f, 300.0f, "CONNECT", "", 1, false)){
+      mazeGameLog("ui: connect pressed, box holds '%s' (%d chars)", joinAddr.c_str(), (int)joinAddr.size());
+      if(joinAddr.empty()) onlineMsg = "THE BOX IS EMPTY. PRESS PASTE FROM CLIPBOARD FIRST.";
+      else startJoinSession();
+    }
     if(btn3(W * 0.5f, by + 204.0f, 230.0f, "BACK", "", 2, false)) state = 20;
 #else
     if(btn3(W * 0.5f, by + 84.0f, 300.0f, "CONNECT", "", 1, false) && !joinAddr.empty()) startJoinSession();
@@ -4505,7 +4537,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.47", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.49", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -8103,11 +8135,19 @@ int gameRun(Platform* p, int argc, char** argv){
         std::string why;
         if(netCli.failed && !netCli.connecting && !netCli.open && !netCli.resolving){
           std::string k = netCli.failKind.empty() ? netCli.lastKind : netCli.failKind;
+          // four different failures, four different causes. They used to share one message, which
+          // told him nothing: "nothing answered" can be a wrong address, a closed port, or a firewall.
           if(k == "resolve") why = "THE ADDRESS DID NOT RESOLVE. CHECK IT AND TRY AGAIN.";
-          else if(k == "refused") why = "THE TUNNEL ANSWERED, BUT THE GAME WAS NOT THERE. ASK YOUR FRIEND TO START HOSTING AGAIN.";
-          else why = "THE OTHER SIDE DID NOT ANSWER. CHECK THE ADDRESS AND TRY AGAIN.";
+          else if(k == "connect") why = "NOTHING ANSWERED AT THAT ADDRESS. THE HOST'S FIREWALL MAY BE BLOCKING THE PORT, OR THE ADDRESS IS WRONG.";
+          else if(k == "noreply") why = "SOMETHING IS LISTENING THERE BUT IT IS NOT THE GAME. CHECK THE ADDRESS AND THE PORT.";
+          else if(k == "refused") why = "THE OTHER SIDE ANSWERED AND REFUSED THE GAME. ASK YOUR FRIEND TO START HOSTING AGAIN.";
+          else why = "THE CONNECTION CLOSED BEFORE THE GAME ANSWERED. TRY AGAIN.";
+          mazeGameLog("join: failed kind=%s reason=%s", k.c_str(), netCli.failReason.c_str());
         } else if(netNow() - g.joinT0 > 25.0){
-          why = "THE OTHER SIDE DID NOT ANSWER. CHECK THE ADDRESS AND TRY AGAIN.";
+          why = "NO ANSWER IN 25 SECONDS. IF THE HOST IS A PC, ITS FIREWALL MAY BE BLOCKING THE PORT.";
+          mazeGameLog("join: gave up after 25s, connecting=%d resolving=%d open=%d kind=%s reason=%s",
+                      (int)netCli.connecting, (int)netCli.resolving, (int)netCli.open,
+                      netCli.lastKind.c_str(), netCli.failReason.c_str());
         }
         if(!why.empty()){
           g.joining = false;
@@ -8125,7 +8165,11 @@ int gameRun(Platform* p, int argc, char** argv){
         if(!strcmp(g_onlineScreen, "menu")) g.state = 20;
         else if(!strcmp(g_onlineScreen, "host")){
           g.state = 21; g.onlineMsg.clear();
-          if(g_serveNow){ g.hostAddr = "ws://127.0.0.1:47101"; g.hostOpen(); g.tunnelState = 2;
+          if(g_serveNow){ char hip[64]; char hb[96];
+                          int hp = netHostPort > 0 ? netHostPort : 47101;
+                          if(netLocalIp(hip, sizeof hip)) snprintf(hb, sizeof hb, "ws://%s:%d", hip, hp);
+                          else snprintf(hb, sizeof hb, "ws://127.0.0.1:%d", hp);
+                          g.hostAddr = hb; g.hostOpen(); g.tunnelState = 2;
                           g.onlineMsg = "LOCAL CAPTURE: SERVING WITHOUT A TUNNEL."; }
           else g.tunnelStart();
         }

@@ -31,7 +31,7 @@
 #include <unistd.h>
 
 #ifndef MAZE_MOBILE_VERSION
-#define MAZE_MOBILE_VERSION "3.19.46-mobile-15"
+#define MAZE_MOBILE_VERSION "3.19.46-mobile-16"
 #endif
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "MAZEBOUND", __VA_ARGS__)
@@ -479,6 +479,9 @@ struct AndroidPlatform : Platform {
     if(down) logLine("tap: %s -> action %d, key %d", controlName(ctl), a, k);
   }
 
+  bool touchControls = false;      // set by the game: true only while a run is being played
+  void setTouchControls(bool on) override { touchControls = on; }
+
   void handleTouch(int32_t action, int32_t pointerIndex, float x, float y, int32_t pointerId){
     // the game hit-tests its own UI against this, so it has to follow the finger
     in.mx = x; in.my = y;
@@ -487,7 +490,7 @@ struct AndroidPlatform : Platform {
     int pidx = pointerId & 7;
     if(a == AMOTION_EVENT_ACTION_DOWN || a == AMOTION_EVENT_ACTION_POINTER_DOWN){
       int slot = -1;
-      int ctl = controlAt(x, y, slot);
+      int ctl = touchControls ? controlAt(x, y, slot) : BTN_NONE;   // menus get the pointer, not the stick
       logLine("tap down at %.0f,%.0f surface %dx%d -> %s", x, y, width, height, controlName(ctl));
       if(ctl != BTN_NONE){
         btnForPointer[pidx] = ctl;
@@ -495,7 +498,7 @@ struct AndroidPlatform : Platform {
         setControl(ctl, slot, true);
         return;
       }
-      if(inCircle(mobileui::stick, x, y, W, H) && stickId < 0){ stickId = pointerId; return; }
+      if(touchControls && inCircle(mobileui::stick, x, y, W, H) && stickId < 0){ stickId = pointerId; return; }
       if(lookId < 0){ lookId = pointerId; lookLX = x; lookLY = y; in.mouse[0] = true; }
     } else if(a == AMOTION_EVENT_ACTION_MOVE){
       if(pointerId == stickId){

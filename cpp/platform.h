@@ -43,6 +43,8 @@ struct Platform {
   // start a child with its stdout and stderr captured, no console window; nullptr if it could not start
   virtual ChildProc* spawnCapture(const char* exe, const char* args) { (void)exe; (void)args; return nullptr; }
   virtual bool clipboardText(char* out, int cap) { (void)out; (void)cap; return false; }
+  // the on-screen stick and buttons are for play only: a menu screen must not feed them
+  virtual void setTouchControls(bool on) { (void)on; }
   virtual void setClipboardText(const char* s) { (void)s; }
   virtual unsigned targetFbo() { return 0; }
   virtual bool headless() { return false; }

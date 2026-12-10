@@ -230,3 +230,13 @@ struct GlfwPlatform : Platform {
 };
 Platform* createPlatform(int, char**){ return new GlfwPlatform(); }
 #endif
+
+// One log line from the game, the same call the other platforms provide: on Windows it goes to
+// stderr, which is the console when the game is started from one.
+void mazeGameLog(const char* fmt, ...){
+  va_list ap;
+  va_start(ap, fmt);
+  vfprintf(stderr, fmt, ap);
+  va_end(ap);
+  fputc('\n', stderr);
+}

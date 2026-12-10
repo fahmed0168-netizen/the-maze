@@ -351,11 +351,16 @@ static std::string netShow(const std::string& v, size_t maxLen){
   return o;
 }
 
+// the game's own log: the file on Android, stderr on a desktop. Declared here so a network line
+// lands where every other line lands, which is the only place a phone log can be read from.
+void mazeGameLog(const char* fmt, ...);
+
 // the client side, same idea: stderr and clientlog.txt, so the join attempt leaves a trail too
 static void netCliLog(const char* fmt, ...){
   char line[1024];
   va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof line, fmt, ap); va_end(ap);
   fprintf(stderr, "NET %s\n", line);
+  mazeGameLog("net: %s", line);
   FILE* f = fopen("clientlog.txt", "a");
   if(f){ fprintf(f, "NET %s\n", line); fclose(f); }
 }
@@ -373,6 +378,7 @@ static void netSrvLog(const char* fmt, ...){
   char line[2048];
   va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof line, fmt, ap); va_end(ap);
   fprintf(stderr, "SRV %s\n", line);
+  mazeGameLog("srv: %s", line);
   FILE* f = fopen("hostlog.txt", "a");
   if(f){ fprintf(f, "SRV %s\n", line); fclose(f); }
 }
