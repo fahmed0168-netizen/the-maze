@@ -1244,6 +1244,9 @@ void Game::updatePlayer(float dt){
     eyeY += (targetEye - eyeY) * clampf(dt * 6.0f, 0.0f, 1.0f);
   }
   if(st.pressed(p->in.pressed, p->in.mousePressed, A_JUMP) && grounded && !hidden){
+#ifdef MAZE_GLES2
+    mazeGameLog("act: jump fired (key %d)", st.keys[A_JUMP]);
+#endif
     vy = 4.6f; grounded = false;
     emitNoise(pos.x, pos.z, NOISE_JUMP);
   }
@@ -1347,7 +1350,12 @@ void Game::updatePlayer(float dt){
     yaw += dy * k;
     pitch += (aimPitch - pitch) * k;
   }
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_FLASH)) torchOn = !torchOn;
+  if(st.pressed(p->in.pressed, p->in.mousePressed, A_FLASH)){
+#ifdef MAZE_GLES2
+    mazeGameLog("act: flashlight fired (key %d) -> %s", st.keys[A_FLASH], torchOn ? "off" : "on");
+#endif
+    torchOn = !torchOn;
+  }
   if(p->in.pressed[KEY_M]) audio.toggleMute();
   float moved = std::sqrt(vx * vx + vz * vz) / std::max(dt, 1e-4f);
   // head bob: a step curve per state, driven by distance walked rather than by time, so it
@@ -1468,6 +1476,9 @@ void Game::updatePlayer(float dt){
     }
   }
   bool interactNow = st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT);
+#ifdef MAZE_GLES2
+  if(interactNow) mazeGameLog("act: interact fired (key %d) item %d bed %d hidden %d", st.keys[A_INTERACT], lookItem, lookBed, (int)hidden);
+#endif
 
   if(interactNow && hidden && !enc.active){
     // slide back out from under it: the same noise as going in, and he is on his feet in the open
@@ -4662,6 +4673,14 @@ void Game::init(Platform* pl){
   crumb("init audio done");
   cfgPath = g_assetRoot + "settings.cfg";
   if(!p->headless()) st.load(cfgPath);
+#ifdef MAZE_GLES2
+  // the touch buttons write whatever key an action is bound to, so the log has to show what that is:
+  // if these are not the defaults, the phone's settings file has moved them
+  mazeGameLog("bindings: fwd %d back %d left %d right %d run %d crouch %d jump %d interact %d flash %d throw %d peekL %d peekR %d pause %d zoom %d device %d slots %d %d %d %d",
+              st.keys[A_FWD], st.keys[A_BACK], st.keys[A_LEFT], st.keys[A_RIGHT], st.keys[A_RUN], st.keys[A_CROUCH],
+              st.keys[A_JUMP], st.keys[A_INTERACT], st.keys[A_FLASH], st.keys[A_THROW], st.keys[A_PEEK_L], st.keys[A_PEEK_R],
+              st.keys[A_PAUSE], st.keys[A_ZOOM], st.keys[A_DEVICE], st.keys[A_SLOT1], st.keys[A_SLOT2], st.keys[A_SLOT3], st.keys[A_SLOT4]);
+#endif
   if(st.full){ p->setFullscreen(true); p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h); }   // fullscreen by default
   st.clampAll();
   audio.setVolumes(st.volume, st.sfxVol, st.monVol);
@@ -7234,6 +7253,11 @@ int gameRun(Platform* p, int argc, char** argv){
   if(p->headless() && frames <= 0) frames = 4;
   int frame = 0;
   while(p->alive()){
+#ifdef MAZE_GLES2
+    // the on-screen buttons write whatever key the game is bound to, so the table goes in before the
+    // touch events for this frame are read
+    for(int a = 0; a < A_COUNT; a++) p->in.keyForAction[a] = g.st.keys[a];
+#endif
     p->beginFrame();
     if(mouseAt){ p->in.mx = mousePX; p->in.my = mousePY; }
     if(clickAt && frame == 2) p->in.mousePressed[0] = true;

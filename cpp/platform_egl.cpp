@@ -2,6 +2,8 @@
 /* Headless verification platform: EGL surfaceless + Mesa (llvmpipe) so the same game code
    can be rendered and screenshotted without a display or a GPU. */
 #include "platform.h"
+#include <cstdarg>
+#include <cstdio>
 #include <glad/egl.h>
 #include <glad/gl.h>
 #include <dlfcn.h>
@@ -129,3 +131,12 @@ struct EglPlatform : Platform {
 };
 Platform* createPlatform(int, char**){ return new EglPlatform(); }
 #endif
+
+// the game's log lines: on this platform they go to stderr, which is where the harness reads them
+void mazeGameLog(const char* fmt, ...){
+  char b[512];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(b, sizeof b, fmt, ap);
+  va_end(ap);
+  fprintf(stderr, "%s\n", b);
+}

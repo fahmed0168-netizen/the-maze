@@ -10,6 +10,9 @@ struct Input {
   double mx = 0, my = 0, dx = 0, dy = 0;
   int wheel = 0;
   bool packToggle = false;   // mobile only: the INV button was tapped this frame
+  // mobile only: the key (or negative mouse button) each game action is bound to, filled by the game
+  // from its own settings every frame so an on-screen button always writes the key the game reads
+  int keyForAction[24] = {};
   void newFrame(){ for(int i=0;i<512;i++) pressed[i]=false; for(int i=0;i<3;i++) mousePressed[i]=false; dx=dy=0; wheel=0; }
 };
 
@@ -36,3 +39,6 @@ struct Platform {
 };
 
 Platform* createPlatform(int argc, char** argv);
+
+// one log line from the game into the platform log: the Android log file, stderr everywhere else
+void mazeGameLog(const char* fmt, ...);

@@ -20,6 +20,7 @@
 #include <vector>
 #include "font3x5.h"
 #include "mobileui.h"
+#include "settings.h"
 #include <sys/stat.h>
 #include <signal.h>
 #include <dlfcn.h>
@@ -30,7 +31,7 @@
 #include <unistd.h>
 
 #ifndef MAZE_MOBILE_VERSION
-#define MAZE_MOBILE_VERSION "3.19.31-mobile-10"
+#define MAZE_MOBILE_VERSION "3.19.31-mobile-11"
 #endif
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "MAZEBOUND", __VA_ARGS__)
@@ -400,29 +401,78 @@ struct AndroidPlatform : Platform {
     return BTN_NONE;
   }
 
-  // Every key that matters in play has a touch equivalent. The numbers are the game's own defaults:
-  // 32 SPACE, 67 C, 69 E, 70 F, 81 Q, 256 ESC, 258 TAB, 340 LSHIFT, 341 LCTRL, 49..52 the four slots.
-  void setControl(int ctl, int slot, bool down){
+  // An on-screen button is not a key code, it names a game action, and the game's own settings say
+  // which key (or mouse button) that action is bound to. mobile-10 wrote the default codes in directly,
+  // so a binding that is not the default made a button dead while its highlight still worked. The game
+  // fills Input::keyForAction from Settings::keys every frame, so a rebind moves the button with it.
+  static int settingsAction(int ctl){
     switch(ctl){
-      case mobileui::A_USE:    in.mouse[0] = down; if(down) in.mousePressed[0] = true; break;
-      case mobileui::A_THROW:  in.mouse[1] = down; if(down) in.mousePressed[1] = true; break;
-      case mobileui::A_JUMP:   if(down) in.pressed[32] = true; break;
-      case mobileui::A_CROUCH: in.down[341] = down; break;
-      case mobileui::A_RUN:
-        if(down){ latched[mobileui::A_RUN] = !latched[mobileui::A_RUN]; in.down[340] = latched[mobileui::A_RUN]; }
-        break;
-      case mobileui::A_ZOOM:
-        if(down){ latched[mobileui::A_ZOOM] = !latched[mobileui::A_ZOOM]; in.down[67] = latched[mobileui::A_ZOOM]; }
-        break;
-      case mobileui::A_LIGHT:  if(down) in.pressed[70] = true; break;
-      case mobileui::A_MAP:    if(down) in.pressed[258] = true; break;
-      case mobileui::A_PAUSE:  if(down) in.pressed[256] = true; break;
-      case mobileui::A_PEEK_L: in.down[81] = down; break;
-      case mobileui::A_PEEK_R: in.down[69] = down; break;
-      case mobileui::A_INV:    if(down) in.packToggle = true; break;
-      case BTN_SLOT:           if(down && slot >= 0 && slot < 4) in.pressed[49 + slot] = true; break;
-      default: break;
+      case mobileui::A_USE:    return A_INTERACT;
+      case mobileui::A_THROW:  return A_THROW;
+      case mobileui::A_JUMP:   return A_JUMP;
+      case mobileui::A_CROUCH: return A_CROUCH;
+      case mobileui::A_RUN:    return A_RUN;
+      case mobileui::A_ZOOM:   return A_ZOOM;
+      case mobileui::A_LIGHT:  return A_FLASH;
+      case mobileui::A_MAP:    return A_DEVICE;
+      case mobileui::A_PAUSE:  return A_PAUSE;
+      case mobileui::A_PEEK_L: return A_PEEK_L;
+      case mobileui::A_PEEK_R: return A_PEEK_R;
+      default: return -1;
     }
+  }
+
+  static const char* controlName(int ctl){
+    switch(ctl){
+      case mobileui::A_USE:    return "USE";
+      case mobileui::A_THROW:  return "THROW";
+      case mobileui::A_JUMP:   return "JUMP";
+      case mobileui::A_CROUCH: return "CRCH";
+      case mobileui::A_RUN:    return "RUN";
+      case mobileui::A_ZOOM:   return "ZOOM";
+      case mobileui::A_LIGHT:  return "LIGHT";
+      case mobileui::A_MAP:    return "MAP";
+      case mobileui::A_PAUSE:  return "PAUSE";
+      case mobileui::A_PEEK_L: return "PEEK_L";
+      case mobileui::A_PEEK_R: return "PEEK_R";
+      case mobileui::A_INV:    return "INV";
+      case BTN_SLOT:           return "SLOT";
+      default: return "none";
+    }
+  }
+
+  // Write one button state into the input the game reads. Held buttons keep the key down (crouch, and
+  // jump as well as its edge, because the game reads the jump key held for holding breath), the two
+  // latch buttons flip it, and everything else also raises the edge the game polls for.
+  void setControl(int ctl, int slot, bool down){
+    if(ctl == BTN_SLOT){
+      if(!down || slot < 0 || slot > 3) return;
+      int k = in.keyForAction[A_SLOT1 + slot];
+      if(k == 0) k = ACTION_DEFAULT_KEYS[A_SLOT1 + slot];
+      if(k > 0 && k < 512) in.pressed[k] = true;
+      logLine("tap: slot %d -> key %d", slot + 1, k);
+      return;
+    }
+    if(ctl == mobileui::A_INV){
+      if(down){ in.packToggle = true; logLine("tap: INV -> pack toggle"); }
+      return;
+    }
+    const int a = settingsAction(ctl);
+    if(a < 0) return;
+    int k = in.keyForAction[a];
+    if(k == 0) k = ACTION_DEFAULT_KEYS[a];
+    const bool latch = (ctl == mobileui::A_RUN || ctl == mobileui::A_ZOOM);
+    if(k < 0){
+      const int b = -k - 1;
+      if(b >= 0 && b < 3){
+        if(latch){ if(down) in.mouse[b] = !in.mouse[b]; }
+        else { in.mouse[b] = down; if(down) in.mousePressed[b] = true; }
+      }
+    } else if(k < 512){
+      if(latch){ if(down) in.down[k] = !in.down[k]; }
+      else { in.down[k] = down; if(down) in.pressed[k] = true; }
+    }
+    if(down) logLine("tap: %s -> action %d, key %d", controlName(ctl), a, k);
   }
 
   void handleTouch(int32_t action, int32_t pointerIndex, float x, float y, int32_t pointerId){
@@ -434,6 +484,7 @@ struct AndroidPlatform : Platform {
     if(a == AMOTION_EVENT_ACTION_DOWN || a == AMOTION_EVENT_ACTION_POINTER_DOWN){
       int slot = -1;
       int ctl = controlAt(x, y, slot);
+      logLine("tap down at %.0f,%.0f surface %dx%d -> %s", x, y, width, height, controlName(ctl));
       if(ctl != BTN_NONE){
         btnForPointer[pidx] = ctl;
         slotForPointer[pidx] = slot;
@@ -451,10 +502,13 @@ struct AndroidPlatform : Platform {
         if(dy < -1.0f) dy = -1.0f;
         if(dy > 1.0f) dy = 1.0f;
         const float dead = 0.22f;
-        in.down['W'] = dy < -dead;
-        in.down['S'] = dy > dead;
-        in.down['A'] = dx < -dead;
-        in.down['D'] = dx > dead;
+        bool nw = dy < -dead, ns = dy > dead, na = dx < -dead, nd = dx > dead;
+        if(nw != in.down['W'] || ns != in.down['S'] || na != in.down['A'] || nd != in.down['D'])
+          logLine("stick: %s%s%s%s", nw ? "W" : "", ns ? "S" : "", na ? "A" : "", nd ? "D" : "");
+        in.down['W'] = nw;
+        in.down['S'] = ns;
+        in.down['A'] = na;
+        in.down['D'] = nd;
       } else if(pointerId == lookId){
         in.dx += (x - lookLX) * 1.0;
         in.dy += (y - lookLY) * 1.0;
@@ -463,6 +517,7 @@ struct AndroidPlatform : Platform {
     } else if(a == AMOTION_EVENT_ACTION_UP || a == AMOTION_EVENT_ACTION_POINTER_UP ||
               a == AMOTION_EVENT_ACTION_CANCEL){
       if(btnForPointer[pidx]){
+        logLine("tap up on %s", controlName(btnForPointer[pidx]));
         setControl(btnForPointer[pidx], slotForPointer[pidx], false);
         btnForPointer[pidx] = 0;
         slotForPointer[pidx] = -1;
@@ -636,6 +691,14 @@ void onAppCmd(android_app* app, int32_t cmd){
 }  // namespace
 
 // Breadcrumbs from the game itself. A segfault tells us nothing; the last breadcrumb tells us where.
+void mazeGameLog(const char* fmt, ...){
+  char b[512];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(b, sizeof b, fmt, ap);
+  va_end(ap);
+  logLine("%s", b);
+}
+
 extern "C" void mazeAndroidLog(const char* msg){
   logLine("crumb: %s", msg ? msg : "");
 }

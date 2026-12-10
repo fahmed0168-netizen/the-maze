@@ -3,6 +3,8 @@
    same game code can be checked without a phone. Same job as platform_egl.cpp, ES 2.0 context instead
    of GL 3.3 core, plus the compatibility layer in gles2_gl.cpp. */
 #include "platform.h"
+#include <cstdarg>
+#include <cstdio>
 #include <glad/egl.h>
 #include <glad/gl.h>
 #include <dlfcn.h>
@@ -179,3 +181,12 @@ struct EglEs2Platform : Platform {
 };
 Platform* createPlatform(int, char**){ return new EglEs2Platform(); }
 #endif
+
+// the game's log lines: on this platform they go to stderr, which is where the harness reads them
+void mazeGameLog(const char* fmt, ...){
+  char b[512];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(b, sizeof b, fmt, ap);
+  va_end(ap);
+  fprintf(stderr, "%s\n", b);
+}
