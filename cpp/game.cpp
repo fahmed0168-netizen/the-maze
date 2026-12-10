@@ -266,6 +266,13 @@ static void generateMaze(Maze& m, uint32_t seed){
 // ---------------------------------------------------------------- textures
 static GLuint texFromPixels(int w, int h, const unsigned char* px);
 static std::string g_assetRoot = "";
+// Breadcrumb hook: on Android it lands in the log file, everywhere else it does nothing.
+#ifdef ANDROID
+extern "C" void mazeAndroidLog(const char* msg);
+static void crumb(const char* m){ mazeAndroidLog(m); }
+#else
+static void crumb(const char*) {}
+#endif
 static float devAnimHold = -1.0f;
 static int atRoomShot = -1;         // capture hook: stand in the middle of room N
 static int atItemShot = -1;         // capture hook: stand in front of room item N and look at it
@@ -359,6 +366,24 @@ static bool bfsPath(const Maze& m, int sx, int sz, int tx, int tz, std::vector<i
   return true;
 }
 
+#ifdef MAZE_GLES2
+// ES 2.0 has no glBlitFramebuffer. The present step draws the finished frame into the target as one
+// textured triangle instead of blitting it. Same picture; only the phone build takes this path.
+static void presentToTarget(Platform* pf, GLuint prog, GLuint vao, GLuint srcTex){
+  glBindFramebuffer(GL_FRAMEBUFFER, pf->targetFbo());
+  glViewport(0, 0, pf->width, pf->height);
+  glDisable(GL_DEPTH_TEST);
+  glUseProgram(prog);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, srcTex);
+  glUniform1i(glGetUniformLocation(prog, "uTex"), 0);
+  glBindVertexArray(vao);
+  glDrawArrays(GL_TRIANGLES, 0, 6);
+  glBindVertexArray(0);
+  glEnable(GL_DEPTH_TEST);
+}
+#endif
+
 // ---------------------------------------------------------------- shaders
 static const char* WORLD_VS =
   "#version 330 core\n"
@@ -402,10 +427,13 @@ static const char* PROP_VS =
   "uniform mat4 uVP; uniform mat4 uModel; uniform float uVC;\n"
   "out vec3 vWorld; out vec3 vNrm; out vec2 vUV; out vec3 vCol;\n"
   "void main(){ vec4 w=uModel*vec4(aPos,1.0); vWorld=w.xyz; vNrm=mat3(uModel)*aNrm; vUV=aUV; vCol=mix(vec3(1.0),aCol,uVC); gl_Position=uVP*w; }\n";
+// the sky triangle carries its own corners as an attribute: gl_VertexID and bit shifts do not exist
+// in GLSL ES 1.00, and the phone build has to compile this same shader.
 static const char* SKY_VS =
   "#version 330 core\n"
+  "layout(location=0) in vec2 aCorner;\n"
   "out vec2 vUV;\n"
-  "void main(){ vec2 p=vec2((gl_VertexID<<1)&2, gl_VertexID&2); vUV=p; gl_Position=vec4(p*2.0-1.0,0.999,1.0); }\n";
+  "void main(){ vUV=aCorner; gl_Position=vec4(aCorner*2.0-1.0,0.999,1.0); }\n";
 static const char* SKY_FS =
   "#version 330 core\n"
   "in vec2 vUV; out vec4 FragColor;\n"
@@ -607,7 +635,7 @@ static const float BOR_R = 0.122f, BOR_G = 0.173f, BOR_B = 0.212f;   // #1f2c36
 struct Game {
   Platform* p = nullptr;
   UiBatch ui;
-  GLuint worldProg = 0, skyProg = 0, skyVao = 0, propProg = 0, cubeVao = 0, fxProg = 0;
+  GLuint worldProg = 0, skyProg = 0, skyVao = 0, propProg = 0, cubeVao = 0, fxProg = 0, blitProg = 0, blitVao = 0, blitVbo = 0;
   GLuint devProg = 0, devFbo = 0, devCol = 0, devVao = 0, devVbo = 0;
   int devW = 0, devH = 0;
   Mat4 lastVP; Vec3 lastEye, lastRight, lastUp, lastFwd;
@@ -2831,6 +2859,12 @@ void Game::drawDevice3D(){
 }
 
 void Game::ensureMsTarget(int w, int h){
+#ifdef MAZE_GLES2
+  // ES 2.0 has no multisample renderbuffers and no blit resolve: render straight into the scene target
+  (void)w; (void)h;
+  st.aa = 0;
+  return;
+#endif
   if(w == msW && h == msH && msFbo) return;
   if(!msOk){ st.aa = 0; return; }
   msW = w; msH = h;
@@ -2855,6 +2889,10 @@ void Game::ensureMsTarget(int w, int h){
 }
 
 void Game::render(){
+  {
+    static int frameNo = 0;
+    if(frameNo < 3){ frameNo++; crumb(frameNo == 1 ? "frame 1 begin" : (frameNo == 2 ? "frame 2 begin" : "frame 3 begin")); }
+  }
   // TAB brings the device up into his hand and puts it back down: a third of a second up, a
   // little quicker down, eased at both ends. The canvas is redrawn every frame of the slide, so
   // the readouts and the map keep moving while it travels.
@@ -2925,8 +2963,13 @@ void Game::render(){
   glUniform3f(glGetUniformLocation(skyProg, "uMoonDir"), moonDir.x, moonDir.y, moonDir.z);
   glUniform1f(glGetUniformLocation(skyProg, "uTanHalf"), std::tan(effFov * 3.14159265f / 360.0f));
   glUniform1f(glGetUniformLocation(skyProg, "uAspect"), (float)rw / (float)rh);
+#ifdef MAZE_GLES2
+  glBindVertexArray(blitVao);
+  glDrawArrays(GL_TRIANGLES, 0, 6);
+#else
   glBindVertexArray(skyVao);
   glDrawArrays(GL_TRIANGLES, 0, 3);
+#endif
   glBindVertexArray(0);
   glEnable(GL_DEPTH_TEST);
   glDepthMask(GL_TRUE);
@@ -3038,10 +3081,21 @@ void Game::render(){
     glUniform1f(glGetUniformLocation(fxProg, "uBloom"), st.fxOn[6] ? st.fxAmt[6] : 0.0f);
     glUniform1f(glGetUniformLocation(fxProg, "uFlash"), ultraFlashEnv() * 1.15f);
     glUniform2f(glGetUniformLocation(fxProg, "uFlashPos"), 0.5f, 0.5f);
+#ifdef MAZE_GLES2
+    glBindVertexArray(blitVao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+#else
     glBindVertexArray(skyVao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+#endif
     glBindVertexArray(0);
     glEnable(GL_DEPTH_TEST);
+#ifdef MAZE_GLES2
+    presentToTarget(p, blitProg, blitVao, postCol);
+  } else {
+    presentToTarget(p, blitProg, blitVao, sceneCol);
+  }
+#else
     glBindFramebuffer(GL_READ_FRAMEBUFFER, postFbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, p->targetFbo());
     glBlitFramebuffer(0, 0, rw, rh, 0, 0, p->width, p->height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
@@ -3052,6 +3106,7 @@ void Game::render(){
     glBlitFramebuffer(0, 0, rw, rh, 0, 0, p->width, p->height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
     glBindFramebuffer(GL_FRAMEBUFFER, p->targetFbo());
   }
+#endif
   glViewport(0, 0, p->width, p->height);
 
   drawHud();
@@ -4350,12 +4405,42 @@ void Game::startRun(bool keepMaze){
 }
 
 void Game::init(Platform* pl){
+  crumb("init begin");
   p = pl;
   ui.init();
+#ifdef MAZE_GLES2
+  // ES 2.0 has no glBlitFramebuffer, so the present step draws the finished frame as one textured
+  // triangle. Same picture, one extra pass, and nothing on the desktop path changes.
+  static const char* ES2_QUAD_VS =
+    "#version 100\nattribute vec2 aPos;\nvarying vec2 vUV;\n"
+    "void main(){ vUV=aPos*0.5+0.5; gl_Position=vec4(aPos,0.0,1.0); }\n";
+  blitProg = uiLink(
+    ES2_QUAD_VS,
+    "#version 100\nprecision mediump float; varying vec2 vUV; uniform sampler2D uTex;\n"
+    "void main(){ gl_FragColor=texture2D(uTex,vUV); }\n");
+  {
+    // its own screen-sized quad in clip space, so the present does not depend on any scene geometry
+    static const float quad[24] = { -1,-1,0,0,  1,-1,1,0,  1,1,1,1,  -1,-1,0,0,  1,1,1,1,  -1,1,0,1 };
+    glGenVertexArrays(1, &blitVao);
+    glGenBuffers(1, &blitVbo);
+    glBindVertexArray(blitVao);
+    glBindBuffer(GL_ARRAY_BUFFER, blitVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+  }
+#endif
   worldProg = uiLink(WORLD_VS, WORLD_FS);
   propProg = uiLink(PROP_VS, WORLD_FS);
+#ifdef MAZE_GLES2
+  skyProg = uiLink(ES2_QUAD_VS, SKY_FS);
+  fxProg = uiLink(ES2_QUAD_VS, FX_FS);
+#else
   skyProg = uiLink(SKY_VS, SKY_FS);
   fxProg = uiLink(SKY_VS, FX_FS);
+#endif
   devProg = uiLink(DEV_VS, DEV_FS);
   {
     glGenVertexArrays(1, &devVao);
@@ -4393,10 +4478,24 @@ void Game::init(Platform* pl){
     glBindVertexArray(0);
   }
   glGenVertexArrays(1, &skyVao);
+  {   // three corners in one small buffer, so the sky needs no gl_VertexID
+    static const float corners[6] = { 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 2.0f };
+    GLuint skyVbo = 0;
+    glGenBuffers(1, &skyVbo);
+    glBindVertexArray(skyVao);
+    glBindBuffer(GL_ARRAY_BUFFER, skyVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof corners, corners, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+  }
   g_assetRoot = p->assetRoot();
+  crumb(("init asset root " + g_assetRoot).c_str());
   floorTex = texFromFile("assets/textures/floor.jpg", makeFloorTexture());
   wallTex = texFromFile("assets/textures/wall.jpg", makeWallTexture());
   metalTex = texFromFile("assets/textures/metal.jpg", wallTex);
+  crumb("init textures done");
   objLoad(g_assetRoot + "assets/models/key.obj", mKey);
   objLoad(g_assetRoot + "assets/models/door.obj", mDoor);
   objLoad(g_assetRoot + "assets/models/battery.obj", mBattery);
@@ -4464,10 +4563,14 @@ void Game::init(Platform* pl){
     fprintf(stderr, "item models: bottle %d tris, flash %d in %d parts, timer %d in %d parts, battery %d in %d parts\n",
             mBottle.count / 3, tf, (int)mFlashP.size(), tt, (int)mTimerP.size(), tb, (int)mBatteryP.size());
   }
+  crumb("init item models done");
   objLoad(g_assetRoot + "assets/models/skeleton.obj", monMesh[0]);
+  crumb("init monster mesh 0 done");
   objLoad(g_assetRoot + "assets/models/bat.obj", monMesh[1]);
   objLoad(g_assetRoot + "assets/models/slime.obj", monMesh[2]);
+  crumb("init monster meshes done");
   skelLoad(g_assetRoot + "assets/models/hunter.skel", skelHunter);
+  crumb("init hunter skeleton done");
   {
     // only the slots the loader actually filled: the old line printed anims[3] on a model with
     // three animations, which is an uninitialised read and printed garbage bytes
@@ -4482,7 +4585,9 @@ void Game::init(Platform* pl){
     CrashLog::note("asset hunter.skel ok=%d anims=%d", (int)skelHunter.ok, skelHunter.animCount);
   }
   skelLoad(g_assetRoot + "assets/models/bat.skel", skelBat);
+  crumb("init bat skeleton done");
   skelLoad(g_assetRoot + "assets/models/slime.skel", skelSlime);
+  crumb("init slime skeleton done");
   hunterTex = texFromFile("assets/models/hunter.png", metalTex);
   {
     const unsigned char wpx[4] = { 255, 255, 255, 255 };
@@ -4490,15 +4595,19 @@ void Game::init(Platform* pl){
   }
   usedAssets = (g_assetRoot.size() > 0);
   ui.loadFont((g_assetRoot + "assets/font.ttf").c_str());
+  crumb("init font done");
   // the wavs are loaded either way: the headless verifiers render the hunter cues offline
   if(!getenv("MAZE_NO_AUDIO")) audio.init((g_assetRoot + "assets/audio").c_str());
   else audio.loadAssets((g_assetRoot + "assets/audio").c_str());
+  crumb("init audio done");
   cfgPath = g_assetRoot + "settings.cfg";
   if(!p->headless()) st.load(cfgPath);
   if(st.full){ p->setFullscreen(true); p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h); }   // fullscreen by default
   st.clampAll();
   audio.setVolumes(st.volume, st.sfxVol, st.monVol);
+  crumb("init world build begin");
   buildWorld(1234567u);
+  crumb("init done");
 }
 
 void Game::saveCfg(){
