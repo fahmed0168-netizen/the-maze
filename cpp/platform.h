@@ -14,7 +14,13 @@ struct Input {
   // mobile only: the key (or negative mouse button) each game action is bound to, filled by the game
   // from its own settings every frame so an on-screen button always writes the key the game reads
   int keyForAction[24] = {};
-  void newFrame(){ for(int i=0;i<512;i++) pressed[i]=false; for(int i=0;i<3;i++) mousePressed[i]=false; dx=dy=0; wheel=0; textIn.clear(); }
+  // touch controls write these two directly, one slot per action, so a finger on a control is the
+  // only thing that can raise an action on a touch screen. actDown is held state, actPressed is the
+  // edge, cleared with the rest of the edges at the top of the frame.
+  bool actDown[32] = {};
+  bool actPressed[32] = {};
+  void newFrame(){ for(int i=0;i<512;i++) pressed[i]=false; for(int i=0;i<3;i++) mousePressed[i]=false;
+                   for(int i=0;i<32;i++) actPressed[i]=false; dx=dy=0; wheel=0; textIn.clear(); }
 };
 
 // a child process whose stdout the game reads a line at a time: the tunnel is started and watched

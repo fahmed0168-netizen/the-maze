@@ -466,6 +466,13 @@ struct AndroidPlatform : Platform {
     int k = in.keyForAction[a];
     if(k == 0) k = ACTION_DEFAULT_KEYS[a];
     const bool latch = (ctl == mobileui::A_RUN || ctl == mobileui::A_ZOOM);
+    // the action channel: this finger, on this control, is the only thing that raises the action.
+    // Whatever the key or mouse binding says is irrelevant on a touch screen, which is how a tap or a
+    // look-drag used to reach the throw.
+    if(a >= 0 && a < 32){
+      if(latch){ if(down){ in.actDown[a] = !in.actDown[a]; in.actPressed[a] = true; } }
+      else { in.actDown[a] = down; if(down) in.actPressed[a] = true; }
+    }
     if(k < 0){
       const int b = -k - 1;
       if(b >= 0 && b < 3){

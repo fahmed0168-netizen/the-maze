@@ -951,6 +951,10 @@ struct Game {
   void paperBox(float x, float y, float w, float h, float tilt = 0.0f);
   void statChip(float x, float y, float w, const char* val, const char* lab);
   bool btn3(float cx, float y, float w, const char* label, const char* sub, int kind, bool hot = false, float hOverride = 0.0f);
+  // one way to ask "is this action down / was it pressed": on the phone only the on-screen control
+  // raises it, on the desktop it is the key or mouse binding as always
+  bool aDown(int a);
+  bool aPressed(int a);
   void meterBar(float x, float y, float w, float h, float t, float r, float g, float b);
   void togglePill(float x, float y, bool on);
   void keyCell(float x, float y, float w, const char* txt, bool listening);
@@ -1263,19 +1267,19 @@ void Game::updatePlayer(float dt){
   };
   // speeds match the web build: crouch 1.7, walk 3.3, run 5.6
   const float speed = 3.3f, sprint = 5.6f, crouchSpeed = 1.7f;
-  bool dFwd = st.down(p->in.down, p->in.mouse, A_FWD), dBack = st.down(p->in.down, p->in.mouse, A_BACK);
-  bool dLeft = st.down(p->in.down, p->in.mouse, A_LEFT), dRight = st.down(p->in.down, p->in.mouse, A_RIGHT);
+  bool dFwd = aDown(A_FWD), dBack = aDown(A_BACK);
+  bool dLeft = aDown(A_LEFT), dRight = aDown(A_RIGHT);
   float fw = (dFwd ? 1.0f : 0.0f) - (dBack ? 1.0f : 0.0f);
   float strafe = (dRight ? 1.0f : 0.0f) - (dLeft ? 1.0f : 0.0f);
   // lean: peek keys slide and roll the camera a little
-  float leanIn = (st.down(p->in.down, p->in.mouse, A_PEEK_R) ? 1.0f : 0.0f)
-               - (st.down(p->in.down, p->in.mouse, A_PEEK_L) ? 1.0f : 0.0f);
+  float leanIn = (aDown(A_PEEK_R) ? 1.0f : 0.0f)
+               - (aDown(A_PEEK_L) ? 1.0f : 0.0f);
   lean += (leanIn - lean) * clampf(dt * 9.0f, 0.0f, 1.0f);
   if(hidden){ fw = 0.0f; strafe = 0.0f; }
-  bool wantCrouch = st.down(p->in.down, p->in.mouse, A_CROUCH);
+  bool wantCrouch = aDown(A_CROUCH);
   if(hidden) wantCrouch = true;
   crouching = wantCrouch;
-  bool wantSprint = st.down(p->in.down, p->in.mouse, A_RUN) && !wantCrouch && fw > 0.0f;   // no stamina limit
+  bool wantSprint = aDown(A_RUN) && !wantCrouch && fw > 0.0f;   // no stamina limit
   float sp = wantCrouch ? crouchSpeed : (wantSprint ? sprint : speed);
   if(boostT > 0.0f) sp *= 1.5f;                      // energy can: one minute at half again the pace
   if(!grounded) sp *= 0.7f;
@@ -1308,7 +1312,7 @@ void Game::updatePlayer(float dt){
   } else {
     eyeY += (targetEye - eyeY) * clampf(dt * 6.0f, 0.0f, 1.0f);
   }
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_JUMP) && grounded && !hidden){
+  if(aPressed(A_JUMP) && grounded && !hidden){
 #ifdef MAZE_GLES2
     mazeGameLog("act: jump fired (key %d)", st.keys[A_JUMP]);
 #endif
@@ -1319,8 +1323,11 @@ void Game::updatePlayer(float dt){
   // throw a can: it clatters where it lands and pulls the hunter there
   canCooldown = std::max(0.0f, canCooldown - dt);
   // the throw key uses whatever is in the selected slot
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_THROW) && canCooldown <= 0.0f && !hidden && inv[invSel] >= 0){
+  if(aPressed(A_THROW) && canCooldown <= 0.0f && !hidden && inv[invSel] >= 0){
     int it = inv[invSel];
+#ifdef MAZE_GLES2
+    mazeGameLog("act: throw fired (key %d) item %d", st.keys[A_THROW], it);
+#endif
     inv[invSel] = -1;
     canCooldown = 0.9f;
     if(it == IT_BATTERY){ battery = clampf(battery + 0.5f, 0.0f, 1.0f); toast("CHARGE TOPPED UP"); }
@@ -1344,7 +1351,7 @@ void Game::updatePlayer(float dt){
       toast("EGG TIMER SET: 30 SECONDS");
     }
   }
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_THROW) && canCooldown <= 0.0f && !hidden && inv[invSel] < 0){
+  if(aPressed(A_THROW) && canCooldown <= 0.0f && !hidden && inv[invSel] < 0){
     canCooldown = 1.4f;
     float cp = std::cos(pitch);
     float fx = -std::sin(yaw) * cp, fy = std::sin(pitch), fz = -std::cos(yaw) * cp;
@@ -1387,7 +1394,7 @@ void Game::updatePlayer(float dt){
   // big flicks still land quickly because the easing is exponential.
   // C held: the view narrows to about 2.2x and the mouse slows with it, so zoomed aim stays steady
   {
-    bool wantZoom = st.down(p->in.down, p->in.mouse, A_ZOOM) && !noteOpen && !hidden;
+    bool wantZoom = aDown(A_ZOOM) && !noteOpen && !hidden;
     if(zoomHold >= 0.0f) zoomT = zoomHold;
     float zPrev = zoomT;
     // a lens, not a snap: 1.10 s out to 2.2x and 0.90 s back, which is about the length of
@@ -1415,7 +1422,7 @@ void Game::updatePlayer(float dt){
     yaw += dy * k;
     pitch += (aimPitch - pitch) * k;
   }
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_FLASH)){
+  if(aPressed(A_FLASH)){
 #ifdef MAZE_GLES2
     mazeGameLog("act: flashlight fired (key %d) -> %s", st.keys[A_FLASH], torchOn ? "off" : "on");
 #endif
@@ -1507,10 +1514,10 @@ void Game::updatePlayer(float dt){
     }
   }
   // pick a slot: 1 to 4, or the wheel
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_SLOT1)) invSel = 0;
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_SLOT2)) invSel = 1;
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_SLOT3)) invSel = 2;
-  if(st.pressed(p->in.pressed, p->in.mousePressed, A_SLOT4)) invSel = 3;
+  if(aPressed(A_SLOT1)) invSel = 0;
+  if(aPressed(A_SLOT2)) invSel = 1;
+  if(aPressed(A_SLOT3)) invSel = 2;
+  if(aPressed(A_SLOT4)) invSel = 3;
   if(p->in.wheel != 0){ invSel = (invSel + (p->in.wheel > 0 ? 1 : 3)) & 3; }
   // what the crosshair is on: a dropped item you can pick up
   lookItem = -1;
@@ -1540,7 +1547,7 @@ void Game::updatePlayer(float dt){
       bestD = dd; lookBed = i;
     }
   }
-  bool interactNow = st.pressed(p->in.pressed, p->in.mousePressed, A_INTERACT);
+  bool interactNow = aPressed(A_INTERACT);
 #ifdef MAZE_GLES2
   if(interactNow) mazeGameLog("act: interact fired (key %d) item %d bed %d hidden %d", st.keys[A_INTERACT], lookItem, lookBed, (int)hidden);
 #endif
@@ -1556,7 +1563,11 @@ void Game::updatePlayer(float dt){
     hideX = roomItems[lookBed].x; hideZ = roomItems[lookBed].z;
     pos.x = hideX; pos.z = hideZ;
     emitNoise(pos.x, pos.z, 5.0f);            // the frame knocks against the wall
+#ifdef MAZE_GLES2
+    toast("UNDER THE BED - USE TO COME OUT");
+#else
     toast("UNDER THE BED - CLICK TO COME OUT");
+#endif
   } else if(interactNow && !enc.active && !hidden && nearNote >= 0 && aimedAt(notes[nearNote].x, notes[nearNote].z, 0.966f)){
     noteIdx = nearNote; noteOpen = true;
   } else if(interactNow && !enc.active && !hidden && nearDoor && keysTaken >= keysNeeded && !doorOpen && aimedAt(doorX, doorZ, 0.966f)){
@@ -1701,7 +1712,7 @@ void Game::startEncounter(){
 
 void Game::updateEncounter(float dt){
   enc.t += dt;
-  enc.holding = st.down(p->in.down, p->in.mouse, A_JUMP);   // hold breath on the jump key, as the web build does
+  enc.holding = aDown(A_JUMP);   // hold breath on the jump key, as the web build does
   enc.phaseT -= dt;
   if(enc.phaseT <= 0.0f){
     if(!enc.listening){
@@ -2014,12 +2025,12 @@ void Game::netStep(float dt){
       netInputT = netClock + 0.033;               // 30 Hz
       std::vector<unsigned char> b;
       unsigned fl = 0;
-      if(st.down(p->in.down, p->in.mouse, A_FWD)) fl |= 1u;
-      if(st.down(p->in.down, p->in.mouse, A_BACK)) fl |= 2u;
-      if(st.down(p->in.down, p->in.mouse, A_LEFT)) fl |= 4u;
-      if(st.down(p->in.down, p->in.mouse, A_RIGHT)) fl |= 8u;
+      if(aDown(A_FWD)) fl |= 1u;
+      if(aDown(A_BACK)) fl |= 2u;
+      if(aDown(A_LEFT)) fl |= 4u;
+      if(aDown(A_RIGHT)) fl |= 8u;
       if(crouching) fl |= 16u;
-      if(st.down(p->in.down, p->in.mouse, A_RUN)) fl |= 32u;
+      if(aDown(A_RUN)) fl |= 32u;
       netPut8(b, NET_C_INPUT);
       netPut8(b, (unsigned)(netTick & 255));
       netPut8(b, fl);
@@ -3973,7 +3984,11 @@ void Game::drawOnline(float W, float H){
       }
       if(hit(nx, nb, nw, 46.0f)) nameFocus = true;
       if(!nameFocus)
+#ifdef MAZE_GLES2
+        ui.textTrackedCentered(W * 0.5f, nb + 54.0f, "TAP THE BOX TO TYPE YOUR NAME", PXS(10.0f), 1.6f, 0.45f, 0.62f, 0.70f);
+#else
         ui.textTrackedCentered(W * 0.5f, nb + 54.0f, "TAB OR CLICK THE BOX TO TYPE", PXS(10.0f), 1.6f, 0.45f, 0.62f, 0.70f);
+#endif
     }
   } else if(state == 21){
     titleBlock(W * 0.5f, H * 0.075f, "HOST", "KEEP THIS SCREEN OPEN WHILE THE TUNNEL STARTS");
@@ -4376,6 +4391,24 @@ void Game::statChip(float x, float y, float w, const char* val, const char* lab)
   ui.textTrackedCentered(x + w * 0.5f, y + 28, lab, PXS(8.5f), 1.6f, 0.427f, 0.482f, 0.525f);
 }
 
+// A touch screen has no mouse: a tap and a look-drag used to raise a left click, and any action bound
+// to a mouse button fired from that click. On the phone an action now comes from its own control and
+// from nothing else. A physical keyboard still works, because a key binding is a real key.
+bool Game::aDown(int a){
+#ifdef MAZE_GLES2
+  if(a >= 0 && a < 32 && p->in.actDown[a]) return true;
+  if(st.keys[a] < 0) return false;                 // a mouse binding is not an action on the phone
+#endif
+  return st.down(p->in.down, p->in.mouse, a);
+}
+bool Game::aPressed(int a){
+#ifdef MAZE_GLES2
+  if(a >= 0 && a < 32 && p->in.actPressed[a]) return true;
+  if(st.keys[a] < 0) return false;
+#endif
+  return st.pressed(p->in.pressed, p->in.mousePressed, a);
+}
+
 bool Game::btn3(float cx, float y, float w, const char* label, const char* sub, int kind, bool hot, float hOverride){
 #ifdef MAZE_GLES2
   // ---- phone buttons: a rounded slab with a lit edge and a real pressed state, sized for a thumb,
@@ -4507,6 +4540,32 @@ void Game::togglePill(float x, float y, bool on){
   ui.textTrackedCentered(x + 32, y + 7, on ? "ON" : "OFF", PXS(10.0f), 1.4f,
                         0.482f + (1.0f - 0.482f) * v, 0.447f + (0.851f - 0.447f) * v, 0.412f + (0.627f - 0.412f) * v);
 }
+
+#ifdef MAZE_GLES2
+// The phone has no keyboard: every action is done by a control on the glass, so the CONTROLS screens
+// name that control instead of a key. Nothing here is rebindable on a touch screen.
+static const char* touchControlName(int a){
+  switch(a){
+    case A_FWD: case A_BACK: case A_LEFT: case A_RIGHT: return "STICK";
+    case A_RUN:      return "RUN BTN";
+    case A_CROUCH:   return "CRCH BTN";
+    case A_JUMP:     return "JUMP BTN";
+    case A_INTERACT: return "USE BTN";
+    case A_FLASH:    return "LIGHT BTN";
+    case A_THROW:    return "THROW BTN";
+    case A_PEEK_L:   return "PEEK BTN";
+    case A_PEEK_R:   return "PEEK BTN";
+    case A_PAUSE:    return "PAUSE BTN";
+    case A_ZOOM:     return "ZOOM BTN";
+    case A_DEVICE:   return "MAP BTN";
+    case A_SLOT1:    return "PACK 1";
+    case A_SLOT2:    return "PACK 2";
+    case A_SLOT3:    return "PACK 3";
+    case A_SLOT4:    return "PACK 4";
+    default:         return "-";
+  }
+}
+#endif
 
 void Game::keyCell(float x, float y, float w, const char* txt, bool listening){
   // .keyCell, with the .listen pulse from the browser build
@@ -4646,7 +4705,12 @@ void Game::drawHud(){
       ui.quad(bx, by, bw * pr, 6.0f, 1.00f, 0.78f, 0.34f, 1.0f);
       ui.textTrackedCentered(W * 0.5f, by + 14.0f, "SEARCHING", PXS(9.0f), 1.4f, 0.92f, 0.92f, 0.92f);
     } else if(lookItem >= 0){
+#ifdef MAZE_GLES2
+      // the phone has a USE button and no mouse, so the prompt names the control that works
+      ui.textTrackedCentered(W * 0.5f, H * 0.5f + 34.0f, "USE   SEARCH", PXS(10.0f), 1.5f, 0.96f, 0.93f, 0.82f);
+#else
       ui.textTrackedCentered(W * 0.5f, H * 0.5f + 34.0f, "LEFT CLICK   SEARCH", PXS(10.0f), 1.5f, 0.96f, 0.93f, 0.82f);
+#endif
     }
   }
   if(state == 1 && flashT > 0.0f){
@@ -4917,9 +4981,17 @@ void Game::drawScreenState(float W, float H){
       int col = i / rows, row = i % rows;
       float x = px + 22 + (float)col * (pw * 0.5f - 30.0f), y = py + 60 + (float)row * 28.0f;
       ui.textTracked(x, y + 4, ACTION_LABELS[i], PXS(11.0f), 1.4f, 0.659f, 0.702f, 0.741f);
+#ifdef MAZE_GLES2
+      keyCell(x + pw * 0.5f - 130.0f, y, 74, touchControlName(i), false);
+#else
       keyCell(x + pw * 0.5f - 130.0f, y, 74, Settings::keyName(st.keys[i], kb, sizeof kb), false);
+#endif
     }
+#ifdef MAZE_GLES2
+    ui.text(px + 22, py + ph - 84, "The touch buttons are fixed in this build. Look sensitivity and invert are in SETTINGS > CONTROLS.", PXS(10.0f), 0.420f, 0.384f, 0.349f);
+#else
     ui.text(px + 22, py + ph - 84, "Click a key in SETTINGS > CONTROLS to rebind it. Peek with the peek keys to lean around corners.", PXS(10.0f), 0.420f, 0.384f, 0.349f);
+#endif
     float footH = MENU_BTN_H + 10.0f;
   ui.quad(px + 1, py + ph - footH, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
     if(btn3(px + pw - 122, py + ph - 44, 100, "BACK", "", 2, false)) goScreen(0, false);
@@ -4980,10 +5052,17 @@ void Game::drawScreenState(float W, float H){
     // ---- #prompt: the click cue, amber left border
     {
       const char* pr = nullptr;
+#ifdef MAZE_GLES2
+      if(nearNote >= 0 && !noteOpen && !hidden) pr = "USE - READ THE NOTE";
+      else if(nearDoor && inserting) pr = "TURNING THE KEY";
+      else if(nearDoor && keysTaken >= keysNeeded && !doorOpen) pr = "USE - OPEN THE DOOR";
+      else if(nearDoor && invKeys > 0 && !doorOpen) pr = "USE - TURN THE KEY";
+#else
       if(nearNote >= 0 && !noteOpen && !hidden) pr = "CLICK - READ THE NOTE";
       else if(nearDoor && inserting) pr = "TURNING THE KEY";
       else if(nearDoor && keysTaken >= keysNeeded && !doorOpen) pr = "CLICK - OPEN THE DOOR";
       else if(nearDoor && invKeys > 0 && !doorOpen) pr = "CLICK - TURN THE KEY";
+#endif
       if(pr){
         float pw2 = ui.trackedWidth(pr, PXS(12.5f), 2.0f) + 36.0f;
         float pxx = W * 0.5f - pw2 * 0.5f, pyy = H * 0.81f - 34.0f;
@@ -5026,7 +5105,11 @@ void Game::drawScreenState(float W, float H){
         if(nl == std::string::npos) break;
         start = nl + 1;
       }
+#ifdef MAZE_GLES2
+      ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 28.0f, "TAP THE NOTE TO PUT IT DOWN", PXS(10.5f), 1.2f, 0.416f, 0.376f, 0.314f);
+#else
       ui.textTrackedCentered(W * 0.5f, pyy + ph2 - 28.0f, "CLICK OR ESC - PUT IT DOWN", PXS(10.5f), 1.2f, 0.416f, 0.376f, 0.314f);
+#endif
     }
     ui.flush(p->width, p->height);
     // ---- #breathOverlay
@@ -5040,7 +5123,11 @@ void Game::drawScreenState(float W, float H){
       meterBar(ox2, oy + 44.0f, ow, 9.0f, enc.breath / 100.0f, 0.435f, 0.702f, 0.847f);
       ui.textTracked(ox2, oy + 60.0f, "IT IS LISTENING", PXS(8.5f), 2.2f, 0.490f, 0.455f, 0.420f);
       meterBar(ox2, oy + 74.0f, ow, 9.0f, enc.susp / 100.0f, 0.851f, 0.290f, 0.227f);
+#ifdef MAZE_GLES2
+      ui.textTrackedCentered(W * 0.5f, oy + 94.0f, "HOLD JUMP TO HOLD YOUR BREATH.", PXS(9.5f), 1.2f, 0.427f, 0.392f, 0.361f);
+#else
       ui.textTrackedCentered(W * 0.5f, oy + 94.0f, "HOLD THE JUMP KEY TO HOLD YOUR BREATH. BREATHE ONLY WHEN IT IS DISTRACTED.", PXS(9.5f), 1.2f, 0.427f, 0.392f, 0.361f);
+#endif
     }
     if(hidden && !enc.active)
       ui.textTrackedCentered(W * 0.5f, 18.0f, "HIDDEN", PXS(11.0f), 3.0f, 0.545f, 0.851f, 0.604f);
@@ -5465,6 +5552,16 @@ void Game::init(Platform* pl){
               st.keys[A_JUMP], st.keys[A_INTERACT], st.keys[A_FLASH], st.keys[A_THROW], st.keys[A_PEEK_L], st.keys[A_PEEK_R],
               st.keys[A_PAUSE], st.keys[A_ZOOM], st.keys[A_DEVICE], st.keys[A_SLOT1], st.keys[A_SLOT2], st.keys[A_SLOT3], st.keys[A_SLOT4]);
 #endif
+#ifdef MAZE_GLES2
+  // a saved binding to a mouse button is meaningless on a phone and is how a stray tap in CONTROLS
+  // could make a menu tap throw: put every mouse-bound action back to what it ships with
+  for(int a = 0; a < A_COUNT; a++){
+    if(st.keys[a] < 0 && st.keys[a] != ACTION_DEFAULT_KEYS[a]){
+      mazeGameLog("bindings: action %d was bound to mouse %d, reset to %d", a, st.keys[a], ACTION_DEFAULT_KEYS[a]);
+      st.keys[a] = ACTION_DEFAULT_KEYS[a];
+    }
+  }
+#endif
   if(st.full){ p->setFullscreen(true); p->setResolution(RES_MODES[st.resIdx].w, RES_MODES[st.resIdx].h); }   // fullscreen by default
   st.clampAll();
   audio.setVolumes(st.volume, st.sfxVol, st.monVol);
@@ -5494,7 +5591,16 @@ void Game::settingsInput(){
   if(rebindAction >= 0){
     if(p->in.pressed[KEY_ESC]){ rebindAction = -1; return; }
     for(int c = 0; c < 512; c++) if(p->in.pressed[c]){ pend.bind(rebindAction, c); rebindAction = -1;  return; }
-    for(int b = 0; b < 3; b++) if(p->in.mousePressed[b]){ pend.bind(rebindAction, -(b + 1)); rebindAction = -1;  return; }
+    for(int b = 0; b < 3; b++) if(p->in.mousePressed[b]){
+#ifdef MAZE_GLES2
+      // on the phone that click came from a finger on the glass, not from a mouse: ignore it rather
+      // than binding the action to a button the phone does not have
+      mazeGameLog("bindings: mouse %d ignored on the phone, action %d keeps %d", b + 1, rebindAction, pend.keys[rebindAction]);
+      return;
+#else
+      pend.bind(rebindAction, -(b + 1)); rebindAction = -1;  return;
+#endif
+    }
     return;
   }
   if(p->in.pressed[KEY_TAB] && !setupMode){ setTab = (setTab + 1) % 5; setRow = 0; return; }
@@ -5544,7 +5650,11 @@ void Game::settingsInput(){
     else if(setRow == 2 && dir){ pend.monVol = (int)clampf((float)pend.monVol + dir * 5, 0, 100);  }
     else if(setRow == 3 && enter){ audio.test(); }
   } else if(setTab == 2){
+#ifdef MAZE_GLES2
+    if(setRow < A_COUNT){ /* a touch screen has no key to bind: the row names its control */ }
+#else
     if(setRow < A_COUNT){ if(enter) rebindAction = setRow; }
+#endif
     else if(setRow == A_COUNT && dir){ pend.sens = clampf(pend.sens + dir * 5.0f, 20.0f, 200.0f);  }
     else if(setRow == A_COUNT + 1 && (enter || dir)){ pend.invertY = !pend.invertY;  }
   } else if(setTab == 4){
@@ -5709,7 +5819,11 @@ void Game::drawSettings(){
         if(pend.full) snprintf(val, sizeof val, "%s  %dx%d", RES_MODES[pend.resIdx].label, RES_MODES[pend.resIdx].w, RES_MODES[pend.resIdx].h);
         else snprintf(val, sizeof val, "NEEDS FULLSCREEN");
       }
+#ifdef MAZE_GLES2
+      else snprintf(val, sizeof val, "TAP TO RESET");
+#else
       else snprintf(val, sizeof val, "CLICK TO RESET");
+#endif
     } else if(setTab == 1){
       const char* lb[4] = { "MASTER VOLUME", "EFFECTS VOLUME", "MONSTER VOLUME", "PLAY A TEST SOUND" };
       label = lb[r];
@@ -5720,10 +5834,18 @@ void Game::drawSettings(){
     } else if(setTab == 2){
       if(r < A_COUNT){
         label = ACTION_LABELS[r];
+#ifdef MAZE_GLES2
+        snprintf(val, sizeof val, "%s", touchControlName(r));
+#else
         snprintf(val, sizeof val, "%s", (rebindAction == r) ? "PRESS A KEY..." : Settings::keyName(pend.keys[r], kb, sizeof kb));
         isKey = true;
+#endif
       } else if(r == A_COUNT){
+#ifdef MAZE_GLES2
+        label = "LOOK SENSITIVITY";
+#else
         label = "MOUSE SENSITIVITY";
+#endif
         snprintf(val, sizeof val, "%d%%", (int)(pend.sens + 0.5f));
         slider = (pend.sens - 20.0f) / 180.0f;
       } else {
@@ -5822,7 +5944,11 @@ void Game::drawSettings(){
     ui.quad(lx - 4, ly - 4, lw + 8, lh + 8, 0, 0, 0, 0.55f);
     ui.quad(lx, ly, lw, lh, 0.055f, 0.063f, 0.078f, 0.98f);
     ui.frame(lx, ly, lw, lh, 1.0f, AMB_R, AMB_G, AMB_B, 0.85f);
+#ifdef MAZE_GLES2
+    ui.textTracked(lx + 14, ly + 9, "RESOLUTION - TAP ONE, THEN APPLY", PXS(9.0f), 1.8f, 0.62f, 0.58f, 0.55f);
+#else
     ui.textTracked(lx + 14, ly + 9, "RESOLUTION - CLICK ONE, THEN APPLY", PXS(9.0f), 1.8f, 0.62f, 0.58f, 0.55f);
+#endif
     for(int i = 0; i < RES_COUNT; i++){
       float ry = ly + 30.0f + (float)i * 30.0f;
       bool hov = hit(lx + 4, ry, lw - 8, 28.0f);
@@ -5961,7 +6087,7 @@ int gameRun(Platform* p, int argc, char** argv){
   bool verifySeed = false;
   double netSessionSecs = 0.0;
   std::string netRoom = "";
-  int netHostPort = 0, netbenchFrames = 0;
+  int netHostPort = 0, netbenchFrames = 0, touchAction = -1;
   bool netAny = false;            // --net-any: bind every interface, for a two-machine test on one WiFi      // step 1: transport only, no replication yet
   std::string netConnectTo = "";
   std::string netCaFile = "";      // extra CA file (--net-ca): adds trust, never removes it
@@ -6074,6 +6200,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--mouse") && i + 2 < argc){ mouseAt = true; mousePX = (float)atof(argv[++i]); mousePY = (float)atof(argv[++i]); }
     else if(!strcmp(argv[i], "--click")) clickAt = true;
     else if(!strcmp(argv[i], "--click2") && i + 2 < argc){ click2At = true; click2PX = (float)atof(argv[++i]); click2PY = (float)atof(argv[++i]); }
+    else if(!strcmp(argv[i], "--touch-action") && i + 1 < argc) touchAction = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--verify-interact")) verifyInteract = true;
     else if(!strcmp(argv[i], "--verify-map")) verifyMap = true;
     else if(!strcmp(argv[i], "--verify-hunter")) verifyHunter = true;
@@ -7608,7 +7735,7 @@ int gameRun(Platform* p, int argc, char** argv){
         if(getenv("MAZE_DBG_WALK") && i % 40 == 0)
           fprintf(stderr, "    step %d pos %.2f,%.2f yaw %.2f hidden=%d grounded=%d dFwd=%d vy=%.2f cellOpen=%d\n",
                   i, g.pos.x, g.pos.z, g.yaw, g.hidden ? 1 : 0, g.grounded ? 1 : 0,
-                  g.st.down(p->in.down, p->in.mouse, A_FWD) ? 1 : 0, g.vy,
+                  g.aDown(A_FWD) ? 1 : 0, g.vy,
                   g.maze.isWall((int)((g.pos.x - 0.4f) / CELL), (int)(g.pos.z / CELL)) ? 0 : 1);
       }
       for(int k = 0; k < 512; k++) p->in.down[k] = false;
@@ -8262,6 +8389,7 @@ int gameRun(Platform* p, int argc, char** argv){
     p->beginFrame();
     if(mouseAt){ p->in.mx = mousePX; p->in.my = mousePY; }
     if(clickAt && frame == 2) p->in.mousePressed[0] = true;
+    if(touchAction >= 0 && frame == 3){ p->in.actPressed[touchAction] = true; p->in.actDown[touchAction] = true; }
     if(holdShot && frame >= 2) p->in.mouse[0] = true;
     if(click2At && frame == 5){ p->in.mx = click2PX; p->in.my = click2PY; p->in.mousePressed[0] = true; }
     if(p->in.pressed[KEY_F11] || (p->in.down[KEY_LALT] && p->in.pressed[KEY_ENTER])){
@@ -8319,7 +8447,7 @@ int gameRun(Platform* p, int argc, char** argv){
       if(p->in.pressed[KEY_ESC]) g.goScreen(9, false);
     } else if(g.state == 1){
       // the paper map is an overlay, not a pause: TAB folds it out and you keep playing
-      if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_DEVICE) && !g.noteOpen) g.mapOpen = !g.mapOpen;
+      if(g.aPressed(A_DEVICE) && !g.noteOpen) g.mapOpen = !g.mapOpen;
       // ESC pauses whether or not the device is up; it also puts the device away on the way
       if(p->in.pressed[KEY_ESC]) g.mapOpen = false;
       if(g.noteOpen){
@@ -8332,7 +8460,7 @@ int gameRun(Platform* p, int argc, char** argv){
       }
       g.updatePlayer((float)p->dt);
       g.updateGame((float)p->dt);
-      if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE)) g.state = 2;
+      if(g.aPressed(A_PAUSE)) g.state = 2;
       }
     } else if(g.state == 12){
       // the cutscene: any key, any mouse button or ESC skips it and drops into the maze
@@ -8342,7 +8470,7 @@ int gameRun(Platform* p, int argc, char** argv){
       if(anyKey || anyMouse) g.intro.skip();
       g.updateCutscene((float)p->dt);
     } else if(g.state == 2){
-      if(g.st.pressed(p->in.pressed, p->in.mousePressed, A_PAUSE)) g.state = 1;
+      if(g.aPressed(A_PAUSE)) g.state = 1;
       else {
         if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.pauseSel = (g.pauseSel + 1) % 4;
         if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.pauseSel = (g.pauseSel + 3) % 4;
