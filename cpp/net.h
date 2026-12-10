@@ -9,6 +9,7 @@
 // the loop. That is what keeps a slow or stalled client from costing the host a frame.
 #pragma once
 #include <cstdio>
+#include <cstdarg>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -325,6 +326,39 @@ static void netSetNoDelay(net_sock s){
   setsockopt(s, NET_IPPROTO_TCP, NET_TCP_NODELAY, (const char*)&on, sizeof on);
 }
 
+// ---------------------------------------------------------------- server-side log
+// HTTP header names are case-insensitive and a proxy is free to lower-case them (HTTP/2 requires it),
+// so matching the exact case can reject a request that our own client sends correctly. That is the
+// difference between the request the game sends and the request cloudflared forwards.
+static std::string netLower(std::string s){
+  for(size_t i = 0; i < s.size(); i++){ char c = s[i]; if(c >= 'A' && c <= 'Z') s[i] = (char)(c - 'A' + 'a'); }
+  return s;
+}
+static size_t netFindCI(const std::string& hay, const char* needleLower){ return netLower(hay).find(needleLower); }
+
+// anything that would break the one-line log format becomes visible instead of raw
+static std::string netShow(const std::string& v, size_t maxLen){
+  std::string o;
+  for(size_t i = 0; i < v.size() && i < maxLen; i++){
+    char c = v[i];
+    if(c == '\r'){ o += "\\r"; continue; }
+    if(c == '\n'){ o += "\\n"; continue; }
+    if(c == '"'){ o += "'"; continue; }
+    if((unsigned char)c < 32 || (unsigned char)c > 126){ o += '?'; continue; }
+    o += c;
+  }
+  return o;
+}
+
+// the host has no console when tunnel.bat starts it, so its side of the story goes to a file too
+static void netSrvLog(const char* fmt, ...){
+  char line[2048];
+  va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof line, fmt, ap); va_end(ap);
+  fprintf(stderr, "SRV %s\n", line);
+  FILE* f = fopen("hostlog.txt", "a");
+  if(f){ fprintf(f, "SRV %s\n", line); fclose(f); }
+}
+
 // ---------------------------------------------------------------- server
 struct NetServer {
   static const int MAX_CLIENTS = 4;         // the MVP is two, the ceiling is four
@@ -345,6 +379,11 @@ struct NetServer {
     unsigned long long rxBytes = 0, txBytes = 0, droppedOut = 0, droppedIn = 0;
     double connectedAt = 0;
     std::string peer = "-";
+    // diagnostics: what arrived, when, and why the connection ended
+    int readCount = 0;
+    bool answered = false;                  // did we ever send the 101 back?
+    std::string headSeen;                   // the first 400 bytes of the request, for the close line
+    std::string closeReason = "unknown";
   };
 
   net_sock lfd = NET_BAD;
@@ -365,10 +404,11 @@ struct NetServer {
     NetAddr a;
     // cloudflared connects over loopback; anyInterface is for the two-machine test
     netFillAddr(a, anyInterface ? NET_INADDR_ANY : 0x7F000001u, p);
-    if(bind(lfd, NET_CAST_ADDR(&a), (int)sizeof a) != 0){ netCloseSock(lfd); lfd = NET_BAD; return false; }
-    if(::listen(lfd, 8) != 0){ netCloseSock(lfd); lfd = NET_BAD; return false; }
-    if(!netSetNonBlocking(lfd)){ netCloseSock(lfd); lfd = NET_BAD; return false; }
+    if(bind(lfd, NET_CAST_ADDR(&a), (int)sizeof a) != 0){ netCloseSock(lfd); lfd = NET_BAD; netSrvLog("listen port=%d FAILED to bind", p); return false; }
+    if(::listen(lfd, 8) != 0){ netCloseSock(lfd); lfd = NET_BAD; netSrvLog("listen port=%d FAILED to listen", p); return false; }
+    if(!netSetNonBlocking(lfd)){ netCloseSock(lfd); lfd = NET_BAD; netSrvLog("listen port=%d FAILED to set non-blocking", p); return false; }
     port = p;
+    netSrvLog("listen port=%d bound to %s", p, anyInterface ? "0.0.0.0 (every interface)" : "127.0.0.1 (loopback only)");
     return true;
   }
 
@@ -408,11 +448,21 @@ struct NetServer {
     if(idx < 0 || idx >= (int)conns.size()) return;
     netCloseSock(conns[idx].fd);
     conns[idx].dead = true;
+    conns[idx].closeReason = "kicked by the game";
   }
 
   // one pass per frame: accept, read, parse, flush
+  double lastPollAt = 0.0;                  // when the previous poll ran, for the stall check
+
   void poll(){
     double t0 = netNow();
+    // a connection that arrives while the loop is stalled waits for the next frame. If that stall is
+    // long enough for cloudflared to give up, this line is the only place it shows.
+    if(lastPollAt > 0.0){
+      double gap = (t0 - lastPollAt) * 1000.0;
+      if(gap > 250.0) netSrvLog("poll gap=%.1fms at=%.2fs (the host loop stalled; anything arriving in it waited this long)", gap, t0);
+    }
+    lastPollAt = t0;
     if(lfd == NET_BAD) return;
     // accept everything waiting
     for(;;){
@@ -424,8 +474,8 @@ struct NetServer {
       net_sock s = accept(lfd, NET_CAST_ADDR_MUT(&ra), (socklen_t*)&rl);
 #endif
       if(s == NET_BAD) break;
-      if((int)conns.size() >= MAX_CLIENTS){ netCloseSock(s); continue; }
-      if(!netSetNonBlocking(s)){ netCloseSock(s); continue; }
+      if((int)conns.size() >= MAX_CLIENTS){ netCloseSock(s); netSrvLog("accept refused: MAX_CLIENTS=%d already open", MAX_CLIENTS); continue; }
+      if(!netSetNonBlocking(s)){ netCloseSock(s); netSrvLog("accept failed: could not set the socket non-blocking"); continue; }
       netSetNoDelay(s);
       Conn c;
       c.fd = s;
@@ -435,6 +485,7 @@ struct NetServer {
       char ip[32];
       snprintf(ip, sizeof ip, "%u.%u.%u.%u", (unsigned)b[0], (unsigned)b[1], (unsigned)b[2], (unsigned)b[3]);
       c.peer = std::string(ip) + ":" + std::to_string((int)netSwap16(ra.port));
+      netSrvLog("accept id=%d peer=%s open=%d at=%.2fs", c.id, c.peer.c_str(), (int)conns.size() + 1, c.connectedAt);
       conns.push_back(std::move(c));
       accepted++;
     }
@@ -449,11 +500,20 @@ struct NetServer {
           c.rxBytes += (unsigned long long)n;
           if(!c.hs) c.req.append((const char*)buf, (size_t)n);
           else c.in.insert(c.in.end(), buf, buf + n);
+          // every read of the handshake, and the first read after it: enough to see a split request,
+          // a late request, or a request shaped differently from the one our own client sends
+          if(c.readCount == 0 || !c.hs){
+            if(c.headSeen.empty()) c.headSeen = c.req.substr(0, 400);
+            netSrvLog("read id=%d n=%d after=%.1fms hs=%d reqSoFar=%d bytes=\"%s\"",
+                      c.id, n, (netNow() - c.connectedAt) * 1000.0, (int)c.hs, (int)c.req.size(),
+                      netShow(std::string((const char*)buf, (size_t)(n < 240 ? n : 240)), 240).c_str());
+          }
+          c.readCount++;
           if(n < (int)sizeof buf) break;                 // drained for now
           continue;
         }
-        if(n == 0){ c.dead = true; break; }              // peer closed
-        if(!netWouldBlock()) c.dead = true;
+        if(n == 0){ c.dead = true; c.closeReason = "peer closed (recv returned 0)"; break; }
+        if(!netWouldBlock()){ c.dead = true; c.closeReason = "recv error"; }
         break;
       }
       if(c.dead) continue;
@@ -461,18 +521,22 @@ struct NetServer {
       if(!c.hs){
         size_t end = c.req.find("\r\n\r\n");
         if(end == std::string::npos){
-          if(c.req.size() > 8192) c.dead = true;         // not an HTTP upgrade
+          if(c.req.size() > 8192){ c.dead = true; c.closeReason = "request over 8192 bytes without a blank line"; }
           continue;
         }
         std::string key;
-        size_t kp = c.req.find("Sec-WebSocket-Key:");
+        size_t kp = netFindCI(c.req, "sec-websocket-key:");     // proxies may lower-case header names
         if(kp != std::string::npos){
           size_t s0 = kp + 18;
           while(s0 < c.req.size() && (c.req[s0] == ' ' || c.req[s0] == '\t')) s0++;
           size_t e0 = c.req.find("\r\n", s0);
           if(e0 != std::string::npos) key = c.req.substr(s0, e0 - s0);
         }
-        if(key.empty() || c.req.find("Upgrade:") == std::string::npos){ c.dead = true; continue; }
+        if(key.empty() || netFindCI(c.req, "upgrade:") == std::string::npos){
+          c.dead = true;
+          c.closeReason = key.empty() ? "no sec-websocket-key header" : "no upgrade header";
+          continue;
+        }
         std::string resp =
           "HTTP/1.1 101 Switching Protocols\r\n"
           "Upgrade: websocket\r\n"
@@ -484,6 +548,8 @@ struct NetServer {
         c.outq.push_back(std::move(f));
         c.req.clear();
         c.hs = true;
+        c.answered = true;
+        netSrvLog("answered id=%d 101 after=%.1fms", c.id, (netNow() - c.connectedAt) * 1000.0);
         continue;
       }
       // frames
@@ -491,10 +557,10 @@ struct NetServer {
       for(;;){
         NetFrame fr;
         int used = netParseFrame(c.in, fr);
-        if(used < 0){ c.dead = true; break; }
+        if(used < 0){ c.dead = true; c.closeReason = "bad frame"; break; }
         if(used == 0) break;
         c.in.erase(c.in.begin(), c.in.begin() + used);
-        if(fr.opcode == 0x8){ c.dead = true; break; }               // close
+        if(fr.opcode == 0x8){ c.dead = true; c.closeReason = "client sent a close frame"; break; }
         if(fr.opcode == 0x9){                                       // ping -> pong
           std::vector<unsigned char> f;
           netEncode(f, fr.payload.data(), fr.payload.size(), 0xA, false);
@@ -532,14 +598,22 @@ struct NetServer {
           continue;
         }
         if(n == 0) break;
-        if(!netWouldBlock()){ c.dead = true; }
+        if(!netWouldBlock()){ c.dead = true; c.closeReason = "send failed"; }
         break;
       }
     }
     // sweep the dead
     for(size_t i = conns.size(); i-- > 0;){
       if(conns[i].dead){
-        netCloseSock(conns[i].fd);
+        Conn& c = conns[i];
+        netSrvLog("close id=%d reason=%s answered=%d after=%.1fms reads=%d rx=%llu tx=%llu",
+                  c.id, c.closeReason.c_str(), (int)c.answered, (netNow() - c.connectedAt) * 1000.0,
+                  c.readCount, c.rxBytes, c.txBytes);
+        if(!c.answered)
+          netSrvLog("closed-unanswered id=%d peer=%s after=%.1fms the request was \"%s\"",
+                    c.id, c.peer.c_str(), (netNow() - c.connectedAt) * 1000.0,
+                    netShow(c.headSeen, 400).c_str());
+        netCloseSock(c.fd);
         conns.erase(conns.begin() + (long)i);
       }
     }

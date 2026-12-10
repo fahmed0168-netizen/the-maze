@@ -6,6 +6,7 @@ set ROOM=MAZE
 
 if not exist cloudflared.exe goto nocloudflared
 if exist selftest.txt del selftest.txt
+if exist hostlog.txt del hostlog.txt
 
 echo MAZEBOUND - play over the internet
 echo.
@@ -79,7 +80,14 @@ echo.
 echo  TUNNEL FAILED - the tunnel came up but the game could not reach it.
 echo  TUNNEL FAILED - see selftest.txt>> selftest.txt
 echo.
+echo  What the game's own server logged - every accept, the bytes of every handshake read, and
+echo  the reason every connection closed:
+echo.
+type hostlog.txt 2>nul
+echo.
 echo  What cloudflared itself said about reaching this game (its own log):
+echo --- host log --->> selftest.txt
+type hostlog.txt >> selftest.txt 2>nul
 echo --- cloudflared log --->> selftest.txt
 findstr /i /c:"ERR" /c:"error" /c:"Unable to reach" /c:"dial" /c:"refused" /c:"502" cf.log >> selftest.txt
 findstr /i /c:"ERR" /c:"error" /c:"Unable to reach" /c:"dial" /c:"refused" cf.log
