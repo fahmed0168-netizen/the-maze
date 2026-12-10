@@ -2671,7 +2671,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glBindTexture(GL_TEXTURE_2D, mi == 0 ? hunterTex : whiteTex);
       glUniform1f(glGetUniformLocation(propProg, "uVC"), mi == 0 ? 0.0f : 1.0f);
       glBindVertexArray(sk->vao);
-      glDrawElements(GL_TRIANGLES, sk->indexCount, GL_UNSIGNED_INT, (void*)0);
+      glDrawElements(GL_TRIANGLES, sk->indexCount, sk->idx16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, (void*)0);
       glBindVertexArray(cubeVao);
       glUniform1f(glGetUniformLocation(propProg, "uVC"), 0.0f);
       glBindTexture(GL_TEXTURE_2D, wallTex);

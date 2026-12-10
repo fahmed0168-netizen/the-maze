@@ -29,7 +29,7 @@
 #include <unistd.h>
 
 #ifndef MAZE_MOBILE_VERSION
-#define MAZE_MOBILE_VERSION "3.19.31-mobile-7"
+#define MAZE_MOBILE_VERSION "3.19.31-mobile-8"
 #endif
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "MAZEBOUND", __VA_ARGS__)
@@ -339,11 +339,13 @@ struct AndroidPlatform : Platform {
 
   // Android reports touches in pixels with the origin at the top left, which is what the game expects.
   void handleTouch(int32_t action, int32_t pointerIndex, float x, float y, int32_t pointerId){
+    // the game hit-tests its UI against this, so it has to follow the finger
+    in.mx = x; in.my = y;
     const float halfW = (float)width * 0.45f;
     int32_t a = action & AMOTION_EVENT_ACTION_MASK;
     if(a == AMOTION_EVENT_ACTION_DOWN || a == AMOTION_EVENT_ACTION_POINTER_DOWN){
       if(x < halfW && stickId < 0){ stickId = pointerId; stickX = x; stickY = y; }
-      else if(lookId < 0){ lookId = pointerId; lookLX = x; lookLY = y; }
+      else if(lookId < 0){ lookId = pointerId; lookLX = x; lookLY = y; in.mouse[0] = true; }
     } else if(a == AMOTION_EVENT_ACTION_MOVE){
       if(pointerId == stickId){
         float dx = (x - stickX) / (halfW * 0.6f);
@@ -367,7 +369,8 @@ struct AndroidPlatform : Platform {
         in.down['W'] = in.down['S'] = in.down['A'] = in.down['D'] = false;
       } else if(pointerId == lookId){
         // a tap that did not drag is a use/interact press
-        if(a != AMOTION_EVENT_ACTION_CANCEL){ in.mousePressed[0] = true; in.mouse[0] = true; }
+        in.mouse[0] = false;
+        if(a != AMOTION_EVENT_ACTION_CANCEL) in.mousePressed[0] = true;
         lookId = -1;
       }
     }
@@ -410,6 +413,17 @@ struct AndroidPlatform : Platform {
   void beginFrame() override {
     in.newFrame();
     pumpEvents();
+    // the surface can change size under us - the launcher settles into landscape after the window is
+    // created - and the game lays its whole UI out from width/height every frame
+    if(surf != EGL_NO_SURFACE){
+      EGLint sw = 0, sh = 0;
+      if(eglQuerySurface(dpy, surf, EGL_WIDTH, &sw) == EGL_TRUE && eglQuerySurface(dpy, surf, EGL_HEIGHT, &sh) == EGL_TRUE){
+        if(sw > 0 && sh > 0 && (sw != width || sh != height)){
+          width = sw; height = sh;
+          logLine("surface resized to %dx%d", width, height);
+        }
+      }
+    }
     struct timeval tv; gettimeofday(&tv, nullptr);
     double now = (double)tv.tv_sec + (double)tv.tv_usec * 1e-6;
     dt = now - lastT;
@@ -437,6 +451,11 @@ struct AndroidPlatform : Platform {
 };
 
 AndroidPlatform* g_platform = nullptr;
+
+int32_t onInputEventThunk(android_app* app, AInputEvent* e){
+  (void)app;
+  return g_platform ? g_platform->onInput(e) : 0;
+}
 
 void onAppCmd(android_app* app, int32_t cmd){
   switch(cmd){
@@ -469,6 +488,7 @@ void android_main(struct android_app* app){
   plat.app = app;
   g_vm = app->activity->vm;
   app->onAppCmd = onAppCmd;
+  app->onInputEvent = onInputEventThunk;
 
   // the log sits next to the app's data; he can send this file
   // externalDataPath is Android/data/<package>/files, which a file manager can reach without root

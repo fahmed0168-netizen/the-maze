@@ -1,7 +1,6 @@
 // See gles2_gl.h. This file patches glad's function pointers after the ES 2.0 context is current, so
 // every call site in game.cpp keeps working as it does on desktop.
 #include <glad/gl.h>
-#include <EGL/egl.h>
 #include <dlfcn.h>
 #include <cstdio>
 #include <cstdlib>
@@ -233,7 +232,13 @@ static void shimTexImage2D(GLenum target, GLint level, GLint internalformat, GLs
   if(getenv("MAZE_GLES2_TRACE")) fprintf(stderr, "gles2: texImage2D internal=0x%x %dx%d fmt=0x%x\n", (unsigned)internalformat, (int)w, (int)h, (unsigned)format);
   if(internalformat == GL_RGBA8) internalformat = GL_RGBA;
   else if(internalformat == GL_RGB8) internalformat = GL_RGB;
-  else if(internalformat == GL_R8) internalformat = 0x1909;   // GL_LUMINANCE, not in the 3.3 core headers
+  else if(internalformat == GL_R8){
+    // single-channel textures (the font atlas) do not exist in ES 2.0. LUMINANCE is the stand-in, and
+    // the pixel format has to move with it: internal LUMINANCE with format RED is rejected outright,
+    // which left the glyph texture incomplete and every letter black.
+    internalformat = 0x1909;                       // GL_LUMINANCE
+    if(format == 0x1903) format = 0x1909;          // GL_RED -> GL_LUMINANCE
+  }
   realTexImage2D(target, level, internalformat, w, h, border, format, type, data);
 }
 static void shimRbStorage(GLenum target, GLenum fmt, GLsizei w, GLsizei h){
@@ -260,11 +265,17 @@ static const struct { const char* name; void** slot; } kGL3[] = {
 #undef X
 
 static void* g_glLib = nullptr;
+typedef void* (*EglGetProcFn)(const char*);
+static EglGetProcFn g_eglGetProc = nullptr;
 void* mazeGLES2DriverSym(const char* name){
   if(!name) return nullptr;
   if(!g_glLib) g_glLib = dlopen("libGLESv2.so", RTLD_NOW | RTLD_GLOBAL);
   void* p = g_glLib ? dlsym(g_glLib, name) : nullptr;
-  if(!p) p = (void*)eglGetProcAddress(name);
+  if(!p){
+    // eglGetProcAddress is the route for extensions; looked up through dlsym so this file needs no EGL header
+    if(!g_eglGetProc) g_eglGetProc = (EglGetProcFn)dlsym(RTLD_DEFAULT, "eglGetProcAddress");
+    if(g_eglGetProc) p = g_eglGetProc(name);
+  }
   if(!p) p = dlsym(RTLD_DEFAULT, name);
   return p;
 }

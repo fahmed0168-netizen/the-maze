@@ -25,6 +25,7 @@ struct SkelModel {
   std::vector<unsigned char> jw;   // vertCount * 8: 4 joint indices then 4 weights (0..255)
   std::vector<unsigned int> vidx;
   GLuint vao = 0, vbo = 0, ibo = 0;
+  bool idx16 = false;              // ES 2.0 without OES_element_index_uint uploads 16-bit indices
   float height = 1.0f, minY = 0.0f;
   int lastAnim = -1, lastFrame = -1;
 
@@ -123,7 +124,26 @@ static bool skelLoad(const std::string& path, SkelModel& m){
   glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
   glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(m.buf.size() * sizeof(float)), m.buf.data(), GL_DYNAMIC_DRAW);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+#ifdef MAZE_GLES2
+  // ES 2.0 only allows 32-bit indices through OES_element_index_uint, and Mali-400 does not have it:
+  // a 32-bit draw is rejected outright and the model simply never appears. Small enough meshes go up
+  // as 16-bit instead.
+  {
+    unsigned int maxIdx = 0;
+    for(size_t i = 0; i < m.vidx.size(); i++) if(m.vidx[i] > maxIdx) maxIdx = m.vidx[i];
+    if(maxIdx < 65535u){
+      std::vector<unsigned short> i16(m.vidx.size());
+      for(size_t i = 0; i < m.vidx.size(); i++) i16[i] = (unsigned short)m.vidx[i];
+      glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(i16.size() * sizeof(unsigned short)), i16.data(), GL_STATIC_DRAW);
+      m.idx16 = true;
+    } else {
+      fprintf(stderr, "[skel] mesh needs 32-bit indices (%u) and this ES 2.0 driver may refuse them\n", maxIdx);
+      glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(m.vidx.size() * sizeof(unsigned int)), m.vidx.data(), GL_STATIC_DRAW);
+    }
+  }
+#else
   glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(m.vidx.size() * sizeof(unsigned int)), m.vidx.data(), GL_STATIC_DRAW);
+#endif
   glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 11 * sizeof(float), (void*)0);
   glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 11 * sizeof(float), (void*)(3 * sizeof(float)));
   glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 11 * sizeof(float), (void*)(6 * sizeof(float)));
