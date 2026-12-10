@@ -29,7 +29,7 @@
 #include <unistd.h>
 
 #ifndef MAZE_MOBILE_VERSION
-#define MAZE_MOBILE_VERSION "3.19.31-mobile-6"
+#define MAZE_MOBILE_VERSION "3.19.31-mobile-7"
 #endif
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "MAZEBOUND", __VA_ARGS__)
@@ -324,9 +324,7 @@ struct AndroidPlatform : Platform {
   // handed glad the raw pointer and never went through mazeGLES2Resolve, so glGenVertexArrays was a
   // null pointer on the phone and the game died on its first buffer setup.
   void* glProc(const char* name) override {
-    void* p = (void*)eglGetProcAddress(name);
-    if(!p) p = dlsym(RTLD_DEFAULT, name);
-    return (void*)mazeGLES2Resolve(name, (GLADapiproc)p);
+    return (void*)mazeGLES2Resolve(name, (GLADapiproc)mazeGLES2DriverSym(name));
   }
 
   void pumpEvents(){
@@ -545,6 +543,15 @@ void android_main(struct android_app* app){
       if(app->destroyRequested) return;
     }
   }
+  // glad loads only the GL version it parsed from the version string. "OpenGL ES 2.0" means it skips
+  // everything from GL 3.0 up, and the framebuffer objects sit in that range even though ES 2.0 has
+  // them. Fill those slots before anything asks for them.
+  {
+    char missing[512];
+    int filled = mazeGLES2FillMissing(missing, sizeof missing);
+    logLine("entry points filled from the driver: %d, still missing: %s", filled, missing[0] ? missing : "none");
+  }
+
   // Every entry point the game actually calls has to be non-null. A null one is a segfault with no
   // message, so it is checked here where the log can still say which call is missing.
   {
@@ -561,7 +568,12 @@ void android_main(struct android_app* app){
     NEED(glFramebufferTexture2D) NEED(glGenRenderbuffers) NEED(glBindRenderbuffer)
     NEED(glRenderbufferStorage) NEED(glFramebufferRenderbuffer) NEED(glCheckFramebufferStatus)
     NEED(glClear) NEED(glClearColor) NEED(glViewport) NEED(glEnable) NEED(glDisable)
-    NEED(glDepthFunc) NEED(glBlendFunc) NEED(glCullFace) NEED(glGetError)
+    NEED(glDepthFunc) NEED(glBlendFunc) NEED(glBlendFuncSeparate) NEED(glCullFace) NEED(glGetError)
+    NEED(glGenerateMipmap) NEED(glScissor) NEED(glPixelStorei) NEED(glReadPixels) NEED(glDepthMask)
+    NEED(glDeleteTextures) NEED(glDeleteBuffers) NEED(glDeleteProgram) NEED(glDeleteShader)
+    NEED(glGetShaderiv) NEED(glGetProgramiv) NEED(glGetShaderInfoLog) NEED(glGetProgramInfoLog)
+    NEED(glGetAttachedShaders) NEED(glGetIntegerv) NEED(glGetString) NEED(glUniformMatrix3fv)
+    NEED(glUniform3fv) NEED(glUniform2fv) NEED(glDrawElements) NEED(glDisableVertexAttribArray)
 #undef NEED
     logLine("entry point check: %d missing", missing);
     if(missing > 0){
@@ -579,6 +591,11 @@ void android_main(struct android_app* app){
     }
   }
   logLine("GL %s | %s", (const char*)glGetString(GL_VERSION), (const char*)glGetString(GL_RENDERER));
+  {
+    // the skinned hunter draws with 32-bit indices, which ES 2.0 only allows as an extension
+    const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+    logLine("OES_element_index_uint %s", (ext && strstr(ext, "GL_OES_element_index_uint")) ? "present" : "MISSING");
+  }
   logLine("RUNNING");
   int rc = gameRun(&plat, 0, nullptr);
   logLine("EXIT %d", rc);

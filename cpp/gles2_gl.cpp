@@ -1,6 +1,8 @@
 // See gles2_gl.h. This file patches glad's function pointers after the ES 2.0 context is current, so
 // every call site in game.cpp keeps working as it does on desktop.
 #include <glad/gl.h>
+#include <EGL/egl.h>
+#include <dlfcn.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -245,6 +247,48 @@ static void shimRbStorageMs(GLenum target, GLsizei samples, GLenum fmt, GLsizei 
 }
 static void shimBlit(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum){ /* no MSAA path on ES 2.0 */ }
 static void shimReadBuffer(GLenum){}
+
+// ---------------------------------------------------------------- filling what glad skips
+// glad only loads the GL version it parsed out of glGetString(GL_VERSION). A phone says
+// "OpenGL ES 2.0", so every 3.0-and-up slot stays null - and the framebuffer objects live in that
+// range even though they are core in ES 2.0. Those slots are filled here from the driver, with the
+// ES 2.0 shims taking the calls ES 2.0 genuinely does not have (VAO, blit, multisample storage).
+#define X(fn) { #fn, (void**)&glad_##fn },
+static const struct { const char* name; void** slot; } kGL3[] = {
+#include "gles2_gl3_list.h"
+};
+#undef X
+
+static void* g_glLib = nullptr;
+void* mazeGLES2DriverSym(const char* name){
+  if(!name) return nullptr;
+  if(!g_glLib) g_glLib = dlopen("libGLESv2.so", RTLD_NOW | RTLD_GLOBAL);
+  void* p = g_glLib ? dlsym(g_glLib, name) : nullptr;
+  if(!p) p = (void*)eglGetProcAddress(name);
+  if(!p) p = dlsym(RTLD_DEFAULT, name);
+  return p;
+}
+
+int mazeGLES2FillMissing(char* missingOut, unsigned long cap){
+  if(missingOut && cap) missingOut[0] = 0;
+  unsigned long used = 0;
+  int filled = 0;
+  for(size_t i = 0; i < sizeof(kGL3) / sizeof(kGL3[0]); i++){
+    const char* n = kGL3[i].name;
+    void** slot = kGL3[i].slot;
+    if(!slot || *slot) continue;
+    void* p = (void*)mazeGLES2Resolve(n, (GLADapiproc)mazeGLES2DriverSym(n));
+    if(p){ *slot = p; filled++; continue; }
+    if(missingOut && used + strlen(n) + 2 < cap){
+      if(used) missingOut[used++] = ' ';
+      size_t l = strlen(n);
+      memcpy(missingOut + used, n, l);
+      used += l;
+      missingOut[used] = 0;
+    }
+  }
+  return filled;
+}
 
 void mazeGLES2SelfCheck(){
   fprintf(stderr, "gles2: selfcheck shimShaderSource=%p glad=%p shimCreate=%p gladCreate=%p\n",
