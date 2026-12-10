@@ -11,7 +11,25 @@ echo MAZEBOUND - play over the internet
 echo.
 echo  1. starting the game as host on this PC...
 start "" MAZEBOUND.exe --net-host %PORT% --room %ROOM%
-timeout /t 4 /nobreak >nul
+
+echo     waiting for the host to listen on port %PORT%...
+set LISTEN=no
+for /l %%i in (1,1,20) do (
+  if "!LISTEN!"=="no" (
+    netstat -ano | findstr /i "LISTENING" | findstr ":%PORT%" >nul 2>&1
+    if errorlevel 1 (
+      timeout /t 1 /nobreak >nul
+    ) else (
+      set LISTEN=yes
+    )
+  )
+)
+if "!LISTEN!"=="yes" (
+  echo     host is listening on port %PORT%
+) else (
+  echo     WARNING: nothing is listening on port %PORT%.
+  echo     The game window may not have opened. The check below will say so.
+)
 
 set ATTEMPT=0
 :attempt
@@ -44,7 +62,9 @@ echo.
 echo     Send that whole line to your friend. They run join.bat and paste it as it is.
 echo.
 echo  4. checking that the tunnel really reaches this PC...
-MAZEBOUND.exe --net-selftest !WSS! --room %ROOM% > nul 2>&1
+echo     (the lines below come from the second copy of the game)
+echo.
+MAZEBOUND.exe --net-selftest !WSS! --net-check-port %PORT% --room %ROOM%
 
 findstr /c:"SELFTEST OK" selftest.txt >nul 2>&1
 if errorlevel 1 goto selftestfailed
@@ -57,8 +77,13 @@ goto playing
 :selftestfailed
 echo.
 echo  TUNNEL FAILED - the tunnel came up but the game could not reach it.
-echo  TUNNEL FAILED - see the line below and selftest.txt>> selftest.txt
+echo  TUNNEL FAILED - see selftest.txt>> selftest.txt
+echo.
+echo  What the edge answered, and what was sent, is in these lines:
+echo.
 type selftest.txt
+echo.
+echo  Send selftest.txt (or a photo of the lines above) and the address line.
 goto playing
 
 :notunnel

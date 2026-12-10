@@ -4001,7 +4001,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.31", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.33", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -5064,6 +5064,29 @@ void Game::drawSettings(){
   ui.flush(p->width, p->height);
 }
 
+// is anything listening on this PC's own port? A tunnel that answers 502 is usually a host that never
+// bound, and that is worth one line in the log instead of a guess.
+static bool netLocalListening(int port){
+  if(port <= 0) return false;
+  if(!netInit()) return false;
+  net_sock fd = socket(NET_AF_INET, NET_SOCK_STREAM, 0);
+  if(fd == NET_BAD) return false;
+  NetAddr a; netFillAddr(a, 0x7F000001u, port);        // 127.0.0.1
+  netSetNonBlocking(fd);
+  bool ok = false;
+  if(::connect(fd, NET_CAST_ADDR(&a), (int)sizeof a) == 0) ok = true;
+  else if(netWouldBlock()){
+    for(int i = 0; i < 30 && !ok; i++){
+      bool bad = false;
+      if(netWritable(fd, bad)){ ok = !bad; break; }
+      struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 10000000;
+      nanosleep(&ts, nullptr);
+    }
+  }
+  netCloseSock(fd);
+  return ok;
+}
+
 int gameRun(Platform* p, int argc, char** argv){
   Game g;
   g.init(p);
@@ -5105,6 +5128,7 @@ int gameRun(Platform* p, int argc, char** argv){
   std::string netConnectTo = "";
   std::string netCaFile = "";      // extra CA file (--net-ca): adds trust, never removes it
   bool netSelftest = false;        // --net-selftest URL: connect, report, one verdict line
+  int netCheckPort = 0;            // --net-check-port N: the local host's port, probed by the selftest
   static NetServer netSrv;                      // one listener for the life of the process
   static bool netOn = false;
   static unsigned long long netMsgsIn = 0, netBytesIn = 0;
@@ -5205,6 +5229,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--net-connect") && i + 1 < argc) netConnectTo = argv[++i];
     else if(!strcmp(argv[i], "--net-ca") && i + 1 < argc) netCaFile = argv[++i];
     else if(!strcmp(argv[i], "--net-selftest") && i + 1 < argc){ netConnectTo = argv[++i]; netSelftest = true; }
+    else if(!strcmp(argv[i], "--net-check-port") && i + 1 < argc) netCheckPort = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--netbench") && i + 1 < argc) netbenchFrames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--controls")) controlsShot = true;
@@ -7032,11 +7057,17 @@ int gameRun(Platform* p, int argc, char** argv){
     for(int k = 0; k < 512; k++) p->in.down[k] = false;
     p->in.down[g.st.keys[A_FWD]] = true;                        // scripted walk so movement shows
     double t0 = netNow();
+    double lastTryT = netNow();
     float lastPX = g.pos.x, lastPZ = g.pos.z;
     int sessFrame = 0;
     while(netNow() - t0 < netSessionSecs){
       if(netOn) netSrv.poll();
       netCli.poll();
+      if(g.netIsClient && g.netWelcomed == 0 && !netCli.open && !netCli.connecting && netNow() - lastTryT > 4.0){
+        lastTryT = netNow();
+        fprintf(stderr, "net: retry connect (%s)\n", netCli.status.c_str());
+        netCli.connectToUrl(netConnectTo.c_str());
+      }
       bool walking = (netWalkSecs <= 0.0) || ((double)sessFrame / 60.0 < netWalkSecs);
       if(walking){ g.yaw += 0.9f / 60.0f; g.aimYaw = g.yaw; }    // sweep the heading so the walk slides along walls
       if(!shot.empty() && !g.remotes.empty()){
@@ -7179,14 +7210,21 @@ int gameRun(Platform* p, int argc, char** argv){
     if(netSelftest){
       // one line that says whether a stranger can reach this host, and why not when they cannot
       bool ok = g.netWelcomed > 0 && g.netSnapsRecv > 0;
+      const bool listening = netLocalListening(netCheckPort);
       fprintf(stderr, "SELFTEST %s url=%s welcomed=%d snaps=%d hash=%016llx tls=%s status=%s\n",
               ok ? "OK" : "FAILED", netConnectTo.c_str(), g.netWelcomed, g.netSnapsRecv,
               (unsigned long long)wh, netCli.tlsInfo.empty() ? "none" : netCli.tlsInfo.c_str(), netCli.status.c_str());
+      if(netCheckPort > 0)
+        fprintf(stderr, "SELFTEST LOCALHOST port=%d listening=%s\n", netCheckPort, listening ? "yes" : "no");
+      fprintf(stderr, "SELFTEST DETAIL %s\n", (netCli.firstDiag.empty() ? netCli.describe() : netCli.firstDiag).c_str());
       FILE* sf = fopen("selftest.txt", "a");
       if(sf){
         fprintf(sf, "SELFTEST %s url=%s welcomed=%d snaps=%d hash=%016llx tls=%s status=%s\n",
                 ok ? "OK" : "FAILED", netConnectTo.c_str(), g.netWelcomed, g.netSnapsRecv,
                 (unsigned long long)wh, netCli.tlsInfo.empty() ? "none" : netCli.tlsInfo.c_str(), netCli.status.c_str());
+        if(netCheckPort > 0)
+          fprintf(sf, "SELFTEST LOCALHOST port=%d listening=%s\n", netCheckPort, listening ? "yes" : "no");
+        fprintf(sf, "SELFTEST DETAIL %s\n", (netCli.firstDiag.empty() ? netCli.describe() : netCli.firstDiag).c_str());
         fclose(sf);
       }
     }

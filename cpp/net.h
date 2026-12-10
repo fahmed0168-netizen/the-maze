@@ -614,6 +614,10 @@ struct NetClient {
   std::vector<unsigned char> outq;
   size_t outOff = 0;
   std::string status = "idle";
+  // why the last link ended, kept even after close() so a failure is never reported as plain "closed"
+  std::string failReason, reqHead, respHead;
+  std::string firstDiag;                 // the first failure of this process, kept across retries
+  int httpCode = 0;
   double rttMs = 0.0;
   unsigned long long rxBytes = 0, txBytes = 0;
 
@@ -668,6 +672,7 @@ struct NetClient {
   bool connectTo(const char* host, int port, bool useTls = false, const char* path = "/"){
     if(!netInit()){ status = "winsock init failed"; return false; }
     close();
+    failReason.clear(); reqHead.clear(); respHead.clear(); httpCode = 0;
     unsigned int ip = 0;
     if(!netResolve(host, ip)){ status = "cannot resolve host"; return false; }
     fd = socket(NET_AF_INET, NET_SOCK_STREAM, 0);
@@ -689,7 +694,9 @@ struct NetClient {
     if(port != (useTls ? 443 : 80)) hostHdr += ":" + std::to_string(port);
     req = std::string("GET ") + (path && *path ? path : "/") + " HTTP/1.1\r\nHost: " + hostHdr +
           "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
-          "Sec-WebSocket-Key: " + netBase64(nonce, 16) + "\r\n\r\n";
+          "Sec-WebSocket-Key: " + netBase64(nonce, 16) + "\r\n"
+          "User-Agent: MAZEBOUND\r\n\r\n";
+    reqHead = req;                       // the selftest prints exactly what went on the wire
     return true;
   }
 
@@ -698,6 +705,16 @@ struct NetClient {
     NetUrl u;
     if(!netParseUrl(url, u)){ status = "bad address"; return false; }
     return connectTo(u.host.c_str(), u.port, u.tls, u.path.c_str());
+  }
+
+  // a failure keeps its reason: close() used to overwrite it with "closed", which is all he ever saw.
+  // Every failing path goes through here now.
+  void failNow(const std::string& why){
+    if(failReason.empty()) failReason = why;
+    close();
+    // the client retries every 4 s, and each retry clears the heads above. Without this, the second
+    // attempt's "connect error" (the edge may answer once and hang up) erases what the first one said.
+    if(firstDiag.empty()) firstDiag = describe();
   }
 
   void close(){
@@ -711,7 +728,7 @@ struct NetClient {
     fd = NET_BAD;
     connecting = hs = open = false;
     in.clear(); frag.clear(); outq.clear(); outOff = 0; inbox.clear(); resp.clear();
-    status = "closed";
+    status = failReason.empty() ? "closed" : failReason;
   }
 
   bool send(const void* p, size_t n){
@@ -734,13 +751,28 @@ struct NetClient {
     return netWouldBlock() ? -2 : -1;
   }
 
+  // one line for the log: what we sent, what came back, and why the link ended
+  std::string describe() const {
+    std::string d = "status=" + status;
+    if(httpCode) d += " http=" + std::to_string(httpCode);
+    auto flatten = [](std::string v){
+      std::string o;
+      for(char ch : v){ if(ch == '\r' || ch == '\n'){ if(!o.empty() && o.back() != ' ') o += ' '; } else o += ch; }
+      while(!o.empty() && o.back() == ' ') o.pop_back();
+      return o;
+    };
+    if(!reqHead.empty()) d += " | sent: " + flatten(reqHead);
+    if(!respHead.empty()) d += " | got: " + flatten(respHead);
+    return d;
+  }
+
   void poll(){
     if(fd == NET_BAD) return;
     unsigned char buf[4096];
     if(connecting){
       bool bad = false;
       if(!netWritable(fd, bad)) return;                 // not done yet, try again next frame
-      if(bad){ failed = true; status = "connect refused"; close(); return; }
+      if(bad){ failed = true; failNow("connect refused"); return; }
       int err = 0;
 #ifdef _WIN32
       int el = (int)sizeof err;
@@ -748,17 +780,17 @@ struct NetClient {
       socklen_t el = sizeof err;
 #endif
       getsockopt(fd, NET_SOL_SOCKET, NET_SO_ERROR, (char*)&err, &el);
-      if(err != 0){ failed = true; status = "connect error"; close(); return; }
+      if(err != 0){ failed = true; failNow("connect error"); return; }
       connecting = false;
       if(tls){ status = "tls handshake"; return; }      // the handshake runs over the next frames
-      if(::send(fd, req.data(), (int)req.size(), 0) < 0 && !netWouldBlock()){ status = "handshake send failed"; close(); return; }
+      if(::send(fd, req.data(), (int)req.size(), 0) < 0 && !netWouldBlock()){ failNow("handshake send failed"); return; }
       status = "handshaking";
       return;
     }
     if(tls && !tlsReady){
       int r = mbedtls_ssl_handshake(&ssl);
       if(r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) return;
-      if(r != 0){ failed = true; status = "tls failed: " + tlsError(r); close(); return; }
+      if(r != 0){ failed = true; failNow("tls failed: " + tlsError(r)); return; }
       tlsReady = true;
       tlsInfo = std::string(mbedtls_ssl_get_version(&ssl)) + " " + mbedtls_ssl_get_ciphersuite(&ssl);
       hsOut = req; hsOff = 0;
@@ -768,7 +800,7 @@ struct NetClient {
       int r = mbedtls_ssl_write(&ssl, (const unsigned char*)hsOut.data() + hsOff, hsOut.size() - hsOff);
       if(r > 0){ txBytes += (unsigned long long)r; hsOff += (size_t)r; }
       else if(r == MBEDTLS_ERR_SSL_WANT_WRITE || r == MBEDTLS_ERR_SSL_WANT_READ) return;
-      else { status = "handshake send failed"; close(); return; }
+      else { failNow("handshake send failed"); return; }
       if(hsOff < hsOut.size()) return;
     }
     for(;;){
@@ -780,14 +812,28 @@ struct NetClient {
         if(n < (int)sizeof buf) break;
         continue;
       }
-      if(n == 0){ status = "peer closed"; close(); return; }
+      if(n == 0){ failNow("peer closed"); return; }
       if(n == -2) break;
-      status = "recv error"; close(); return;
+      failNow("recv error"); return;
     }
     if(!hs){
       size_t end = resp.find("\r\n\r\n");
       if(end == std::string::npos) return;
-      if(resp.find("101") == std::string::npos){ status = "handshake refused"; close(); return; }
+      // parse the status line properly. The old test was a substring search for "101" over the whole
+      // response, which both missed nothing and told us nothing: a 400 or a 502 came back as "closed".
+      int code = 0;
+      if(resp.compare(0, 5, "HTTP/") == 0){
+        size_t sp = resp.find(' ');
+        if(sp != std::string::npos) code = std::atoi(resp.c_str() + sp + 1);
+      }
+      httpCode = code;
+      // keep the head whatever the code: if the edge says 101 and then drops us, that head is the only
+      // evidence we get, and "server closed" with no head is what the last build could not explain.
+      respHead = resp.substr(0, std::min<size_t>(resp.size(), 900));   // status line, headers, body start
+      if(code != 101){
+        failNow("handshake refused, the edge said " + std::to_string(code));
+        return;
+      }
       hs = open = true;
       status = "open";
       return;
@@ -796,10 +842,10 @@ struct NetClient {
     for(;;){
       NetFrame fr;
       int used = netParseFrame(in, fr);
-      if(used < 0){ status = "protocol error"; close(); return; }
+      if(used < 0){ failNow("protocol error"); return; }
       if(used == 0) break;
       in.erase(in.begin(), in.begin() + used);
-      if(fr.opcode == 0x8){ status = "server closed"; close(); return; }
+      if(fr.opcode == 0x8){ failNow("server closed"); return; }
       if(fr.opcode == 0x9){
         netEncode(outq, fr.payload.data(), fr.payload.size(), 0xA, true);
         continue;
@@ -817,12 +863,12 @@ struct NetClient {
         int r = mbedtls_ssl_write(&ssl, outq.data() + outOff, left);
         if(r > 0) n = r;
         else if(r == MBEDTLS_ERR_SSL_WANT_WRITE || r == MBEDTLS_ERR_SSL_WANT_READ) n = 0;
-        else { status = "send error"; close(); return; }
+        else { failNow("send error"); return; }
       } else {
         n = (int)::send(fd, (const char*)outq.data() + outOff, (int)left, 0);
         if(n < 0){
           if(netWouldBlock()) n = 0;
-          else { status = "send error"; close(); return; }
+          else { failNow("send error"); return; }
         }
       }
       if(n > 0){
