@@ -3865,13 +3865,11 @@ void Game::drawOnline(float W, float H){
         if(i == 0){ state = 21; onlineMsg.clear(); tunnelTries = 0; tunnelStart(); }
 #endif
         else if(i == 1){
-          state = 22; joinAddr.clear(); onlineMsg = "TYPE OR PASTE THE ADDRESS YOUR FRIEND SENT YOU.";
+          state = 22; joinAddr.clear();
 #ifdef MAZE_GLES2
-          char cb[512];
-          if(p->clipboardText(cb, sizeof cb)){
-            std::string got = netAddrFromText(cb);
-            if(!got.empty()){ joinAddr = got; onlineMsg = "TAKEN FROM YOUR CLIPBOARD. PRESS CONNECT."; }
-          }
+          onlineMsg = "PRESS PASTE FROM CLIPBOARD, THEN CONNECT.";
+#else
+          onlineMsg = "TYPE OR PASTE THE ADDRESS YOUR FRIEND SENT YOU.";
 #endif
         }
         else state = 0;

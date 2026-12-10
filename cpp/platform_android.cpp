@@ -31,7 +31,7 @@
 #include <unistd.h>
 
 #ifndef MAZE_MOBILE_VERSION
-#define MAZE_MOBILE_VERSION "3.19.46-mobile-13"
+#define MAZE_MOBILE_VERSION "3.19.46-mobile-14"
 #endif
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "MAZEBOUND", __VA_ARGS__)
@@ -85,7 +85,11 @@ void logLine(const char* fmt, ...){
     struct timeval tv; gettimeofday(&tv, nullptr);
     char line[1200];
     int n = snprintf(line, sizeof line, "[%ld.%03ld] %s\n", (long)tv.tv_sec, (long)(tv.tv_usec / 1000), buf);
-    if(n > 0) { ssize_t w = write(g_logFd, line, (size_t)n); (void)w; }
+    if(n > 0){
+      ssize_t w = write(g_logFd, line, (size_t)n);
+      (void)w;
+      fsync(g_logFd);            // on the disk before the next line, so a crash cannot swallow the last one
+    }
   }
 }
 
@@ -648,39 +652,49 @@ struct AndroidPlatform : Platform {
     fclose(f);
   }
 
-  // The phone has no keyboard for the JOIN field, so the address comes off the clipboard. Java
-  // owns the clipboard API; this asks it on the UI thread and waits for the answer.
+  // The phone has no keyboard for the JOIN field, so the address comes off the clipboard. Java owns
+  // the clipboard API. Two rules here, both learned the hard way: never use FindClass on this thread
+  // (it can fail and leave a pending exception, and a pending exception kills the process on the next
+  // JNI call), and always clear anything the JVM raised before returning to the game.
   bool clipboardText(char* out, int cap) override {
     if(out && cap > 0) out[0] = 0;
     if(!g_vm || !out || cap <= 0) return false;
+    if(!app || !app->activity || !app->activity->clazz){ logLine("clipboard: no activity object"); return false; }
+    logLine("clipboard: asking java");
     JNIEnv* env = nullptr;
     bool attached = false;
     if(g_vm->GetEnv((void**)&env, JNI_VERSION_1_6) != JNI_OK){
-      if(g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
+      if(g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK){ logLine("clipboard: could not attach"); return false; }
       attached = true;
     }
     bool got = false;
-    jclass cls = env->FindClass("net/fahmed/mazebound/MazeActivity");
+    jclass cls = env->GetObjectClass(app->activity->clazz);   // the running activity's own class
     if(cls){
       jmethodID mid = env->GetStaticMethodID(cls, "clipboard", "()Ljava/lang/String;");
+      if(!mid && env->ExceptionCheck()) env->ExceptionClear();
       if(mid){
         jstring js = (jstring)env->CallStaticObjectMethod(cls, mid);
-        if(env->ExceptionCheck()) env->ExceptionClear();
-        if(js){
+        if(env->ExceptionCheck()){
+          env->ExceptionClear();
+          logLine("clipboard: java raised an exception");
+        } else if(js){
           const char* c = env->GetStringUTFChars(js, nullptr);
           if(c){
             snprintf(out, (size_t)cap, "%s", c);
             env->ReleaseStringUTFChars(js, c);
             got = out[0] != 0;
-          }
+          } else if(env->ExceptionCheck()) env->ExceptionClear();
           env->DeleteLocalRef(js);
         }
       }
+      env->DeleteLocalRef(cls);
     }
+    if(env->ExceptionCheck()) env->ExceptionClear();
     if(attached) g_vm->DetachCurrentThread();
     logLine("clipboard: %s", got ? "read ok" : "nothing to read");
     return got;
   }
+
   const char* assetRoot() override { return root.c_str(); }
 };
 
