@@ -406,7 +406,7 @@ static const char* WORLD_FS =
   "uniform float uBright;\n"
   // a small fill that follows the other player: one character, so the cost is one distance test.
   // Zero gain everywhere else, so nothing else in the world changes.
-  "uniform vec3 uFillPos; uniform float uFillGain, uFillRadius;\n"
+  "uniform vec3 uFillPos; uniform float uFillGain, uFillRadius, uCap;\n"
   "out vec4 FragColor;\n"
   "void main(){\n"
   "  vec3 N=normalize(vNrm);\n"
@@ -423,12 +423,18 @@ static const char* WORLD_FS =
   "  float pool=1.0/(1.0+2.30*dc*dc);\n"
   // the ultra flash is a light at the camera: it throws the room up, then falls off with distance
   "  float fl=uFlashAmt*(1.0/(1.0+0.09*dc*dc))*max(dot(N,normalize(uCam-vWorld)),0.15);\n"
-  "  float fd=length(vWorld-uFillPos); float fa=clamp(1.0-fd/uFillRadius,0.0,1.0); fa=fa*fa;\n"
-  "  float fdim=1.0/(1.0+spot*2.5);\n"
-  "  vec3 fillv=base*uFillGain*fa*fdim*(0.62+0.38*max(dot(N,vec3(0.0,1.0,0.0)),0.0));\n"
+  // the other player is the one thing the eye must find at any range the maze allows: a body-sized
+  // halo around him, fading with the camera's distance instead of cutting off at a fixed radius
+  "  float fd=length(vWorld-uFillPos); float fa=1.0-smoothstep(1.15,1.75,fd);   // the whole body, head to boots\n"
+  "  float fdist=length(uFillPos-uCam);\n"
+  "  float fcam=1.0-smoothstep(13.0,17.5,fdist);\n"
+  "  float fboost=1.0+1.1*smoothstep(3.0,12.0,fdist);   // hold his brightness as he gets further away\n"
+  "  float fdim=1.0/(1.0+spot*0.7);   // the torch still wins where it lands, without erasing him\n"
+  "  vec3 fillv=(base*0.70+vec3(0.46,0.47,0.50))*uFillGain*fa*fcam*fboost*fdim*(0.62+0.38*max(dot(N,vec3(0.0,1.0,0.0)),0.0));\n"
   "  vec3 col=base*(vec3(uAmbient*0.035)+vec3(0.55,0.66,0.85)*moon*0.05+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.34+vec3(1.00,0.97,0.93)*fl*3.0)+fillv;\n"
   "  float f=clamp((dc-uFogNear)/(uFogFar-uFogNear),0.0,1.0);\n"
   "  col=col*1.18*uBright; col=col/(col+0.62);\n"
+  "  col=mix(col,min(col,vec3(0.85)),uCap);   // nothing on the other player clips to white\n"
   "  FragColor=vec4(mix(col,uFogColor,f),1.0);\n"
   "}\n";
 static const char* PROP_VS =
@@ -597,6 +603,7 @@ static bool g_tunnelWait = false;   // --tunnel-wait: hold the host screen until
 static bool g_joinWait = false;     // --join-wait: hold the join screen until it says why it failed
 static float g_autoDelay = 1.0f;    // --auto-delay SECS: how long the photo harness stands on the host screen
 static bool g_serveNow = false;     // --serve-now: open the port without a tunnel (local capture)
+static float g_friendDist = 0.0f;   // --friend-dist N: photo hook, stand the friend N metres off down a corridor
 static float g_walkSecs = 0.0f;     // --walk-secs N: hold forward for N seconds after a join
 static bool g_hunterShot = false;   // --hunter-shot photo hook: hold hunter 0 four metres ahead
 static float g_photoYaw = 0.0f;  // --yaw-deg photo hook: turn the camera for a comparison shot
@@ -2348,6 +2355,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
   glUniform3f(glGetUniformLocation(propProg, "uFillPos"), 0.0f, -1000.0f, 0.0f);
   glUniform1f(glGetUniformLocation(propProg, "uFillGain"), 0.0f);
   glUniform1f(glGetUniformLocation(propProg, "uFillRadius"), 2.6f);
+  glUniform1f(glGetUniformLocation(propProg, "uCap"), 0.0f);
   glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   GLint uTintCol = glGetUniformLocation(propProg, "uTintCol");
   glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
@@ -2449,7 +2457,8 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glUniform1f(glGetUniformLocation(propProg, "uVC"), 1.0f);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.00f);
       glUniform3f(glGetUniformLocation(propProg, "uFillPos"), rp.x, 1.15f, rp.z);   // his own small fill
-      glUniform1f(glGetUniformLocation(propProg, "uFillGain"), 0.85f);
+      glUniform1f(glGetUniformLocation(propProg, "uFillGain"), 2.2f);
+      glUniform1f(glGetUniformLocation(propProg, "uCap"), 1.0f);   // he is lit and shaded, never clipped
       glUniform3f(uTintCol, 1.00f, 1.00f, 1.00f); // the lamp is warm; the man is himself
       glBindVertexArray(skelFriend.vao);
       glDrawElements(GL_TRIANGLES, skelFriend.indexCount, skelFriend.idx16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, (void*)0);
@@ -2458,6 +2467,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
       glUniform1f(glGetUniformLocation(propProg, "uFillGain"), 0.0f);
+      glUniform1f(glGetUniformLocation(propProg, "uCap"), 0.0f);
     } else if(skelHunter.ok){
       int ai = walking ? 1 : 0;
       float rate = walking ? 1.05f : 1.0f;
@@ -3554,7 +3564,7 @@ void Game::drawInventory(float W, float H){
 #else
   float cw = 58.0f, chh = 58.0f, gap = 6.0f;
   float total = cw * 4.0f + gap * 3.0f;
-  float x0 = (W - total) * 0.5f, y0 = H - 132.0f;
+  float x0 = (W - total) * 0.5f, y0 = H - 84.0f;   // low on the glass: the middle of the frame is where the other player stands
   const float k = 1.0f;
 #endif
   for(int i = 0; i < 4; i++){
@@ -5643,6 +5653,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--join-wait")) g_joinWait = true;
     else if(!strcmp(argv[i], "--auto-delay") && i + 1 < argc) g_autoDelay = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--serve-now")) g_serveNow = true;
+    else if(!strcmp(argv[i], "--friend-dist") && i + 1 < argc) g_friendDist = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--walk-secs") && i + 1 < argc) g_walkSecs = (float)atof(argv[++i]);
 #endif
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -8056,13 +8067,32 @@ int gameRun(Platform* p, int argc, char** argv){
       float dx = g.remotes[0].x - g.pos.x, dz = g.remotes[0].z - g.pos.z;
       static int oh = 0;
       if(dx * dx + dz * dz > 2.25f && ++oh >= 160){
+        if(g_friendDist > 0.0f){   // photo hook: put him a measured distance down an open corridor
+          static const float ox[4] = { 1.0f, -1.0f, 0.0f, 0.0f }, oz[4] = { 0.0f, 0.0f, 1.0f, -1.0f };
+          int best = -1; float bestLen = 0.0f;
+          for(int k = 0; k < 4; k++){
+            float len = 0.0f;
+            while(len < g_friendDist + 1.0f &&
+                  !g.maze.isWall((int)((g.pos.x + ox[k] * (len + 0.5f)) / CELL), (int)((g.pos.z + oz[k] * (len + 0.5f)) / CELL)))
+              len += 0.25f;
+            if(len > bestLen){ bestLen = len; best = k; }
+          }
+          if(best >= 0){
+            float d = std::min(g_friendDist, bestLen - 0.4f);
+            g.remotes[0].x = g.pos.x + ox[best] * d;
+            g.remotes[0].z = g.pos.z + oz[best] * d;
+            g.remotes[0].yaw = g.yaw + 3.14159265f;
+            g.remotes[0].flags &= ~1u;
+          }
+        }
         {   // photo framing only: turn the camera to where the friend actually is
           float fdx = g.remotes[0].x - g.pos.x, fdz = g.remotes[0].z - g.pos.z;
           if(fdx * fdx + fdz * fdz > 0.04f) g.yaw = std::atan2(-fdx, -fdz);
         }
         for(int k = 0; k < 40; k++){ p->beginFrame(); g.render(); }
         p->screenshot(shot.c_str());
-        fprintf(stderr, "online-auto: shot taken, friend %.2f m ahead, welcomed=%d snaps=%d/%d remotes=%d\n",
+        fprintf(stderr, "online-auto: dist now %.2f m", std::sqrt((g.remotes[0].x-g.pos.x)*(g.remotes[0].x-g.pos.x)+(g.remotes[0].z-g.pos.z)*(g.remotes[0].z-g.pos.z)));
+        fprintf(stderr, ", friend %.2f m ahead, welcomed=%d snaps=%d/%d remotes=%d\n",
                 std::sqrt(dx * dx + dz * dz), g.netWelcomed, g.netSnapsSent, g.netSnapsRecv, (int)g.remotes.size());
         break;
       }

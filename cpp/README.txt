@@ -1,4 +1,4 @@
-# MAZEBOUND v3.19.44 - Windows build
+# MAZEBOUND v3.19.45 - Windows build
 
 Unzip anywhere and run MAZEBOUND.exe. Keep the `assets` folder next to the exe; the intro cutscene
 lives in `assets/cutscene` (480 frames plus the audio), so do not move or trim that folder.
@@ -233,7 +233,7 @@ the exact processing are in `assets/CREDITS-zoom.txt`. The one exception to CC0 
 `assets/font.ttf` (Liberation Sans, SIL Open Font License 1.1), see `assets/LICENSE-font.txt`.
 
 --------------------------------------------------------------------------
-ONLINE MENU (v3.19.44)
+ONLINE MENU (v3.19.45)
 
 The game can now host and join by itself, without the .bat files or a console window.
 
@@ -261,7 +261,7 @@ The game can now host and join by itself, without the .bat files or a console wi
   The old host.bat / join.bat / tunnel.bat still work exactly as before if you prefer them.
 
 --------------------------------------------------------------------------
-CO-OP (v3.19.44)
+CO-OP (v3.19.45)
 
 Two copies of the game can share one maze. The host runs the world and the second player joins it:
 same maze, same keys, same hunters, same drawers. Each player sees the other's body moving. Every
