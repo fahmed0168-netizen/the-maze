@@ -30,7 +30,7 @@
 #include <unistd.h>
 
 #ifndef MAZE_MOBILE_VERSION
-#define MAZE_MOBILE_VERSION "3.19.31-mobile-9"
+#define MAZE_MOBILE_VERSION "3.19.31-mobile-10"
 #endif
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "MAZEBOUND", __VA_ARGS__)
@@ -250,6 +250,46 @@ struct AndroidPlatform : Platform {
   bool firstFrameSizeLogged = false;
   bool closeRequested = false;
 
+  // The window is not permanent. Android tears the native window down and hands over a new one when
+  // the activity's window attributes change - the system-ui flags that hide the bars are one of those
+  // changes - and it does the same on a configuration change. The EGL surface belongs to the window it
+  // was created on, so a new window means the old surface can no longer present anything: the game keeps
+  // running frames and swapping into nothing, which is exactly what mobile-9 showed on the phone (a
+  // black screen with the log running). These keep track of the window the surface belongs to, and a
+  // failed swap rebuilds the surface instead of drawing into the void.
+  EGLConfig cfg = nullptr;
+  EGLNativeWindowType surfWin = nullptr;
+  int swapFails = 0;
+  int surfaceRebuilds = 0;
+  int framesSwapped = 0;
+
+  // create (or recreate) the window surface on the current window and make it current. The GL context
+  // survives, so every texture, buffer and program the game has built stays valid.
+  bool createSurface(){
+    if(!app || !app->window || cfg == nullptr || ctx == EGL_NO_CONTEXT) return false;
+    if(surf != EGL_NO_SURFACE){
+      eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+      eglDestroySurface(dpy, surf);
+      surf = EGL_NO_SURFACE;
+    }
+    EGLint fmt = 0;
+    eglGetConfigAttrib(dpy, cfg, EGL_NATIVE_VISUAL_ID, &fmt);
+    ANativeWindow_setBuffersGeometry(app->window, 0, 0, fmt);
+    surf = eglCreateWindowSurface(dpy, cfg, app->window, nullptr);
+    if(surf == EGL_NO_SURFACE){ logLine("surface create failed, egl error 0x%x", eglGetError()); return false; }
+    if(!eglMakeCurrent(dpy, surf, surf, ctx)){
+      logLine("eglMakeCurrent failed after surface create, egl error 0x%x", eglGetError());
+      eglDestroySurface(dpy, surf); surf = EGL_NO_SURFACE; return false;
+    }
+    surfWin = app->window;
+    EGLint sw = 0, sh = 0;
+    eglQuerySurface(dpy, surf, EGL_WIDTH, &sw);
+    eglQuerySurface(dpy, surf, EGL_HEIGHT, &sh);
+    if(sw > 0 && sh > 0){ width = sw; height = sh; }
+    swapFails = 0;
+    return true;
+  }
+
   // touch state: the left half is a stick, the right half is the look area
   int stickId = -1, lookId = -1;
   float stickX = 0, stickY = 0;      // origin of the stick, in pixels
@@ -293,26 +333,14 @@ struct AndroidPlatform : Platform {
       EGL_DEPTH_SIZE, 24,
       EGL_NONE
     };
-    EGLConfig cfg;
     EGLint n = 0;
     if(!eglChooseConfig(dpy, cfgAttr, &cfg, 1, &n) || n < 1) return false;
-
-    EGLint fmt = 0;
-    eglGetConfigAttrib(dpy, cfg, EGL_NATIVE_VISUAL_ID, &fmt);
-    ANativeWindow_setBuffersGeometry(app->window, 0, 0, fmt);
-
-    surf = eglCreateWindowSurface(dpy, cfg, app->window, nullptr);
-    if(surf == EGL_NO_SURFACE) return false;
 
     const EGLint ctxAttr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
     ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctxAttr);
     if(ctx == EGL_NO_CONTEXT) return false;
-    if(!eglMakeCurrent(dpy, surf, surf, ctx)) return false;
+    if(!createSurface()) return false;
 
-    EGLint sw = 0, sh = 0;
-    eglQuerySurface(dpy, surf, EGL_WIDTH, &sw);
-    eglQuerySurface(dpy, surf, EGL_HEIGHT, &sh);
-    if(sw > 0 && sh > 0){ width = sw; height = sh; }
     LOGI("ES context up, surface %dx%d, assets at %s", width, height, root.c_str());
 
     struct timeval tv; gettimeofday(&tv, nullptr);
@@ -489,6 +517,23 @@ struct AndroidPlatform : Platform {
   void beginFrame() override {
     in.newFrame();
     pumpEvents();
+    // A new window means the old surface is dead. Rebuild it before anything draws, and if the window
+    // is not there yet, wait for it - drawing into no surface is exactly how a phone shows a black
+    // screen while the log says the game is running.
+    if(surf == EGL_NO_SURFACE || app->window != surfWin){
+      int waited = 0;
+      while(!closeRequested && !app->destroyRequested){
+        if(createSurface()){
+          surfaceRebuilds++;
+          logLine("surface rebuilt on the current window (%dx%d), rebuild %d", width, height, surfaceRebuilds);
+          firstFrameSizeLogged = false;
+          break;
+        }
+        usleep(30000);
+        pumpEvents();
+        if(++waited == 200) logLine("still no window after 6s");
+      }
+    }
     // the surface can change size under us - the launcher settles into landscape after the window is
     // created - and the game lays its whole UI out from width/height every frame
     if(surf != EGL_NO_SURFACE){
@@ -512,7 +557,28 @@ struct AndroidPlatform : Platform {
     lastT = now;
   }
 
-  void endFrame() override { eglSwapBuffers(dpy, surf); }
+  void endFrame() override {
+    if(surf == EGL_NO_SURFACE) return;
+    // one readback, three frames in: this says whether the frame has any content in it at all, which is
+    // the difference between "the game drew black" and "the game drew and nothing reached the screen".
+    if(++framesSwapped == 3){
+      unsigned char px[4] = {0, 0, 0, 0};
+      glPixelStorei(GL_PACK_ALIGNMENT, 1);
+      glReadPixels(width / 2, height / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      logLine("frame 3 centre pixel %d,%d,%d,%d, gl error 0x%x", px[0], px[1], px[2], px[3], (unsigned)glGetError());
+    }
+    if(eglSwapBuffers(dpy, surf)){
+      if(swapFails){ logLine("swap ok again after %d failures", swapFails); swapFails = 0; }
+      return;
+    }
+    const EGLint e = eglGetError();
+    swapFails++;
+    if(swapFails <= 3 || (swapFails % 120) == 0) logLine("swap failed %d times, egl error 0x%x", swapFails, (unsigned)e);
+    if(swapFails == 3){
+      logLine("rebuilding the surface after repeated swap failures");
+      if(createSurface()) surfaceRebuilds++;
+    }
+  }
   bool alive() override { return !closeRequested && !app->destroyRequested; }
 
   void screenshot(const char* path) override {
@@ -541,9 +607,23 @@ void onAppCmd(android_app* app, int32_t cmd){
   switch(cmd){
     case APP_CMD_INIT_WINDOW:
       if(g_platform) g_platform->windowReady = true;
+      logLine("cmd: window init");
       break;
     case APP_CMD_TERM_WINDOW:
       if(g_platform) g_platform->windowReady = false;
+      logLine("cmd: window gone");
+      break;
+    case APP_CMD_WINDOW_RESIZED:
+      logLine("cmd: window resized");
+      break;
+    case APP_CMD_CONFIG_CHANGED:
+      logLine("cmd: config changed");
+      break;
+    case APP_CMD_GAINED_FOCUS:
+      logLine("cmd: focus in");
+      break;
+    case APP_CMD_LOST_FOCUS:
+      logLine("cmd: focus out");
       break;
     case APP_CMD_DESTROY:
       if(g_platform) g_platform->closeRequested = true;

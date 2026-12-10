@@ -16,4 +16,5 @@ $CXX $FLAGS -c src/stb_image_impl.cpp -o $OUT/stbimg.o
 $CC -O2 -fPIC -Ithird_party -c third_party/src/gl.c -o $OUT/gl.o
 $CC -O2 -fPIC -Ithird_party -Ithird_party/glad_egl -c third_party/src/egl.c -o $OUT/egl.o
 $CC -O2 -fPIC -c $NDK/sources/android/native_app_glue/android_native_app_glue.c -o $OUT/app_glue.o
-echo "objects built"
+$CXX -shared -o $OUT/libmaze.so $OUT/game.o $OUT/platform_android.o $OUT/gles2_gl.o $OUT/audio.o $OUT/stbimg.o $OUT/gl.o $OUT/egl.o $OUT/app_glue.o $OUT/libmbed_arm.a -static-libstdc++ -landroid -llog -lEGL -lGLESv2 -lOpenSLES -lm -ldl
+echo "objects built, $OUT/libmaze.so linked"
