@@ -1,4 +1,4 @@
-# MAZEBOUND v3.19.36 - Windows build
+# MAZEBOUND v3.19.37 - Windows build
 
 Unzip anywhere and run MAZEBOUND.exe. Keep the `assets` folder next to the exe; the intro cutscene
 lives in `assets/cutscene` (480 frames plus the audio), so do not move or trim that folder.
@@ -233,7 +233,7 @@ the exact processing are in `assets/CREDITS-zoom.txt`. The one exception to CC0 
 `assets/font.ttf` (Liberation Sans, SIL Open Font License 1.1), see `assets/LICENSE-font.txt`.
 
 --------------------------------------------------------------------------
-CO-OP (v3.19.36)
+CO-OP (v3.19.37)
 
 Two copies of the game can share one maze. The host runs the world and the second player joins it:
 same maze, same keys, same hunters, same drawers. Each player sees the other's body moving. Every
@@ -273,7 +273,10 @@ HOW TO PLAY OVER THE INTERNET
 Double-click tunnel.bat on the host PC. It starts the game as host, opens a free Cloudflare tunnel
 (cloudflared.exe is in this folder), prints one address like wss://xxxx.trycloudflare.com, and then checks
 the tunnel by sending a second copy of the game through it. It ends with TUNNEL OK or TUNNEL FAILED and
-writes the result into selftest.txt next to the exe. That file now holds four lines when the check
+writes the result into selftest.txt next to the exe. The check runs as a hidden copy of the game - no
+window, no sound, no drawing - so the game window it starts first is the only one you see, and the one
+to keep open. A failure now names which of three things went wrong: the address did not resolve, the
+tunnel refused the connection, or the tunnel was open but the game did not answer. That file now holds four lines when the check
 fails: the verdict, whether the local host was listening on its port, whether the game's own server
 answered a WebSocket upgrade on that port from this PC (the LOCALWS line - if that says yes, the game is
 fine and the fault is in the tunnel), and the exact request that was sent (the Host line included) with

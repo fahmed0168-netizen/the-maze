@@ -4001,7 +4001,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.36", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.37", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -5347,7 +5347,7 @@ int gameRun(Platform* p, int argc, char** argv){
       netSrvLog("host run started automatically (state=1) so a joining player is not left at the menu");
     }
   }
-  if(netSelftest && netSessionSecs < 12.0) netSessionSecs = 12.0;
+  if(netSelftest && netSessionSecs < 40.0) netSessionSecs = 40.0;   // long enough to outlast a slow DNS name
   if(!netConnectTo.empty()){
     NetUrl u;
     bool okUrl = netParseUrl(netConnectTo.c_str(), u);
@@ -7118,7 +7118,8 @@ int gameRun(Platform* p, int argc, char** argv){
     while(netNow() - t0 < netSessionSecs){
       if(netOn) netSrv.poll();
       netCli.poll();
-      if(g.netIsClient && g.netWelcomed == 0 && !netCli.open && !netCli.connecting && netNow() - lastTryT > 4.0){
+      if(netSelftest && g.netWelcomed > 0 && g.netSnapsRecv > 5 && netNow() - t0 > 1.5) break;   // success does not need the full window
+      if(g.netIsClient && g.netWelcomed == 0 && !netCli.open && !netCli.connecting && !netCli.resolving && netNow() - lastTryT > 4.0){
         lastTryT = netNow();
         fprintf(stderr, "net: retry connect (%s)\n", netCli.status.c_str());
         netCli.connectToUrl(netConnectTo.c_str());
@@ -7276,12 +7277,25 @@ int gameRun(Platform* p, int argc, char** argv){
                (unsigned long long)wh, netCli.tlsInfo.empty() ? "none" : netCli.tlsInfo.c_str(), netCli.status.c_str());
       snprintf(l2, sizeof l2, "SELFTEST LOCALHOST port=%d listening=%s\n", netCheckPort, listening ? "yes" : "no");
       snprintf(l3, sizeof l3, "SELFTEST LOCALWS port=%d answered=%s code=%d line=%s\n", netCheckPort, lcode ? "yes" : "no", lcode, lline.c_str());
-      fprintf(stderr, "%s", l1);
+      // three different problems, three different next steps - the wording has to say which one
+      std::string kind = netCli.lastKind.empty() ? netCli.failKind : netCli.lastKind;
+      if(kind.empty() && netCli.firstDiag.find("cannot resolve") != std::string::npos) kind = "resolve";
+      std::string verdict;
+      if(ok) verdict = "the tunnel is open and the game answered";
+      else if(kind == "resolve") verdict = "the ADDRESS did not resolve - a DNS problem, not the game and not the tunnel";
+      else if(kind == "connect") verdict = "could not connect to the address at all - nothing answered on that port";
+      else if(kind == "refused") verdict = "the TUNNEL refused the connection" + (netCli.httpCode ? (" (the edge said " + std::to_string(netCli.httpCode) + ")") : std::string());
+      else if(kind == "noreply") verdict = "the tunnel was OPEN but the GAME did not answer";
+      else verdict = "no answer and no reason recorded";
+      char l4[512];
+      snprintf(l4, sizeof l4, "SELFTEST VERDICT %s\n", verdict.c_str());
+      fprintf(stderr, "%s%s", l1, l4);
       if(netCheckPort > 0) fprintf(stderr, "%s%s", l2, l3);
       fprintf(stderr, "SELFTEST DETAIL %s\n", diag.c_str());
       FILE* sf = fopen("selftest.txt", "a");
       if(sf){
         fputs(l1, sf);
+        fputs(l4, sf);
         if(netCheckPort > 0){ fputs(l2, sf); fputs(l3, sf); }
         fprintf(sf, "SELFTEST DETAIL %s\n", diag.c_str());
         fclose(sf);
@@ -7316,7 +7330,9 @@ int gameRun(Platform* p, int argc, char** argv){
       netCli.poll();
       while(!netCli.inbox.empty()) netCli.inbox.clear();
       g.updateGame(1.0f / 60.0f);
-      p->beginFrame(); g.render(); p->endFrame();
+      p->beginFrame();
+      if(!netSelftest) g.render();          // the check needs no pixels, and a second renderer costs the host frames
+      p->endFrame();
       ms.push_back((netNow() - t0) * 1000.0);
     }
     glFinish();

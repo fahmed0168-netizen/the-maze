@@ -38,6 +38,8 @@ struct GlfwPlatform : Platform {
   double last = 0;
   bool init(int w, int h, const char* title) override {
     { char buf[MAX_PATH]; DWORD n = GetModuleFileNameA(NULL, buf, MAX_PATH); if(n){ std::string f(buf, n); size_t sl = f.find_last_of("\\/"); root = (sl == std::string::npos) ? std::string() : f.substr(0, sl + 1); } }
+    // the tunnel check is an automated client: it must never put a second game window on the screen
+    { const char* cl = GetCommandLineA(); if(cl && std::strstr(cl, "--net-selftest")){ glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE); fprintf(stderr, "window: hidden (this is the tunnel check, not the game)\n"); } }
     width = w; height = h;
     if(!glfwInit()){ fprintf(stderr, "glfwInit failed\n"); return false; }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);

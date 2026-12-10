@@ -350,6 +350,15 @@ static std::string netShow(const std::string& v, size_t maxLen){
   return o;
 }
 
+// the client side, same idea: stderr and clientlog.txt, so the join attempt leaves a trail too
+static void netCliLog(const char* fmt, ...){
+  char line[1024];
+  va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof line, fmt, ap); va_end(ap);
+  fprintf(stderr, "NET %s\n", line);
+  FILE* f = fopen("clientlog.txt", "a");
+  if(f){ fprintf(f, "NET %s\n", line); fclose(f); }
+}
+
 // first bytes of a buffer, as hex, for the "not a complete frame yet" line
 static std::string netHex(const std::vector<unsigned char>& v, size_t maxLen){
   static const char* d = "0123456789abcdef";
@@ -740,6 +749,17 @@ struct NetClient {
   std::string failReason, reqHead, respHead;
   std::string firstDiag;                 // the first failure of this process, kept across retries
   int httpCode = 0;
+  // which kind of failure this was, so the verdict can say what to do next:
+  // "resolve" (DNS), "connect" (nothing listening / unreachable), "refused" (the edge said no),
+  // "noreply" (the tunnel was open but the game never answered)
+  std::string failKind, lastKind;
+  // a freshly created quick-tunnel name can take a few seconds to appear in DNS, so resolving is a
+  // retry loop rather than one attempt
+  std::string pendHost, pendPath;
+  int pendPort = 0;
+  bool pendTls = false, resolving = false;
+  double resolveStart = 0.0, nextResolveAt = 0.0;
+  int resolveTries = 0;
   double rttMs = 0.0;
   unsigned long long rxBytes = 0, txBytes = 0;
 
@@ -794,9 +814,40 @@ struct NetClient {
   bool connectTo(const char* host, int port, bool useTls = false, const char* path = "/"){
     if(!netInit()){ status = "winsock init failed"; return false; }
     close();
-    failReason.clear(); reqHead.clear(); respHead.clear(); httpCode = 0;
+    failReason.clear(); reqHead.clear(); respHead.clear(); httpCode = 0; failKind.clear();
+    pendHost = host ? host : ""; pendPort = port; pendTls = useTls;
+    pendPath = (path && *path) ? path : "/";
+    resolving = true; resolveStart = netNow(); nextResolveAt = 0.0; resolveTries = 0;
+    status = "resolving " + pendHost;
+    netCliLog("connect to %s:%d tls=%d", pendHost.c_str(), pendPort, (int)pendTls);
+    return tryResolveAndConnect();
+  }
+
+  // one resolve attempt plus the connect. Returns false only when the whole 30 s window is spent.
+  bool tryResolveAndConnect(){
     unsigned int ip = 0;
-    if(!netResolve(host, ip)){ status = "cannot resolve host"; return false; }
+    resolveTries++;
+    if(!netResolve(pendHost.c_str(), ip)){
+      double el = netNow() - resolveStart;
+      if(el >= 30.0){
+        resolving = false;
+        failKind = "resolve";
+        status = "cannot resolve " + pendHost;
+        netCliLog("resolve FAILED host=%s tries=%d after=%.1fs, giving up", pendHost.c_str(), resolveTries, el);
+        failNow("cannot resolve " + pendHost + " after " + std::to_string((int)el) + "s and " + std::to_string(resolveTries) + " tries");
+        return false;
+      }
+      nextResolveAt = netNow() + 2.0;
+      status = "cannot resolve host, retrying";
+      netCliLog("resolve host=%s try=%d failed at %.1fs, next try in 2.0s", pendHost.c_str(), resolveTries, el);
+      return true;                                  // still trying; poll() comes back to it
+    }
+    resolving = false;
+    netCliLog("resolve host=%s ok try=%d after=%.1fs", pendHost.c_str(), resolveTries, netNow() - resolveStart);
+    const char* host = pendHost.c_str();
+    int port = pendPort;
+    bool useTls = pendTls;
+    const char* path = pendPath.c_str();
     fd = socket(NET_AF_INET, NET_SOCK_STREAM, 0);
     if(fd == NET_BAD){ status = "socket failed"; return false; }
     netSetNoDelay(fd);
@@ -804,7 +855,7 @@ struct NetClient {
     NetAddr a;
     netFillAddr(a, ip, port);
     int r = ::connect(fd, NET_CAST_ADDR(&a), (int)sizeof a);
-    if(r != 0 && !netWouldBlock()){ status = "connect failed"; netCloseSock(fd); fd = NET_BAD; return false; }
+    if(r != 0 && !netWouldBlock()){ status = "connect failed"; failKind = "connect"; netCloseSock(fd); fd = NET_BAD; return false; }
     tls = useTls; tlsReady = false; hsOut.clear(); hsOff = 0;
     tlsName = host;
     if(tls && !tlsStart()){ netCloseSock(fd); fd = NET_BAD; return false; }
@@ -833,6 +884,7 @@ struct NetClient {
   // Every failing path goes through here now.
   void failNow(const std::string& why){
     if(failReason.empty()) failReason = why;
+    if(!failKind.empty()) lastKind = failKind;      // survives the next connect attempt clearing failKind
     close();
     // the client retries every 4 s, and each retry clears the heads above. Without this, the second
     // attempt's "connect error" (the edge may answer once and hang up) erases what the first one said.
@@ -893,12 +945,16 @@ struct NetClient {
   }
 
   void poll(){
+    if(resolving && !connecting){
+      if(netNow() >= nextResolveAt) tryResolveAndConnect();
+      return;
+    }
     if(fd == NET_BAD) return;
     unsigned char buf[4096];
     if(connecting){
       bool bad = false;
       if(!netWritable(fd, bad)) return;                 // not done yet, try again next frame
-      if(bad){ failed = true; failNow("connect refused"); return; }
+      if(bad){ failed = true; failKind = "connect"; failNow("connect refused"); return; }
       int err = 0;
 #ifdef _WIN32
       int el = (int)sizeof err;
@@ -906,7 +962,7 @@ struct NetClient {
       socklen_t el = sizeof err;
 #endif
       getsockopt(fd, NET_SOL_SOCKET, NET_SO_ERROR, (char*)&err, &el);
-      if(err != 0){ failed = true; failNow("connect error"); return; }
+      if(err != 0){ failed = true; failKind = "connect"; failNow("connect error"); return; }
       connecting = false;
       if(tls){ status = "tls handshake"; return; }      // the handshake runs over the next frames
       if(::send(fd, req.data(), (int)req.size(), 0) < 0 && !netWouldBlock()){ failNow("handshake send failed"); return; }
@@ -938,7 +994,7 @@ struct NetClient {
         if(n < (int)sizeof buf) break;
         continue;
       }
-      if(n == 0){ failNow("peer closed"); return; }
+      if(n == 0){ if(!hs) failKind = "noreply"; failNow("peer closed"); return; }
       if(n == -2) break;
       failNow("recv error"); return;
     }
@@ -966,6 +1022,7 @@ struct NetClient {
           netReadable(fd, 100000);                         // wait up to 100 ms per round, 1 s in total
         }
         respHead = resp.substr(0, std::min<size_t>(resp.size(), 900));   // status line, headers, body
+        failKind = "refused";
         failNow("handshake refused, the edge said " + std::to_string(code));
         return;
       }
@@ -981,7 +1038,7 @@ struct NetClient {
       if(used < 0){ failNow("protocol error"); return; }
       if(used == 0) break;
       in.erase(in.begin(), in.begin() + used);
-      if(fr.opcode == 0x8){ failNow("server closed"); return; }
+      if(fr.opcode == 0x8){ if(!hs) failKind = "noreply"; failNow("server closed"); return; }
       if(fr.opcode == 0x9){
         netEncode(outq, fr.payload.data(), fr.payload.size(), 0xA, true);
         continue;
