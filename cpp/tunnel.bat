@@ -79,6 +79,11 @@ echo.
 echo  TUNNEL FAILED - the tunnel came up but the game could not reach it.
 echo  TUNNEL FAILED - see selftest.txt>> selftest.txt
 echo.
+echo  What cloudflared itself said about reaching this game (its own log):
+echo --- cloudflared log --->> selftest.txt
+findstr /i /c:"ERR" /c:"error" /c:"Unable to reach" /c:"dial" /c:"refused" /c:"502" cf.log >> selftest.txt
+findstr /i /c:"ERR" /c:"error" /c:"Unable to reach" /c:"dial" /c:"refused" cf.log
+echo.
 echo  What the edge answered, and what was sent, is in these lines:
 echo.
 type selftest.txt

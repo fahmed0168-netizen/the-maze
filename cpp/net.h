@@ -305,6 +305,21 @@ static bool netWritable(net_sock fd, bool& failed){
 #endif
 }
 
+// is the socket readable within this many microseconds? used to wait for the rest of a refusal
+static bool netReadable(net_sock fd, long usec){
+#ifdef _WIN32
+  NetFdSet rf; rf.count = 1; rf.socks[0] = fd;
+  NetTimeval tv; tv.sec = 0; tv.usec = usec;
+  int r = select(0, &rf, nullptr, nullptr, &tv);
+  return r > 0 && rf.count > 0;
+#else
+  fd_set rf; FD_ZERO(&rf); FD_SET(fd, &rf);
+  timeval tv; tv.tv_sec = 0; tv.tv_usec = usec;
+  int r = select(fd + 1, &rf, nullptr, nullptr, &tv);
+  return r > 0 && FD_ISSET(fd, &rf);
+#endif
+}
+
 static void netSetNoDelay(net_sock s){
   int on = 1;
   setsockopt(s, NET_IPPROTO_TCP, NET_TCP_NODELAY, (const char*)&on, sizeof on);
@@ -757,7 +772,11 @@ struct NetClient {
     if(httpCode) d += " http=" + std::to_string(httpCode);
     auto flatten = [](std::string v){
       std::string o;
-      for(char ch : v){ if(ch == '\r' || ch == '\n'){ if(!o.empty() && o.back() != ' ') o += ' '; } else o += ch; }
+      for(char ch : v){
+        if(ch == '\r' || ch == '\n'){ if(!o.empty() && o.back() != ' ') o += ' '; }
+        else if((unsigned char)ch < 32 || (unsigned char)ch > 126) o += '?';   // no binary in the log
+        else o += ch;
+      }
       while(!o.empty() && o.back() == ' ') o.pop_back();
       return o;
     };
@@ -829,11 +848,21 @@ struct NetClient {
       httpCode = code;
       // keep the head whatever the code: if the edge says 101 and then drops us, that head is the only
       // evidence we get, and "server closed" with no head is what the last build could not explain.
-      respHead = resp.substr(0, std::min<size_t>(resp.size(), 900));   // status line, headers, body start
       if(code != 101){
+        // Cloudflare's error body ("error code: 502", 16 bytes) often arrives in its own segment after
+        // the headers. Wait up to a second for it so the log carries the edge's own words instead of a
+        // bare Content-Length.
+        for(int round = 0; round < 10; round++){
+          int n = readBytes((char*)buf, (int)sizeof buf);
+          if(n > 0){ rxBytes += (unsigned long long)n; resp.append((const char*)buf, (size_t)n); continue; }
+          if(n == 0 || n == -1) break;                     // closed or broken: nothing more is coming
+          netReadable(fd, 100000);                         // wait up to 100 ms per round, 1 s in total
+        }
+        respHead = resp.substr(0, std::min<size_t>(resp.size(), 900));   // status line, headers, body
         failNow("handshake refused, the edge said " + std::to_string(code));
         return;
       }
+      respHead = resp.substr(0, end + 4);              // headers only: a first WS frame may be glued on
       hs = open = true;
       status = "open";
       return;

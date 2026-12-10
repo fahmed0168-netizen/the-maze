@@ -4001,7 +4001,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.33", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.34", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -5085,6 +5085,51 @@ static bool netLocalListening(int port){
   }
   netCloseSock(fd);
   return ok;
+}
+
+// the listening check only proves a socket is bound. This asks the game's own server the same question
+// cloudflared's edge asks it - a WebSocket upgrade over plain TCP - so a 502 can be pinned on the tunnel
+// or on the game. Returns false when nothing answered at all.
+static bool netLocalProbe(int port, int& code, std::string& line){
+  code = 0; line = "-";
+  if(port <= 0) return false;
+  if(!netInit()) return false;
+  net_sock fd = socket(NET_AF_INET, NET_SOCK_STREAM, 0);
+  if(fd == NET_BAD) return false;
+  NetAddr a; netFillAddr(a, 0x7F000001u, port);        // 127.0.0.1, the address cloudflared is given
+  netSetNonBlocking(fd);
+  bool ok = false;
+  if(::connect(fd, NET_CAST_ADDR(&a), (int)sizeof a) == 0) ok = true;
+  else if(netWouldBlock()){
+    for(int i = 0; i < 30 && !ok; i++){
+      bool bad = false;
+      if(netWritable(fd, bad)){ ok = !bad; break; }
+      struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 10000000;
+      nanosleep(&ts, nullptr);
+    }
+  }
+  if(!ok){ netCloseSock(fd); return false; }
+  const char* req = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+  ::send(fd, req, (int)strlen(req), 0);
+  std::string r;
+  for(int i = 0; i < 30; i++){
+    if(r.find("\r\n") != std::string::npos) break;
+    if(!netReadable(fd, 100000)) break;
+    char buf[512];
+    int n = (int)recv(fd, buf, (int)sizeof buf, 0);
+    if(n <= 0) break;
+    r.append(buf, (size_t)n);
+  }
+  netCloseSock(fd);
+  if(r.empty()) return false;
+  size_t e = r.find("\r\n");
+  line = r.substr(0, e == std::string::npos ? r.size() : e);
+  if(r.compare(0, 5, "HTTP/") == 0){
+    size_t sp = r.find(' ');
+    if(sp != std::string::npos) code = std::atoi(r.c_str() + sp + 1);
+  }
+  return true;
 }
 
 int gameRun(Platform* p, int argc, char** argv){
@@ -7208,23 +7253,27 @@ int gameRun(Platform* p, int argc, char** argv){
               (double)g.netSeenRemoteTravelled, g.remotes.empty() ? 0.0f : g.remotes[0].x, g.remotes.empty() ? 0.0f : g.remotes[0].z);
     }
     if(netSelftest){
-      // one line that says whether a stranger can reach this host, and why not when they cannot
+      // what a stranger can reach, and why not when they cannot: the verdict, whether the port was
+      // bound, whether the game's own server answered locally, and the raw exchange with the edge
       bool ok = g.netWelcomed > 0 && g.netSnapsRecv > 0;
       const bool listening = netLocalListening(netCheckPort);
-      fprintf(stderr, "SELFTEST %s url=%s welcomed=%d snaps=%d hash=%016llx tls=%s status=%s\n",
-              ok ? "OK" : "FAILED", netConnectTo.c_str(), g.netWelcomed, g.netSnapsRecv,
-              (unsigned long long)wh, netCli.tlsInfo.empty() ? "none" : netCli.tlsInfo.c_str(), netCli.status.c_str());
-      if(netCheckPort > 0)
-        fprintf(stderr, "SELFTEST LOCALHOST port=%d listening=%s\n", netCheckPort, listening ? "yes" : "no");
-      fprintf(stderr, "SELFTEST DETAIL %s\n", (netCli.firstDiag.empty() ? netCli.describe() : netCli.firstDiag).c_str());
+      int lcode = 0; std::string lline = "-";
+      if(netCheckPort > 0) netLocalProbe(netCheckPort, lcode, lline);
+      std::string diag = netCli.firstDiag.empty() ? netCli.describe() : netCli.firstDiag;
+      char l1[1024], l2[160], l3[512];
+      snprintf(l1, sizeof l1, "SELFTEST %s url=%s welcomed=%d snaps=%d hash=%016llx tls=%s status=%s\n",
+               ok ? "OK" : "FAILED", netConnectTo.c_str(), g.netWelcomed, g.netSnapsRecv,
+               (unsigned long long)wh, netCli.tlsInfo.empty() ? "none" : netCli.tlsInfo.c_str(), netCli.status.c_str());
+      snprintf(l2, sizeof l2, "SELFTEST LOCALHOST port=%d listening=%s\n", netCheckPort, listening ? "yes" : "no");
+      snprintf(l3, sizeof l3, "SELFTEST LOCALWS port=%d answered=%s code=%d line=%s\n", netCheckPort, lcode ? "yes" : "no", lcode, lline.c_str());
+      fprintf(stderr, "%s", l1);
+      if(netCheckPort > 0) fprintf(stderr, "%s%s", l2, l3);
+      fprintf(stderr, "SELFTEST DETAIL %s\n", diag.c_str());
       FILE* sf = fopen("selftest.txt", "a");
       if(sf){
-        fprintf(sf, "SELFTEST %s url=%s welcomed=%d snaps=%d hash=%016llx tls=%s status=%s\n",
-                ok ? "OK" : "FAILED", netConnectTo.c_str(), g.netWelcomed, g.netSnapsRecv,
-                (unsigned long long)wh, netCli.tlsInfo.empty() ? "none" : netCli.tlsInfo.c_str(), netCli.status.c_str());
-        if(netCheckPort > 0)
-          fprintf(sf, "SELFTEST LOCALHOST port=%d listening=%s\n", netCheckPort, listening ? "yes" : "no");
-        fprintf(sf, "SELFTEST DETAIL %s\n", (netCli.firstDiag.empty() ? netCli.describe() : netCli.firstDiag).c_str());
+        fputs(l1, sf);
+        if(netCheckPort > 0){ fputs(l2, sf); fputs(l3, sf); }
+        fprintf(sf, "SELFTEST DETAIL %s\n", diag.c_str());
         fclose(sf);
       }
     }
