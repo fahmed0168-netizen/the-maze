@@ -3058,6 +3058,10 @@ void Game::ensureMsTarget(int w, int h){
 
 void Game::render(){
   {
+    static int lastLoggedState = -1;
+    if(state != lastLoggedState){ lastLoggedState = state; mazeGameLog("screen: %d", state); }
+  }
+  {
     static int frameNo = 0;
     if(frameNo < 3){ frameNo++; crumb(frameNo == 1 ? "frame 1 begin" : (frameNo == 2 ? "frame 2 begin" : "frame 3 begin")); }
   }
@@ -3859,6 +3863,7 @@ void Game::drawOnline(float W, float H){
       if(hov) onlineSel = i;
       int kind = (i == 0) ? 1 : (i == 2 ? 2 : 0);
       if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, onlineSel == i && !hov)){
+        mazeGameLog("ui: online row %d (%s) pressed", i, items[i]);
 #ifdef MAZE_GLES2
         if(i == 0){ onlineMsg = "HOSTING NEEDS A PC. THE PHONE CAN JOIN A GAME, NOT START ONE."; }
 #else
@@ -3921,6 +3926,7 @@ void Game::drawOnline(float W, float H){
     }
 #ifdef MAZE_GLES2
     if(btn3(W * 0.5f, by + 76.0f, 340.0f, "PASTE FROM CLIPBOARD", "", 0, false)){
+      mazeGameLog("ui: paste pressed, asking the clipboard");
       char cb[512];
       if(p->clipboardText(cb, sizeof cb)){
         std::string got = netAddrFromText(cb);
@@ -4488,6 +4494,7 @@ void Game::drawScreenState(float W, float H){
       bool hov = hit(W * 0.5f - w2 * 0.5f, y, w2, 46.0f);
       if(hov) menuSel = i;
       if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, menuSel == i && !hov)){
+        mazeGameLog("ui: main menu item %d (%s) pressed", i, items[i]);
         if(i == 0){
           modeSel = 0;
           st.setupDone = true;      // no first-run setup any more: PLAY goes straight to the mode screen
