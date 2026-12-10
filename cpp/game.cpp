@@ -578,6 +578,8 @@ static const Diff DIFFS[6] = {
 
 // noise radii, straight from the web build's NOISE table
 static float g_shotNoise = -1.0f;        // capture hook: hold the noise meter at a level
+static bool g_hudOff = false;   // --hud-off photo hook: skip the HUD pass
+static bool g_forceMap = false; // --map photo hook: keep the handheld raised in a session
 static float g_flashHold = -1.0f;        // capture hook: hold the ultra flash at this age in seconds
 static bool g_aimAtMonster = false;      // capture hook: keep the camera on the nearest hunter
 static float g_shotBattery = -1.0f;      // capture hook: hold the torch charge at a level
@@ -683,6 +685,11 @@ struct Game {
   struct RoomItem { float x, z, fx, fz; int kind; int type; bool taken; bool open; float openT; };
   // ---- step 3: host-authoritative replication, two players
   struct RemotePlayer { int id = 0; float x = 0, z = 0, yaw = 0; unsigned char flags = 0; int invKeys = 0; bool caught = false; };
+  // what the other player's model needs and the wire does not carry: how long it has been animating
+  // and whether it moved since the last snapshot. Position and facing come from the host.
+  struct RemoteView { int id = 0; float x = 0, z = 0, yaw = 0, animT = 0.0f, speed = 0.0f; bool moving = false; };
+  std::vector<RemoteView> remoteViews;
+  void netSyncRemoteViews(float dt);
   bool netIsHost = false, netIsClient = false, netHelloSent = false;
   int netMyId = 0;
   unsigned int netWorldSeed = 0;
@@ -1728,6 +1735,32 @@ void Game::netMoveRemote(RemotePlayer& rp, float dt){
   netRemoteTravelled += std::sqrt((rp.x - ox) * (rp.x - ox) + (rp.z - oz) * (rp.z - oz));
 }
 
+// keep one view per remote player: carry the animation clock across snapshots and work out whether the
+// body is walking, from how far it moved since the last one (the host sends 20 snapshots a second)
+void Game::netSyncRemoteViews(float dt){
+  for(auto& rp : remotes){
+    RemoteView* v = nullptr;
+    for(auto& q : remoteViews) if(q.id == rp.id) v = &q;
+    if(!v){
+      RemoteView nv; nv.id = rp.id; nv.x = rp.x; nv.z = rp.z; nv.yaw = rp.yaw;
+      remoteViews.push_back(nv);
+      v = &remoteViews.back();
+    }
+    float dx = rp.x - v->x, dz = rp.z - v->z;
+    float d = std::sqrt(dx * dx + dz * dz);
+    v->speed = d * 20.0f;
+    v->moving = d > 0.02f;
+    v->x = rp.x; v->z = rp.z; v->yaw = rp.yaw;
+    v->animT += dt;
+    if(v->animT > 3600.0f) v->animT = 0.0f;
+  }
+  for(size_t i = remoteViews.size(); i-- > 0;){
+    bool still = false;
+    for(auto& rp : remotes) if(rp.id == remoteViews[i].id) still = true;
+    if(!still) remoteViews.erase(remoteViews.begin() + (long)i);
+  }
+}
+
 void Game::netStep(float dt){
   netClock += dt;
   // ---------- host: take input from clients, send one snapshot at 20 Hz
@@ -1859,6 +1892,7 @@ void Game::netStep(float dt){
       }
     }
     for(auto& rp : remotes) netMoveRemote(rp, dt);
+    netSyncRemoteViews(dt);
     if(netClock >= netSnapT){
       netSnapT = netClock + 0.05;                 // 20 Hz
       std::vector<unsigned char> b;
@@ -2004,6 +2038,7 @@ void Game::netStep(float dt){
           }
         }
         netSnapsRecv++;
+        netSyncRemoteViews(dt);
       }
     }
   }
@@ -2337,9 +2372,14 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     }
     glBindTexture(GL_TEXTURE_2D, wallTex);
   }
-  // the other player: a body you can actually see, with a lamp, so a friend is findable in the dark
+  // the other player: the same rigged model the hunters use, driven by the host's snapshots, with the
+  // lamp he carries so a friend stays findable in the dark
   for(auto& rp : remotes){
     if(!seesPoint(rp.x, rp.z, 34.0f)) continue;
+    const RemoteView* v = nullptr;
+    for(auto& q : remoteViews) if(q.id == rp.id) v = &q;
+    float at = v ? v->animT : 0.0f;
+    bool walking = v && v->moving;
     glBindTexture(GL_TEXTURE_2D, 0);
     {
       Mat4 sh = modelFor(rp.x, 0.02f, rp.z, 0.95f, 0.005f, 0.95f);
@@ -2349,24 +2389,54 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glDrawArrays(GL_TRIANGLES, 0, 36);
     }
     glBindTexture(GL_TEXTURE_2D, wallTex);
-    Mat4 base = matT(rp.x, 0.0f, rp.z) * matRy(rp.yaw);
-    // legs, coat, head, then the lamp he carries: five boxes, each its own shade
-    static const float body[5][7] = {
-      { -0.11f, 0.42f, 0.00f, 0.16f, 0.84f, 0.22f, 1.90f },
-      {  0.11f, 0.42f, 0.00f, 0.16f, 0.84f, 0.22f, 1.90f },
-      {  0.00f, 1.06f, 0.00f, 0.52f, 0.64f, 0.30f, 3.00f },
-      {  0.00f, 1.54f, 0.00f, 0.30f, 0.30f, 0.30f, 2.40f },
-      {  0.20f, 1.26f, 0.18f, 0.12f, 0.12f, 0.12f, 4.00f },
-    };
-    for(auto& q : body){
-      Mat4 m = base * modelFor(q[0], q[1], q[2], q[3], q[4], q[5]);
+    if(skelHunter.ok){
+      // clip slot 0 is idle, 1 is a walk: walking when the host's snapshots moved him, idle when not
+      int ai = walking ? 1 : 0;
+      float rate = walking ? 1.05f : 1.0f;
+      skelSkin(skelHunter, ai, at * rate);
+      float target = 1.86f;                       // a touch shorter than a hunter, so the two read apart
+      float sc = target / skelHunter.height;
+      float baseY = -skelHunter.minY * sc;
+      Mat4 m = modelForRot(rp.x, baseY, rp.z, sc, rp.yaw);
       glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
-      glUniform1f(glGetUniformLocation(propProg, "uTint"), q[6]);
-      glUniform3f(uTintCol, 1.00f, 0.78f, 0.46f);
-      glDrawArrays(GL_TRIANGLES, 0, 36);
+      glBindTexture(GL_TEXTURE_2D, hunterTex);
+      glUniform1f(glGetUniformLocation(propProg, "uVC"), 0.0f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+      glUniform3f(uTintCol, 1.00f, 0.84f, 0.58f); // warm, like the lamp: a friend, not a hunter
+      glBindVertexArray(skelHunter.vao);
+      glDrawElements(GL_TRIANGLES, skelHunter.indexCount, skelHunter.idx16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, (void*)0);
+      glBindVertexArray(cubeVao);
+      glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+    } else {
+      // no rig on this machine: the old boxes, so a friend is still visible rather than invisible
+      Mat4 base = matT(rp.x, 0.0f, rp.z) * matRy(rp.yaw);
+      static const float body[4][6] = {
+        { -0.11f, 0.42f, 0.00f, 0.16f, 0.84f, 0.22f },
+        {  0.11f, 0.42f, 0.00f, 0.16f, 0.84f, 0.22f },
+        {  0.00f, 1.06f, 0.00f, 0.52f, 0.64f, 0.30f },
+        {  0.00f, 1.54f, 0.00f, 0.30f, 0.30f, 0.30f },
+      };
+      for(auto& q : body){
+        Mat4 m = base * modelFor(q[0], q[1], q[2], q[3], q[4], q[5]);
+        glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+        glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.90f);
+        glUniform3f(uTintCol, 1.00f, 0.78f, 0.46f);
+        glDrawArrays(GL_TRIANGLES, 0, 36);
+      }
+      glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
     }
-    glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
-    glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+    // the lamp in his hand: a small warm cube, the thing that makes a friend findable
+    {
+      Mat4 lamp = matT(rp.x, 1.24f, rp.z) * matRy(rp.yaw) * modelFor(0.20f, 0.0f, 0.16f, 0.10f, 0.14f, 0.10f);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, lamp.m);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 4.20f);
+      glUniform3f(uTintCol, 1.00f, 0.82f, 0.52f);
+      glDrawArrays(GL_TRIANGLES, 0, 36);
+      glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+    }
   }
   // notes: a printed sheet lying on the floor, each at its own angle
   for(auto& n : notes){
@@ -3059,7 +3129,7 @@ void Game::render(){
   // The pack bar belongs in the picture, not on top of it: it is drawn into the scene image here,
   // before the multisample resolve and before the effect pass, so the grain, the wobble, the
   // scanlines and the colour bleed land on it exactly the way they land on the device.
-  if(state == 1){
+  if(state == 1 && !g_hudOff){
     glViewport(0, 0, rw, rh);
     glDisable(GL_DEPTH_TEST);
     ui.setScale(1.0f);
@@ -3127,7 +3197,7 @@ void Game::render(){
 #endif
   glViewport(0, 0, p->width, p->height);
 
-  drawHud();
+  if(!g_hudOff) drawHud();
 }
 
 // ---------------------------------------------------------------- menu chrome
@@ -3596,39 +3666,71 @@ void Game::drawDevice(float W, float H){
     if(low) ui.textTracked(dx + 18.0f, prowC + 10.0f, dead ? "DEAD" : "LOW", PXS(15.0f), 1.4f, cr, cg, cb);
   }
 
-  // ---- the maze, drawn as a wireframe: purple walls, a cyan corner tick here and there
+  // ---- the maze, drawn as a wireframe: purple walls, a cyan corner tick here and there.
+  // Co-op: the other player's device reveals the same 11 cells around him, so his patch is drawn too,
+  // in amber. Nothing is revealed that one of the two players has not stood next to.
   const int R = 11;
   float mx0 = dx + 16.0f, my0 = prowY + prowh + 10.0f;
   float mw = dw - 32.0f, mh = dy + dh - 52.0f - my0;
-  float cs = std::min(mw / (float)(2 * R + 1), mh / (float)(2 * R + 1));
-  float ox = mx0 + (mw - cs * (float)(2 * R + 1)) * 0.5f;
-  float oy = my0 + (mh - cs * (float)(2 * R + 1)) * 0.5f;
   int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
-  // the window follows the player but never runs off the edge of the maze: near a corner it
-  // slides instead of showing a black band
-  int x0 = pcx - R, z0 = pcz - R;
-  if(x0 < 0) x0 = 0;
-  if(z0 < 0) z0 = 0;
-  if(x0 > maze.W - (2 * R + 1)) x0 = std::max(0, maze.W - (2 * R + 1));
-  if(z0 > maze.H - (2 * R + 1)) z0 = std::max(0, maze.H - (2 * R + 1));
-  ui.quad(ox, oy, cs * (float)(2 * R + 1), cs * (float)(2 * R + 1), 0.018f, 0.012f, 0.034f, 0.92f);
+  int frx = 0, frz = 0;
+  bool friendOn = false;
+  if(!remotes.empty()){ frx = (int)(remotes[0].x / CELL); frz = (int)(remotes[0].z / CELL); friendOn = true; }
+  // the window is the union of both devices' patches, never more than two patches wide: a friend
+  // further away than that is an edge marker, not more map
+  int ux0 = friendOn ? std::max(frx - R, pcx - 2 * R) : pcx - R;
+  int ux1 = friendOn ? std::min(frx + R, pcx + 2 * R) : pcx + R;
+  int uz0 = friendOn ? std::max(frz - R, pcz - 2 * R) : pcz - R;
+  int uz1 = friendOn ? std::min(frz + R, pcz + 2 * R) : pcz + R;
+  int x0 = std::min(pcx - R, ux0), x1 = std::max(pcx + R, ux1);
+  int z0 = std::min(pcz - R, uz0), z1 = std::max(pcz + R, uz1);
+  x0 = std::max(0, x0); z0 = std::max(0, z0);
+  x1 = std::min(maze.W - 1, x1); z1 = std::min(maze.H - 1, z1);
+  int winW = x1 - x0 + 1, winH = z1 - z0 + 1;
+  float cs = std::min(mw / (float)winW, mh / (float)winH);
+  float ox = mx0 + (mw - cs * (float)winW) * 0.5f;
+  float oy = my0 + (mh - cs * (float)winH) * 0.5f;
+  ui.quad(ox, oy, cs * (float)winW, cs * (float)winH, 0.018f, 0.012f, 0.034f, 0.92f);
   const float t = 3.4f;
-  for(int z = z0; z <= z0 + 2 * R; z++)
-    for(int x = x0; x <= x0 + 2 * R; x++){
+  for(int z = z0; z <= z1; z++)
+    for(int x = x0; x <= x1; x++){
       if(x < 0 || z < 0 || x >= maze.W || z >= maze.H) continue;
+      bool mine = std::abs(x - pcx) <= R && std::abs(z - pcz) <= R;
+      bool his = friendOn && std::abs(x - frx) <= R && std::abs(z - frz) <= R;
+      if(!mine && !his) continue;
       float px = ox + (float)(x - x0) * cs, py = oy + (float)(z - z0) * cs;
+      // his patch, where it is only his, is amber and dimmer: you can tell whose device saw it
+      float er = mine ? 0.780f : 0.900f, eg = mine ? 0.330f : 0.560f, eb = mine ? 0.980f : 0.180f;
       if(maze.grid[maze.idx(x, z)] != 1){
-        ui.quad(px, py, cs, cs, 0.105f, 0.055f, 0.200f, 0.70f);        // open floor, violet glow
+        if(mine) ui.quad(px, py, cs, cs, 0.105f, 0.055f, 0.200f, 0.70f);        // open floor, violet glow
+        else ui.quad(px, py, cs, cs, 0.150f, 0.090f, 0.030f, 0.55f);            // his floor, amber glow
         continue;
       }
-      ui.quad(px, py, cs, cs, 0.028f, 0.020f, 0.070f, 0.90f);
-      if(!maze.isWall(x, z - 1)) ui.quad(px, py, cs, t, 0.780f, 0.330f, 0.980f, 1.0f);
-      if(!maze.isWall(x, z + 1)) ui.quad(px, py + cs - t, cs, t, 0.780f, 0.330f, 0.980f, 1.0f);
-      if(!maze.isWall(x - 1, z)) ui.quad(px, py, t, cs, 0.780f, 0.330f, 0.980f, 1.0f);
-      if(!maze.isWall(x + 1, z)) ui.quad(px + cs - t, py, t, cs, 0.780f, 0.330f, 0.980f, 1.0f);
-      if(((x * 7 + z * 3) & 7) == 0)
+      ui.quad(px, py, cs, cs, mine ? 0.028f : 0.045f, mine ? 0.020f : 0.030f, mine ? 0.070f : 0.020f, 0.90f);
+      if(!maze.isWall(x, z - 1)) ui.quad(px, py, cs, t, er, eg, eb, 1.0f);
+      if(!maze.isWall(x, z + 1)) ui.quad(px, py + cs - t, cs, t, er, eg, eb, 1.0f);
+      if(!maze.isWall(x - 1, z)) ui.quad(px, py, t, cs, er, eg, eb, 1.0f);
+      if(!maze.isWall(x + 1, z)) ui.quad(px + cs - t, py, t, cs, er, eg, eb, 1.0f);
+      if(mine && ((x * 7 + z * 3) & 7) == 0)
         ui.quad(px + cs * 0.5f - 1.8f, py + cs * 0.5f - 1.8f, 3.6f, 3.6f, 0.400f, 0.950f, 1.0f, 0.85f);
     }
+  // him: an amber arrow where his device puts him, and an edge marker when he is off this window
+  if(friendOn){
+    if(frx >= x0 && frx <= x1 && frz >= z0 && frz <= z1){
+      float fxp = ox + (float)(frx - x0) * cs + cs * 0.5f, fyp = oy + (float)(frz - z0) * cs + cs * 0.5f;
+      ui.discFade(fxp, fyp, cs * 1.4f, 1.0f, 0.85f, 0.55f, 0.34f, 16);
+      float fyaw = remotes.empty() ? 0.0f : remotes[0].yaw;
+      ui.tri(fxp, fyp, cs * 0.86f, -fyaw, 0.10f, 0.06f, 0.02f, 0.90f);
+      ui.tri(fxp, fyp, cs * 0.62f, -fyaw, 1.00f, 0.72f, 0.30f, 1.0f);
+    } else {
+      float fxp = ox + (float)(frx - x0) * cs + cs * 0.5f, fyp = oy + (float)(frz - z0) * cs + cs * 0.5f;
+      fxp = clampf(fxp, ox + 5.0f, ox + cs * (float)winW - 5.0f);
+      fyp = clampf(fyp, oy + 5.0f, oy + cs * (float)winH - 5.0f);
+      ui.disc(fxp, fyp, 4.0f, 1.0f, 0.72f, 0.30f, 0.95f, 12);
+      char fb[16]; snprintf(fb, sizeof fb, "%dm", (int)(std::sqrt((remotes[0].x - pos.x) * (remotes[0].x - pos.x) + (remotes[0].z - pos.z) * (remotes[0].z - pos.z))));
+      ui.text(fxp + 7.0f, fyp - 5.0f, fb, PXS(11.0f), 1.0f, 0.78f, 0.40f);
+    }
+  }
   // you: a white arrow pointing the way you are looking, with a soft glow behind it
   float ccx = ox + (float)(pcx - x0) * cs + cs * 0.5f, ccy = oy + (float)(pcz - z0) * cs + cs * 0.5f;
   ui.discFade(ccx, ccy, cs * 1.6f, 1.0f, 1.0f, 1.0f, 0.42f, 18);
@@ -4001,7 +4103,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.37", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.38", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -5173,6 +5275,8 @@ int gameRun(Platform* p, int argc, char** argv){
   std::string netConnectTo = "";
   std::string netCaFile = "";      // extra CA file (--net-ca): adds trust, never removes it
   bool netSelftest = false;        // --net-selftest URL: connect, report, one verdict line
+  bool netShotRemote = false;      // --net-shot-remote: host-only, stand player 1 beside the camera for a photo
+  bool netNoDevice = false;        // --no-device: photo hook, keep the handheld closed so the friend is unobstructed
   int netCheckPort = 0;            // --net-check-port N: the local host's port, probed by the selftest
   static NetServer netSrv;                      // one listener for the life of the process
   static bool netOn = false;
@@ -5207,6 +5311,9 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--net-effect-test")) netEffectTest = true;
     else if(!strcmp(argv[i], "--net-win-test")) netWinTest = true;
     else if(!strcmp(argv[i], "--net-near-hunter") && i + 1 < argc) netNearHunter = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--net-shot-remote")) netShotRemote = true;
+    else if(!strcmp(argv[i], "--no-device")) netNoDevice = true;
+    else if(!strcmp(argv[i], "--hud-off")) g_hudOff = true;
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--diff") && i + 1 < argc){ g.diffSel = atoi(argv[++i]); diffOverride = g.diffSel; }
     else if(!strcmp(argv[i], "--run")) autorun = true;
@@ -5294,7 +5401,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--at-note")) atNoteShot = true;
     else if(!strcmp(argv[i], "--at-door")) atDoorShot = true;
     else if(!strcmp(argv[i], "--door-open")) doorOpenShot = true;
-    else if(!strcmp(argv[i], "--map")) mapShot = true;
+    else if(!strcmp(argv[i], "--map")){ mapShot = true; g_forceMap = true; }
     else if(!strcmp(argv[i], "--inv")) invShot = true;
     else if(!strcmp(argv[i], "--verify-keys")) verifyKeys = true;
     else if(!strcmp(argv[i], "--verify-bob")) verifyBob = true;
@@ -7118,7 +7225,7 @@ int gameRun(Platform* p, int argc, char** argv){
     while(netNow() - t0 < netSessionSecs){
       if(netOn) netSrv.poll();
       netCli.poll();
-      if(netSelftest && g.netWelcomed > 0 && g.netSnapsRecv > 5 && netNow() - t0 > 1.5) break;   // success does not need the full window
+      if(netSelftest && shot.empty() && g.netWelcomed > 0 && g.netSnapsRecv > 5 && netNow() - t0 > 1.5) break;   // success does not need the full window
       if(g.netIsClient && g.netWelcomed == 0 && !netCli.open && !netCli.connecting && !netCli.resolving && netNow() - lastTryT > 4.0){
         lastTryT = netNow();
         fprintf(stderr, "net: retry connect (%s)\n", netCli.status.c_str());
@@ -7214,9 +7321,34 @@ int gameRun(Platform* p, int argc, char** argv){
         g.doorOpen = true;
         fprintf(stderr, "net-poke: host searched item %d, took key 0, opened the door\n", netPoke);
       }
+      if(netNoDevice){ g.mapOpen = false; g.devAnim = 0.0f; }
+      if(g_forceMap){ g.mapOpen = true; g.devAnim = 1.0f; }
+      if(netShotRemote && g.netIsHost && !g.remotes.empty()){
+        // photo hook: stand the remote ahead and to the right of the camera, facing it, in open floor
+        float fx = -std::sin(g.yaw), fz = -std::cos(g.yaw);     // camera forward
+        float rx = -fz, rz = fx;                                 // camera right
+        const float angs[4] = { 0.40f, 0.30f, -0.40f, 0.55f };   // just off centre
+        const float distNear[3] = { 2.20f, 2.80f, 3.40f };
+        const float distFar[3]  = { 6.20f, 7.60f, 4.80f };   // --map: a few cells apart, so his patch reaches past mine
+        const float* dist = g_forceMap ? distFar : distNear;
+        bool placed = false;
+        for(int ai = 0; ai < 4 && !placed; ai++)
+          for(int di = 0; di < 3 && !placed; di++){
+            float ca = std::cos(angs[ai]), sa = std::sin(angs[ai]);
+            float px = g.pos.x + (fx * ca + rx * sa) * dist[di];
+            float pz = g.pos.z + (fz * ca + rz * sa) * dist[di];
+            if(g.maze.isWall((int)(px / CELL), (int)(pz / CELL))) continue;
+            if(!g.seesPoint(px, pz, 34.0f)) continue;
+            g.remotes[0].x = px; g.remotes[0].z = pz;
+            g.remotes[0].yaw = g.yaw + 3.14159265f;              // face the camera
+            g.remotes[0].flags &= ~1u;                           // stand still: idle pose
+            placed = true;
+          }
+        if(!placed){ g.remotes[0].x = g.pos.x + fx * 2.2f; g.remotes[0].z = g.pos.z + fz * 2.2f; g.remotes[0].yaw = g.yaw + 3.14159265f; }
+      }
       g.loadT = 0.0f;                                           // no loading splash: the world is up
       // the session is a 60 Hz tick; a surfaceless render every 10th frame keeps the timing honest
-      bool capFrame = !shot.empty() && sessFrame == 210;
+      bool capFrame = !shot.empty() && !g.remotes.empty() && sessFrame >= 210;
       if(capFrame){
         // the multi-pass frame needs a few consecutive draws before it is a picture, not a black buffer
         for(int k = 0; k < 40; k++){
