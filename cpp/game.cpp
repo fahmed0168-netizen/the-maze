@@ -4001,7 +4001,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.35", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.36", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -5336,6 +5336,16 @@ int gameRun(Platform* p, int argc, char** argv){
   if(netHostPort > 0){
     if(netSrv.listen(netHostPort, netAny)){ netOn = true; fprintf(stderr, "net: listening on ws://%s:%d\n", netAny ? "0.0.0.0" : "127.0.0.1", netHostPort); }
     else fprintf(stderr, "net: could not listen on port %d\n", netHostPort);
+    // The network step runs inside updateGame, which only runs while a run is being played. A host
+    // sitting at the menu therefore accepts the connection, answers the handshake, and then does
+    // nothing at all - no welcome, no snapshots. Start the run now instead of waiting for a keypress.
+    if(!netSelftest && netConnectTo.empty() && netHostPort > 0){
+      g.startRun(false);
+      g.state = 1;
+      g.pos = Vec3((g.maze.spawnX + 0.5f) * CELL, 1.62f, (g.maze.spawnZ + 0.5f) * CELL);
+      fprintf(stderr, "net: hosting - the run starts now, so a joining player is not left at the menu\n");
+      netSrvLog("host run started automatically (state=1) so a joining player is not left at the menu");
+    }
   }
   if(netSelftest && netSessionSecs < 12.0) netSessionSecs = 12.0;
   if(!netConnectTo.empty()){

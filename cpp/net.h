@@ -350,6 +350,14 @@ static std::string netShow(const std::string& v, size_t maxLen){
   return o;
 }
 
+// first bytes of a buffer, as hex, for the "not a complete frame yet" line
+static std::string netHex(const std::vector<unsigned char>& v, size_t maxLen){
+  static const char* d = "0123456789abcdef";
+  std::string o;
+  for(size_t i = 0; i < v.size() && i < maxLen; i++){ o += d[v[i] >> 4]; o += d[v[i] & 15]; o += ' '; }
+  return o;
+}
+
 // the host has no console when tunnel.bat starts it, so its side of the story goes to a file too
 static void netSrvLog(const char* fmt, ...){
   char line[2048];
@@ -380,7 +388,7 @@ struct NetServer {
     double connectedAt = 0;
     std::string peer = "-";
     // diagnostics: what arrived, when, and why the connection ended
-    int readCount = 0;
+    int readCount = 0, framesSeen = 0, sentMsgs = 0;
     bool answered = false;                  // did we ever send the 101 back?
     std::string headSeen;                   // the first 400 bytes of the request, for the close line
     std::string closeReason = "unknown";
@@ -441,6 +449,8 @@ struct NetServer {
     std::vector<unsigned char> f;
     netEncode(f, p, n, 0x2, false);
     c.outq.push_back(std::move(f));
+    if(c.sentMsgs < 12) netSrvLog("queue id=%d msg=%d bytes=%d firstByte=%d", c.id, c.sentMsgs + 1, (int)n, n ? ((const unsigned char*)p)[0] : -1);
+    c.sentMsgs++;
     return true;
   }
 
@@ -546,7 +556,14 @@ struct NetServer {
         std::vector<unsigned char> f;
         f.insert(f.end(), resp.begin(), resp.end());
         c.outq.push_back(std::move(f));
+        // anything after the blank line in the same read is the first frame, not more request:
+        // dropping it is how a client's hello could vanish before the host ever saw it
+        std::string rest = c.req.substr(end + 4);
         c.req.clear();
+        if(!rest.empty()){
+          c.in.insert(c.in.end(), rest.begin(), rest.end());
+          netSrvLog("handshake id=%d had %d frame bytes behind it, kept them: %s", c.id, (int)rest.size(), netHex(c.in, 16).c_str());
+        }
         c.hs = true;
         c.answered = true;
         netSrvLog("answered id=%d 101 after=%.1fms", c.id, (netNow() - c.connectedAt) * 1000.0);
@@ -556,9 +573,22 @@ struct NetServer {
       int guard = 0;
       for(;;){
         NetFrame fr;
+        int maskedPeek = c.in.size() > 1 ? ((c.in[1] & 0x80) != 0) : -1;
         int used = netParseFrame(c.in, fr);
-        if(used < 0){ c.dead = true; c.closeReason = "bad frame"; break; }
-        if(used == 0) break;
+        if(used < 0){
+          c.dead = true; c.closeReason = "bad frame";
+          netSrvLog("bad frame id=%d in=%d head=%s", c.id, (int)c.in.size(), netHex(c.in, 16).c_str());
+          break;
+        }
+        if(used == 0){
+          if(c.in.size() > 0 && (c.framesSeen < 40 || c.framesSeen % 200 == 0))
+            netSrvLog("wait id=%d frames=%d in=%d bytes head=%s (no complete frame yet)", c.id, c.framesSeen, (int)c.in.size(), netHex(c.in, 12).c_str());
+          break;
+        }
+        if(c.framesSeen < 40 || c.framesSeen % 200 == 0)
+          netSrvLog("frame id=%d #%d op=%d len=%d fin=%d masked=%d used=%d in=%d",
+                    c.id, c.framesSeen + 1, fr.opcode, (int)fr.payload.size(), (int)fr.fin, maskedPeek, used, (int)c.in.size());
+        c.framesSeen++;
         c.in.erase(c.in.begin(), c.in.begin() + used);
         if(fr.opcode == 0x8){ c.dead = true; c.closeReason = "client sent a close frame"; break; }
         if(fr.opcode == 0x9){                                       // ping -> pong
@@ -598,7 +628,10 @@ struct NetServer {
           continue;
         }
         if(n == 0) break;
-        if(!netWouldBlock()){ c.dead = true; c.closeReason = "send failed"; }
+        if(!netWouldBlock()){
+          c.dead = true; c.closeReason = "send failed";
+          netSrvLog("send failed id=%d after=%llu bytes queued=%d", c.id, c.txBytes, (int)c.outq.size());
+        }
         break;
       }
     }
@@ -606,9 +639,9 @@ struct NetServer {
     for(size_t i = conns.size(); i-- > 0;){
       if(conns[i].dead){
         Conn& c = conns[i];
-        netSrvLog("close id=%d reason=%s answered=%d after=%.1fms reads=%d rx=%llu tx=%llu",
+        netSrvLog("close id=%d reason=%s answered=%d after=%.1fms reads=%d frames=%d rx=%llu tx=%llu msgsQueued=%d",
                   c.id, c.closeReason.c_str(), (int)c.answered, (netNow() - c.connectedAt) * 1000.0,
-                  c.readCount, c.rxBytes, c.txBytes);
+                  c.readCount, c.framesSeen, c.rxBytes, c.txBytes, c.sentMsgs);
         if(!c.answered)
           netSrvLog("closed-unanswered id=%d peer=%s after=%.1fms the request was \"%s\"",
                     c.id, c.peer.c_str(), (netNow() - c.connectedAt) * 1000.0,

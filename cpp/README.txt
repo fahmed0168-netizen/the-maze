@@ -1,4 +1,4 @@
-# MAZEBOUND v3.19.35 - Windows build
+# MAZEBOUND v3.19.36 - Windows build
 
 Unzip anywhere and run MAZEBOUND.exe. Keep the `assets` folder next to the exe; the intro cutscene
 lives in `assets/cutscene` (480 frames plus the audio), so do not move or trim that folder.
@@ -233,7 +233,7 @@ the exact processing are in `assets/CREDITS-zoom.txt`. The one exception to CC0 
 `assets/font.ttf` (Liberation Sans, SIL Open Font License 1.1), see `assets/LICENSE-font.txt`.
 
 --------------------------------------------------------------------------
-CO-OP (v3.19.35)
+CO-OP (v3.19.36)
 
 Two copies of the game can share one maze. The host runs the world and the second player joins it:
 same maze, same keys, same hunters, same drawers. Each player sees the other's body moving. Every
@@ -253,7 +253,8 @@ position and every change in the world is decided by the host - the second playe
 
 HOW TO TRY IT ON ONE PC
 Double-click host.bat, then double-click join.bat and press Enter when it asks for the host address
-(blank means this PC). Two windows open: the first hosts the room, the second joins it.
+(blank means this PC). Two windows open: the first hosts the room, the second joins it. A host starts
+inside the maze straight away, because a host sitting at the menu cannot answer a player who joins.
 
 HOW TO TRY IT ON TWO PCS ON THE SAME WIFI
 Run host.bat on the first PC. It listens on every network interface, so Windows will ask once whether
