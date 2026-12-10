@@ -428,7 +428,7 @@ static const char* WORLD_FS =
   "  vec3 col=base*(vec3(uAmbient*0.035)+vec3(0.55,0.66,0.85)*moon*0.05+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.34+vec3(1.00,0.97,0.93)*fl*3.0)+fillv;\n"
   "  float f=clamp((dc-uFogNear)/(uFogFar-uFogNear),0.0,1.0);\n"
   "  col=col*1.18*uBright; col=col/(col+0.62);\n"
-  "  FragColor=vec4(mix(col,uFogColor,f),texture(uTex,vUV).a);\n"
+  "  FragColor=vec4(mix(col,uFogColor,f),1.0);\n"
   "}\n";
 static const char* PROP_VS =
   "#version 330 core\n"
@@ -3641,57 +3641,75 @@ void Game::drawDevice(float W, float H){
     }
   }
 
-  // ---- one compact header line: how many keys, how loud you are, how much charge is left.
-  // The three-badge header and the separate power row are gone: the panel is something you
-  // glance at in a corner, so only what earns the space stays.
-  const float hy = dy + 12.0f, hh = 54.0f;
+  // ---- header: the three badges are back, scaled to the small panel. Danger ring on the right,
+  // the big key counter in the middle, the noise bars on the left, exactly as the full-size device
+  // had them, just tighter.
+  const float hy = dy + 10.0f, hh = 58.0f;
+  {
+    float bcx = dx + dw - 46.0f, bcy = hy + hh * 0.5f, br = 22.0f;
+    float dg = clampf((danger - 0.15f) * 2.0f, 0.0f, 1.0f);
+    float pulse = 0.82f + 0.18f * std::sin(timeSec * 7.0f);
+    float lit = dg * pulse;
+    if(lit > 0.05f) ui.discFade(bcx, bcy, br * 2.1f, 1.0f, 0.16f, 0.20f, 0.55f * lit, 20);
+    ui.disc(bcx, bcy, br, 0.075f, 0.058f, 0.075f, 0.95f, 20);
+    ui.disc(bcx, bcy, br, 0.280f + 0.720f * lit, 0.100f + 0.060f * lit, 0.120f + 0.080f * lit, 1.0f, 20);
+    ui.disc(bcx, bcy, br - 4.5f, 0.075f, 0.058f, 0.075f, 1.0f, 20);
+    ui.disc(bcx, bcy, br * 0.30f, 0.300f + 0.700f * lit, 0.120f + 0.040f * lit, 0.130f + 0.070f * lit, 1.0f, 14);
+  }
   {
     char nb[24];
     snprintf(nb, sizeof nb, "%d", invKeys);
-    float nw = ui.trackedWidth(nb, PXS(42.0f), 1.6f);
-    ui.textTracked(dx + 18.0f, hy, nb, PXS(42.0f), 1.6f, 0.985f, 0.988f, 1.0f);
+    float nw = ui.trackedWidth(nb, PXS(40.0f), 1.8f);
+    ui.textTracked(dx + dw * 0.5f - nw * 0.5f, hy, nb, PXS(40.0f), 1.8f, 0.985f, 0.988f, 1.0f);
     char sb[24];
     snprintf(sb, sizeof sb, "OF %d", keysNeeded);
-    ui.textTracked(dx + 24.0f + nw, hy + 20.0f, sb, PXS(18.0f), 1.1f, 0.870f, 0.930f, 0.980f);
-    // how loud you are: six short bars, right of the count
+    ui.textTrackedCentered(dx + dw * 0.5f, hy + 42.0f, sb, PXS(15.0f), 1.1f, 0.870f, 0.930f, 0.980f);
+  }
+  {
+    float rcx = dx + 46.0f, rcy = hy + hh * 0.5f;
+    ui.quad(rcx - 25.0f, rcy - 22.0f, 50.0f, 44.0f, 0.070f, 0.055f, 0.070f, 0.95f);
+    ui.frame(rcx - 25.0f, rcy - 22.0f, 50.0f, 44.0f, 2.0f, 0.900f, 0.190f, 0.230f, 1.0f);
     int nbar = (int)clampf(noiseLevel * 6.0f + 0.5f, 0.0f, 6.0f);
     for(int i = 0; i < 6; i++){
-      bool lit = i < nbar;
-      ui.quad(dx + 172.0f + (float)i * 9.0f, hy + 32.0f, 6.0f, 13.0f,
-              lit ? 0.950f : 0.220f, lit ? 0.190f : 0.150f, lit ? 0.230f : 0.170f, 1.0f);
+      bool blit = i < nbar;
+      ui.quad(rcx - 16.0f, rcy - 16.0f + (float)i * 5.6f, 32.0f, 3.6f,
+              blit ? 0.950f : 0.220f, blit ? 0.190f : 0.150f, blit ? 0.230f : 0.170f, 1.0f);
     }
+  }
+
+  // ---- the charge row: same amber well, frame, segment marks and LED as the full-size device
+  const float prowh = 32.0f;
+  float prowY = hy + hh + 6.0f, prowC = prowY + prowh * 0.5f;
+  {
     float bt = clampf(battShown, 0.0f, 1.0f);
     bool dead = bt <= 0.001f;
     bool low = bt < 0.34f;
     float cr = low ? 0.900f : 1.000f, cg = low ? 0.230f : 0.580f, cb = low ? 0.170f : 0.120f;
+    ui.textTracked(dx + 16.0f, prowC - 7.0f, "POWER", PXS(14.0f), 2.2f, 0.760f, 0.830f, 0.880f);
+    float bh = clampf(11.0f * clampf(st.battScale, 0.60f, 2.00f), 7.0f, 22.0f);
+    float wx = dx + 78.0f, ww = dw - 78.0f - 70.0f;
+    float wy = prowC - bh * 0.5f - 3.0f, wh = bh + 6.0f;
+    ui.quad(wx, wy, ww, wh, 0.008f, 0.012f, 0.014f, 0.96f);
+    ui.quad(wx, wy, ww, 2.0f, 0.0f, 0.0f, 0.0f, 0.60f);
+    ui.frame(wx, wy, ww, wh, 1.0f, 1.0f, 1.0f, 1.0f, 0.055f);
+    float iw = (ww - 6.0f) * bt;
+    ui.quad(wx + 3.0f, wy + 3.0f, iw, bh, cr, cg, cb, 1.0f);
+    ui.quad(wx + 3.0f, wy + 3.0f, iw, 2.0f, 1.0f, 0.90f, 0.62f, 0.45f);
+    for(int i = 1; i < 9; i++)
+      ui.quad(wx + 3.0f + (float)i * ((ww - 6.0f) / 9.0f), wy + 3.0f, 1.6f, bh, 0.015f, 0.018f, 0.020f, 0.40f);
     char pb[16];
     snprintf(pb, sizeof pb, "%d%%", (int)(bt * 100.0f + 0.5f));
-    float ptw = ui.textWidth(pb, PXS(24.0f));
-    ui.text(dx + dw - 30.0f - ptw, hy + 4.0f, pb, PXS(24.0f), 0.972f, 0.949f, 0.914f);
-    ui.disc(dx + dw - 18.0f, hy + 17.0f, 4.0f, cr, cg, cb, dead ? 0.25f : 0.85f);
-    if(low) ui.textTracked(dx + dw - 30.0f - ptw, hy + 32.0f, dead ? "DEAD" : "LOW", PXS(15.0f), 1.4f, cr, cg, cb);
-    // danger: the ring badge is gone; one LED that breathes says the same thing
-    float dg = clampf((danger - 0.15f) * 2.0f, 0.0f, 1.0f);
-    float pulse = 0.82f + 0.18f * std::sin(timeSec * 7.0f);
-    float litd = dg * pulse;
-    ui.disc(dx + dw - 62.0f, hy + 40.0f, 4.0f, 0.90f, 0.19f, 0.23f, 0.18f + 0.82f * litd, 16);
-    if(litd > 0.05f) ui.discFade(dx + dw - 62.0f, hy + 40.0f, 15.0f, 1.0f, 0.16f, 0.20f, 0.50f * litd, 16);
-  }
-  // the charge as one thin line along the bottom edge: the bar without its well, frame or marks
-  {
-    float bt2 = clampf(battShown, 0.0f, 1.0f);
-    bool low2 = bt2 < 0.34f;
-    float cr2 = low2 ? 0.900f : 1.000f, cg2 = low2 ? 0.230f : 0.580f, cb2 = low2 ? 0.170f : 0.120f;
-    ui.quad(dx + 16.0f, dy + dh - 13.0f, dw - 32.0f, 3.0f, 0.10f, 0.10f, 0.12f, 0.55f);
-    ui.quad(dx + 16.0f, dy + dh - 13.0f, (dw - 32.0f) * bt2, 3.0f, cr2, cg2, cb2, 1.0f);
+    ui.text(dx + dw - 26.0f - ui.textWidth(pb, PXS(19.0f)), prowC - 10.0f, pb, PXS(19.0f), 0.972f, 0.949f, 0.914f);
+    ui.disc(dx + dw - 16.0f, prowC, 3.4f, cr, cg, cb, dead ? 0.25f : 0.85f);
+    if(low) ui.textTracked(dx + 16.0f, prowC + 8.0f, dead ? "DEAD" : "LOW", PXS(12.0f), 1.4f, cr, cg, cb);
   }
 
   // ---- the maze, drawn as a wireframe: purple walls, a cyan corner tick here and there.
   // Co-op: the other player's device reveals the same 11 cells around him, so his patch is drawn too,
   // in amber. Nothing is revealed that one of the two players has not stood next to.
   const int R = 11;
-  float mx0 = dx + 16.0f, my0 = hy + hh + 12.0f;
-  float mw = dw - 32.0f, mh = dy + dh - 30.0f - my0;
+  float mx0 = dx + 16.0f, my0 = prowY + prowh + 10.0f;
+  float mw = dw - 32.0f, mh = dy + dh - 38.0f - my0;
   int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
   int frx = 0, frz = 0;
   bool friendOn = false;
