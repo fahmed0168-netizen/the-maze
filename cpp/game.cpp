@@ -588,6 +588,7 @@ static float g_shotNoise = -1.0f;        // capture hook: hold the noise meter a
 static bool g_hudOff = false;   // --hud-off photo hook: skip the HUD pass
 static bool g_forceMap = false; // --map photo hook: keep the handheld raised in a session
 static bool g_darkShot = false; // --net-dark photo hook: keep the torch out for a whole session
+static float g_photoYaw = 0.0f;  // --yaw-deg photo hook: turn the camera for a comparison shot
 static float g_walkPhase = -1.0f; // --net-walk-phase photo hook: hold the friend mid-stride for a still
 static float g_flashHold = -1.0f;        // capture hook: hold the ultra flash at this age in seconds
 static bool g_aimAtMonster = false;      // capture hook: keep the camera on the nearest hunter
@@ -2917,13 +2918,13 @@ void Game::drawDevice3D(){
   // and tilt, and TAB slides it up from under the bottom edge and back down again.
   float bx = bobX * 0.55f, by = (bobY + landDip) * 0.45f;
   float s = clampf(st.devScale, 0.70f, 1.60f);
-  const float canvasAspect = 512.0f / 586.0f;
+  const float canvasAspect = 512.0f / 436.0f;
   const float d = 0.42f;                     // how far the panel sits from the eye
   float tanHalf = std::tan(0.5f * effFov * 3.14159265f / 180.0f);
   float aspect = (float)p->width / (float)std::max(1, p->height);
   // how much of the frame it covers, as a fraction of the frame: it grows with DEVICE SIZE, but
   // never past the margins, so the whole panel and its footer stay inside the picture
-  float hf = std::min(0.857f * s, 0.94f);
+  float hf = std::min(0.52f * s, 0.66f);   // a glance in the corner, not half the frame
   float wf = hf * canvasAspect / aspect;
   if(wf > 0.44f){ wf = 0.44f; hf = wf * aspect / canvasAspect; }
   float rightNdc = 0.90f, bottomNdc = -0.93f;
@@ -3147,14 +3148,14 @@ void Game::render(){
   if(mapOpen || devAnim > 0.001f){
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-    ensureDevTarget(512, 586);
+    ensureDevTarget(512, 436);
     glBindFramebuffer(GL_FRAMEBUFFER, devFbo);
-    glViewport(0, 0, 512, 586);
+    glViewport(0, 0, 512, 436);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ui.setScale(1.0f);                       // the device has its own canvas: never the HUD scale
-    drawDevice(512.0f, 586.0f);
-    ui.flush(512, 586);
+    drawDevice(512.0f, 436.0f);
+    ui.flush(512, 436);
     glDisable(GL_SCISSOR_TEST);              // drawDevice clips the panel contents to the slab
     ui.setScale(uiScaleNow());
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
@@ -3586,9 +3587,9 @@ void Game::drawDevice(float W, float H){
   // Layout taken from the reference shot: a dark translucent tablet with a cyan rim light,
   // a header of three badges (red ring, big white counter, red segmented bars) and
   // a purple wireframe maze under it with a red dot for the player.
-  const float dw = 452.0f, dh = 554.0f;
+  const float dw = 452.0f, dh = 404.0f;
   float dx = (W - dw) * 0.5f, dy = (H - dh) * 0.5f;
-  const float rad = 26.0f;
+  const float rad = 22.0f;
   auto rrect = [&](float x, float y, float w, float h, float r, float cr, float cg, float cb, float ca){
     ui.quad(x + r, y, w - 2.0f * r, h, cr, cg, cb, ca);
     ui.quad(x, y + r, r, h - 2.0f * r, cr, cg, cb, ca);
@@ -3606,7 +3607,7 @@ void Game::drawDevice(float W, float H){
   // everything from here is clipped to the slab, so a badge glow can never spill out over the world
   glEnable(GL_SCISSOR_TEST);
   glScissor((GLint)dx, (GLint)(H - (dy + dh)), (GLsizei)dw, (GLsizei)dh);
-  rrect(dx, dy, dw, dh, rad, 0.010f, 0.014f, 0.022f, 0.94f);          // dark translucent glass
+  rrect(dx, dy, dw, dh, rad, 0.008f, 0.011f, 0.018f, 0.97f);          // dark glass, nearly opaque so the lines read
   rrect(dx + 4.0f, dy + 4.0f, dw - 8.0f, dh - 8.0f, rad - 4.0f, 0.018f, 0.030f, 0.044f, 0.55f);
   // the rim light: four straight runs plus a ring at each rounded corner
   ui.quad(dx + rad, dy, dw - 2.0f * rad, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
@@ -3635,79 +3636,57 @@ void Game::drawDevice(float W, float H){
     }
   }
 
-  // ---- header: noise meter, big white counter, danger flag, left to right
-  const float hy = dy + 20.0f, hh = 92.0f;
-  {
-    float bcx = dx + dw - 66.0f, bcy = hy + hh * 0.5f, br = 34.0f;
-    // the badge is a danger flag: a dim ring when nothing is hunting you, a bright pulsing one
-    // when a hunter is after you or close. It reads the same danger value as the red vignette.
-    float dg = clampf((danger - 0.15f) * 2.0f, 0.0f, 1.0f);
-    float pulse = 0.82f + 0.18f * std::sin(timeSec * 7.0f);   // it breathes, it never goes dark
-    float lit = dg * pulse;
-    if(lit > 0.05f) ui.discFade(bcx, bcy, br * 2.1f, 1.0f, 0.16f, 0.20f, 0.55f * lit, 22);
-    ui.disc(bcx, bcy, br, 0.075f, 0.058f, 0.075f, 0.95f, 24);
-    ui.disc(bcx, bcy, br, 0.280f + 0.720f * lit, 0.100f + 0.060f * lit, 0.120f + 0.080f * lit, 1.0f, 24);
-    ui.disc(bcx, bcy, br - 6.0f, 0.075f, 0.058f, 0.075f, 1.0f, 24);
-    ui.disc(bcx, bcy, br * 0.30f, 0.300f + 0.700f * lit, 0.120f + 0.040f * lit, 0.130f + 0.070f * lit, 1.0f, 16);
-  }
+  // ---- one compact header line: how many keys, how loud you are, how much charge is left.
+  // The three-badge header and the separate power row are gone: the panel is something you
+  // glance at in a corner, so only what earns the space stays.
+  const float hy = dy + 12.0f, hh = 54.0f;
   {
     char nb[24];
     snprintf(nb, sizeof nb, "%d", invKeys);
-    float nw = ui.trackedWidth(nb, PXS(62.0f), 2.0f);
-    ui.textTracked(dx + dw * 0.5f - nw * 0.5f, hy + 2.0f, nb, PXS(62.0f), 2.0f, 0.985f, 0.988f, 1.0f);
+    float nw = ui.trackedWidth(nb, PXS(42.0f), 1.6f);
+    ui.textTracked(dx + 18.0f, hy, nb, PXS(42.0f), 1.6f, 0.985f, 0.988f, 1.0f);
     char sb[24];
     snprintf(sb, sizeof sb, "OF %d", keysNeeded);
-    ui.textTrackedCentered(dx + dw * 0.5f, hy + 68.0f, sb, PXS(19.0f), 1.1f, 0.870f, 0.930f, 0.980f);
-  }
-  {
-    float rcx = dx + 66.0f, rcy = hy + hh * 0.5f;
-    ui.quad(rcx - 33.0f, rcy - 30.0f, 66.0f, 60.0f, 0.070f, 0.055f, 0.070f, 0.95f);
-    ui.frame(rcx - 33.0f, rcy - 30.0f, 66.0f, 60.0f, 3.0f, 0.900f, 0.190f, 0.230f, 1.0f);
-    // the segmented block is the noise meter now: six bars, how loud you are at this moment
-    int nb = (int)clampf(noiseLevel * 6.0f + 0.5f, 0.0f, 6.0f);
+    ui.textTracked(dx + 24.0f + nw, hy + 20.0f, sb, PXS(18.0f), 1.1f, 0.870f, 0.930f, 0.980f);
+    // how loud you are: six short bars, right of the count
+    int nbar = (int)clampf(noiseLevel * 6.0f + 0.5f, 0.0f, 6.0f);
     for(int i = 0; i < 6; i++){
-      bool lit = i < nb;
-      ui.quad(rcx - 21.0f, rcy - 22.0f + (float)i * 8.0f, 42.0f, 5.0f,
+      bool lit = i < nbar;
+      ui.quad(dx + 172.0f + (float)i * 9.0f, hy + 32.0f, 6.0f, 13.0f,
               lit ? 0.950f : 0.220f, lit ? 0.190f : 0.150f, lit ? 0.230f : 0.170f, 1.0f);
     }
-  }
-
-  // ---- the charge: the bar that used to hang off the camera now sits on the panel, one row
-  // under the header, with the map under it. Same amber well, same segments, same LED logic.
-  const float prowh = 46.0f;
-  float prowY = hy + hh + 6.0f, prowC = prowY + prowh * 0.5f;
-  {
     float bt = clampf(battShown, 0.0f, 1.0f);
     bool dead = bt <= 0.001f;
     bool low = bt < 0.34f;
     float cr = low ? 0.900f : 1.000f, cg = low ? 0.230f : 0.580f, cb = low ? 0.170f : 0.120f;
-    ui.textTracked(dx + 18.0f, prowC - 9.0f, "POWER", PXS(20.0f), 2.4f, 0.760f, 0.830f, 0.880f);
-    // POWER BAR SIZE still does its job here: it sets how thick the bar is inside the row
-    float bh = clampf(16.0f * clampf(st.battScale, 0.60f, 2.00f), 9.0f, 34.0f);
-    float wx = dx + 104.0f, ww = dw - 104.0f - 92.0f;
-    float wy = prowC - bh * 0.5f - 4.0f, wh = bh + 8.0f;
-    ui.quad(wx, wy, ww, wh, 0.008f, 0.012f, 0.014f, 0.96f);            // the well, sunk
-    ui.quad(wx, wy, ww, 2.0f, 0.0f, 0.0f, 0.0f, 0.60f);
-    ui.frame(wx, wy, ww, wh, 1.0f, 1.0f, 1.0f, 1.0f, 0.055f);
-    float iw = (ww - 8.0f) * bt;
-    ui.quad(wx + 4.0f, wy + 4.0f, iw, bh, cr, cg, cb, 1.0f);           // the charge
-    ui.quad(wx + 4.0f, wy + 4.0f, iw, 2.5f, 1.0f, 0.90f, 0.62f, 0.45f);
-    for(int i = 1; i < 9; i++)                                          // segment scale marks
-      ui.quad(wx + 4.0f + (float)i * ((ww - 8.0f) / 9.0f), wy + 4.0f, 2.0f, bh, 0.015f, 0.018f, 0.020f, 0.40f);
     char pb[16];
     snprintf(pb, sizeof pb, "%d%%", (int)(bt * 100.0f + 0.5f));
-    ui.text(dx + dw - 28.0f - ui.textWidth(pb, PXS(26.0f)), prowC - 13.0f, pb, PXS(26.0f), 0.972f, 0.949f, 0.914f);
-    // the LED rides beside the number, on the same line, not down into the map
-    ui.disc(dx + dw - 18.0f, prowC, 4.0f, cr, cg, cb, dead ? 0.25f : 0.85f);
-    if(low) ui.textTracked(dx + 18.0f, prowC + 10.0f, dead ? "DEAD" : "LOW", PXS(15.0f), 1.4f, cr, cg, cb);
+    float ptw = ui.textWidth(pb, PXS(24.0f));
+    ui.text(dx + dw - 30.0f - ptw, hy + 4.0f, pb, PXS(24.0f), 0.972f, 0.949f, 0.914f);
+    ui.disc(dx + dw - 18.0f, hy + 17.0f, 4.0f, cr, cg, cb, dead ? 0.25f : 0.85f);
+    if(low) ui.textTracked(dx + dw - 30.0f - ptw, hy + 32.0f, dead ? "DEAD" : "LOW", PXS(15.0f), 1.4f, cr, cg, cb);
+    // danger: the ring badge is gone; one LED that breathes says the same thing
+    float dg = clampf((danger - 0.15f) * 2.0f, 0.0f, 1.0f);
+    float pulse = 0.82f + 0.18f * std::sin(timeSec * 7.0f);
+    float litd = dg * pulse;
+    ui.disc(dx + dw - 62.0f, hy + 40.0f, 4.0f, 0.90f, 0.19f, 0.23f, 0.18f + 0.82f * litd, 16);
+    if(litd > 0.05f) ui.discFade(dx + dw - 62.0f, hy + 40.0f, 15.0f, 1.0f, 0.16f, 0.20f, 0.50f * litd, 16);
+  }
+  // the charge as one thin line along the bottom edge: the bar without its well, frame or marks
+  {
+    float bt2 = clampf(battShown, 0.0f, 1.0f);
+    bool low2 = bt2 < 0.34f;
+    float cr2 = low2 ? 0.900f : 1.000f, cg2 = low2 ? 0.230f : 0.580f, cb2 = low2 ? 0.170f : 0.120f;
+    ui.quad(dx + 16.0f, dy + dh - 13.0f, dw - 32.0f, 3.0f, 0.10f, 0.10f, 0.12f, 0.55f);
+    ui.quad(dx + 16.0f, dy + dh - 13.0f, (dw - 32.0f) * bt2, 3.0f, cr2, cg2, cb2, 1.0f);
   }
 
   // ---- the maze, drawn as a wireframe: purple walls, a cyan corner tick here and there.
   // Co-op: the other player's device reveals the same 11 cells around him, so his patch is drawn too,
   // in amber. Nothing is revealed that one of the two players has not stood next to.
   const int R = 11;
-  float mx0 = dx + 16.0f, my0 = prowY + prowh + 10.0f;
-  float mw = dw - 32.0f, mh = dy + dh - 52.0f - my0;
+  float mx0 = dx + 16.0f, my0 = hy + hh + 12.0f;
+  float mw = dw - 32.0f, mh = dy + dh - 30.0f - my0;
   int pcx = (int)(pos.x / CELL), pcz = (int)(pos.z / CELL);
   int frx = 0, frz = 0;
   bool friendOn = false;
@@ -3727,7 +3706,7 @@ void Game::drawDevice(float W, float H){
   float ox = mx0 + (mw - cs * (float)winW) * 0.5f;
   float oy = my0 + (mh - cs * (float)winH) * 0.5f;
   ui.quad(ox, oy, cs * (float)winW, cs * (float)winH, 0.018f, 0.012f, 0.034f, 0.92f);
-  const float t = 3.4f;
+  const float t = 5.2f;
   for(int z = z0; z <= z1; z++)
     for(int x = x0; x <= x1; x++){
       if(x < 0 || z < 0 || x >= maze.W || z >= maze.H) continue;
@@ -3738,8 +3717,8 @@ void Game::drawDevice(float W, float H){
       // his patch, where it is only his, is amber and dimmer: you can tell whose device saw it
       float er = mine ? 0.780f : 0.900f, eg = mine ? 0.330f : 0.560f, eb = mine ? 0.980f : 0.180f;
       if(maze.grid[maze.idx(x, z)] != 1){
-        if(mine) ui.quad(px, py, cs, cs, 0.105f, 0.055f, 0.200f, 0.70f);        // open floor, violet glow
-        else ui.quad(px, py, cs, cs, 0.150f, 0.090f, 0.030f, 0.55f);            // his floor, amber glow
+        if(mine) ui.quad(px, py, cs, cs, 0.105f, 0.055f, 0.200f, 0.80f);        // open floor, violet glow
+        else ui.quad(px, py, cs, cs, 0.150f, 0.090f, 0.030f, 0.70f);            // his floor, amber glow
         continue;
       }
       ui.quad(px, py, cs, cs, mine ? 0.028f : 0.045f, mine ? 0.020f : 0.030f, mine ? 0.070f : 0.020f, 0.90f);
@@ -5356,6 +5335,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--hud-off")) g_hudOff = true;
     else if(!strcmp(argv[i], "--net-dark")) g_darkShot = true;
     else if(!strcmp(argv[i], "--net-walk-phase") && i + 1 < argc) g_walkPhase = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--yaw-deg") && i + 1 < argc) g_photoYaw = (float)atof(argv[++i]);
 #endif
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--diff") && i + 1 < argc){ g.diffSel = atoi(argv[++i]); diffOverride = g.diffSel; }
@@ -7369,6 +7349,8 @@ int gameRun(Platform* p, int argc, char** argv){
         fprintf(stderr, "net-poke: host searched item %d, took key 0, opened the door\n", netPoke);
       }
       if(netShotRemote){ g.pitch = -0.26f; }                    // photo: tip the view down so his feet are in frame
+      if(g_photoYaw != 0.0f){ static float ybase = 1e9f; if(ybase > 1e8f) ybase = g.yaw;
+        g.yaw = ybase + g_photoYaw * 0.0174533f; g.aimYaw = g.yaw; }
       if(g_darkShot){ g.torchOn = false; }                       // photo: the corridor really is unlit
       if(netNoDevice){ g.mapOpen = false; g.devAnim = 0.0f; }
       if(g_forceMap){ g.mapOpen = true; g.devAnim = 1.0f; }
