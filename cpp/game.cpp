@@ -607,6 +607,9 @@ static float g_friendDist = 0.0f;   // --friend-dist N: photo hook, stand the fr
 static float g_walkSecs = 0.0f;     // --walk-secs N: hold forward for N seconds after a join
 static bool g_hunterShot = false;   // --hunter-shot photo hook: hold hunter 0 four metres ahead
 static float g_photoYaw = 0.0f;  // --yaw-deg photo hook: turn the camera for a comparison shot
+static std::string g_nameOverride;   // --my-name: photo hook, set the name without typing it
+static bool g_remoteAway = false;     // --remote-away photo hook: he walks away from the camera, so the facing shows
+static bool g_remoteYawLegacy = getenv("MAZE_REMOTE_YAW_LEGACY") != nullptr;   // photo hook: the old facing, for a before shot
 static float g_walkPhase = -1.0f; // --net-walk-phase photo hook: hold the friend mid-stride for a still
 static float g_flashHold = -1.0f;        // capture hook: hold the ultra flash at this age in seconds
 static bool g_aimAtMonster = false;      // capture hook: keep the camera on the nearest hunter
@@ -720,7 +723,7 @@ struct Game {
   int invSel = 0;
   struct RoomItem { float x, z, fx, fz; int kind; int type; bool taken; bool open; float openT; };
   // ---- step 3: host-authoritative replication, two players
-  struct RemotePlayer { int id = 0; float x = 0, z = 0, yaw = 0; unsigned char flags = 0; int invKeys = 0; bool caught = false; };
+  struct RemotePlayer { int id = 0; float x = 0, z = 0, yaw = 0; unsigned char flags = 0; int invKeys = 0; bool caught = false; std::string name; };
   // what the other player's model needs and the wire does not carry: how long it has been animating
   // and whether it moved since the last snapshot. Position and facing come from the host.
   struct RemoteView { int id = 0; float x = 0, z = 0, yaw = 0, animT = 0.0f, speed = 0.0f; bool moving = false; };
@@ -731,6 +734,7 @@ struct Game {
   unsigned int netWorldSeed = 0;
   int netWorldDiff = 2;
   std::string netRoom;
+  std::string netPlayerName, netPeerName, netHostName;   // who I am, who joined me, who I joined
   std::vector<RemotePlayer> remotes;
   double netSnapT = 0.0, netInputT = 0.0, netClock = 0.0;
   unsigned int netTick = 0;
@@ -792,6 +796,7 @@ struct Game {
   int menuSel = 0;                 // 0 PLAY, 1 ONLINE, 2 SETTINGS, 3 QUIT
   // ---- online menu: host starts its own tunnel, join takes an address, both stay inside the game
   int onlineSel = 0;               // 0 HOST, 1 JOIN, 2 BACK
+  bool nameFocus = false;          // the ONLINE screen's name box has the typing
   int tunnelState = 0;             // 0 idle, 1 starting, 2 up, 3 failed
   int netPort = 47101;
   std::string hostAddr, joinAddr, onlineMsg, tunnelTail;
@@ -1229,7 +1234,7 @@ static NetClient* g_netCli = nullptr;
 // every message is one WebSocket binary frame, first byte is the type
 enum { NET_C_HELLO = 1, NET_H_WELCOME = 2, NET_C_INPUT = 3, NET_H_SNAP = 4, NET_H_BYE = 5,
        NET_C_USE = 6, NET_H_GRANT = 7 };
-static const int NET_PROTO = 1;
+static const int NET_PROTO = 2;
 
 static void netPut8(std::vector<unsigned char>& b, unsigned v){ b.push_back((unsigned char)(v & 255)); }
 static void netPut32(std::vector<unsigned char>& b, unsigned v){ for(int i = 0; i < 4; i++) b.push_back((unsigned char)((v >> (i * 8)) & 255)); }
@@ -1845,6 +1850,10 @@ void Game::netStep(float dt){
           netPut8(w, (unsigned)c.id);
           netPut32(w, netWorldSeed);
           netPut8(w, (unsigned)netWorldDiff);
+          { std::string hn = netPlayerName.empty() ? std::string("PLAYER") : netPlayerName;
+            if(hn.size() > 40) hn.resize(40);
+            netPut8(w, (unsigned)hn.size());
+            for(char ch : hn) netPut8(w, (unsigned char)ch); }
           g_netSrv->send((int)(&c - &g_netSrv->conns[0]), w.data(), w.size());
           netWelcomed++;
           {
@@ -1865,7 +1874,9 @@ void Game::netStep(float dt){
             }
             remotes.push_back(rp);
           }
-          fprintf(stderr, "net: client %d joined room '%s' as player %d at %.2f,%.2f\n", c.id, netRoom.c_str(), c.id, remotes.back().x, remotes.back().z);
+          remotes.back().name = name.empty() ? std::string("PLAYER") : name;
+          netPeerName = remotes.back().name;
+          fprintf(stderr, "net: client %d joined room '%s' as player %d named '%s' at %.2f,%.2f\n", c.id, netRoom.c_str(), c.id, remotes.back().name.c_str(), remotes.back().x, remotes.back().z);
         } else if(type == NET_C_USE){
           // a client never changes the world itself: it asks, and the host decides
           unsigned kind = r.u8();
@@ -1992,8 +2003,10 @@ void Game::netStep(float dt){
       netPut8(b, NET_PROTO);
       netPut8(b, (unsigned)netRoom.size());
       for(char ch : netRoom) netPut8(b, (unsigned char)ch);
-      netPut8(b, 4);
-      for(const char* q = "hero"; *q; q++) netPut8(b, (unsigned char)*q);
+      { std::string nm = netPlayerName.empty() ? std::string("PLAYER") : netPlayerName;
+        if(nm.size() > 40) nm.resize(40);
+        netPut8(b, (unsigned)nm.size());
+        for(char ch : nm) netPut8(b, (unsigned char)ch); }
       g_netCli->send(b.data(), b.size());
       netHelloSent = true;
     }
@@ -2025,7 +2038,11 @@ void Game::netStep(float dt){
         netMyId = (int)r.u8();
         unsigned seed = r.u32();
         int diff = (int)r.u8();
-        if(!r.bad){ netBuildFromHost(seed, diff); netWelcomed = 1; }
+        unsigned hn = r.bad ? 0u : r.u8();
+        std::string hname;
+        for(unsigned k = 0; k < hn && !r.bad; k++) hname.push_back((char)r.u8());
+        if(!r.bad){ netHostName = hname; netBuildFromHost(seed, diff); netWelcomed = 1;
+          fprintf(stderr, "net: welcome from host named '%s' as player %d\n", netHostName.c_str(), netMyId); }
       } else if(type == NET_H_GRANT){
         unsigned kd = r.u8();
         if(!r.bad && kd < IT_COUNT){
@@ -2439,7 +2456,15 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     for(auto& q : remoteViews) if(q.id == rp.id) v = &q;
     float at = v ? v->animT : 0.0f;
     bool walking = v && v->moving;
-    if(g_walkPhase >= 0.0f){ walking = true; at = g_walkPhase; rp.yaw = yaw + 1.5707963f; }   // photo: a held stride, seen from the side
+    // the wire carries his camera yaw, whose forward is (-sin,-cos); the model is built facing +Z, so
+    // drawn straight it walks backwards. Half a turn puts his face where he is going.
+    float rpYaw = rp.yaw + 3.14159265f;
+#ifdef MAZE_NO_TEST_HOOKS
+#else
+    if(g_remoteYawLegacy) rpYaw = rp.yaw;      // photo hook: the old, wrong facing, for the before shot
+#endif
+    if(g_walkPhase >= 0.0f && !g_remoteAway){ walking = true; at = g_walkPhase; rp.yaw = yaw + 1.5707963f; }   // photo: a held stride, seen from the side
+    if(g_remoteAway){ walking = true; at = 0.42f; }                                    // photo: mid-stride, walking away
     glBindTexture(GL_TEXTURE_2D, shadowTex);
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     {
@@ -2459,7 +2484,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       float target = 1.78f;                       // a person, a head shorter than a hunter
       float sc = target / skelFriend.height;
       float baseY = -skelFriend.minY * sc;
-      Mat4 m = modelForRot(rp.x, baseY, rp.z, sc, rp.yaw);
+      Mat4 m = modelForRot(rp.x, baseY, rp.z, sc, rpYaw);
       glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
       glBindTexture(GL_TEXTURE_2D, whiteTex);     // no texture of its own: the model carries its own colours
       glUniform1f(glGetUniformLocation(propProg, "uVC"), 1.0f);
@@ -2496,7 +2521,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
     } else {
       // no rig on this machine: the old boxes, so a friend is still visible rather than invisible
-      Mat4 base = matT(rp.x, 0.0f, rp.z) * matRy(rp.yaw);
+      Mat4 base = matT(rp.x, 0.0f, rp.z) * matRy(rpYaw);
       static const float body[4][6] = {
         { -0.11f, 0.42f, 0.00f, 0.16f, 0.84f, 0.22f },
         {  0.11f, 0.42f, 0.00f, 0.16f, 0.84f, 0.22f },
@@ -2515,7 +2540,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     }
     // the lamp in his hand: a small warm cube, the thing that makes a friend findable
     {
-      Mat4 lamp = matT(rp.x, 1.24f, rp.z) * matRy(rp.yaw) * modelFor(0.20f, 0.0f, 0.16f, 0.10f, 0.14f, 0.10f);
+      Mat4 lamp = matT(rp.x, 1.24f, rp.z) * matRy(rpYaw) * modelFor(0.20f, 0.0f, 0.16f, 0.10f, 0.14f, 0.10f);
       glUniformMatrix4fv(uModel, 1, GL_FALSE, lamp.m);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 4.20f);
       glUniform3f(uTintCol, 1.00f, 0.82f, 0.52f);
@@ -3832,6 +3857,13 @@ void Game::startJoinSession(){
 void Game::onlineInput(){
   Input& in = p->in;
   if(state == 20){
+    if(in.pressed[KEY_TAB]) nameFocus = !nameFocus;
+    if(nameFocus){
+      for(char c : in.textIn) if((unsigned char)c >= 32 && (unsigned char)c < 127 && netPlayerName.size() < 14) netPlayerName += c;
+      if(in.pressed[KEY_BACKSPACE] && !netPlayerName.empty()) netPlayerName.pop_back();
+      if(in.pressed[KEY_ENTER] || in.pressed[KEY_ESC] || in.pressed[KEY_TAB]) nameFocus = false;
+      return;                                   // while the box has the typing, the menu keys stay still
+    }
     if(in.pressed[KEY_DOWN] || in.pressed[KEY_S]) onlineSel = (onlineSel + 1) % 3;
     if(in.pressed[KEY_UP] || in.pressed[KEY_W]) onlineSel = (onlineSel + 2) % 3;
     if(in.pressed[KEY_ESC]){ state = 0; return; }
@@ -3903,6 +3935,25 @@ void Game::drawOnline(float W, float H){
         else state = 0;
       }
     }
+    // your name: the only thing the other end shows about you, so it is set here, once, for both roles
+    {
+      float nw = std::min(420.0f, W - 48.0f), nx = W * 0.5f - nw * 0.5f;
+      float ny = by + 3.0f * 62.0f + 14.0f;
+      ui.textTrackedCentered(W * 0.5f, ny, "YOUR NAME - YOUR FRIEND SEES THIS", PXS(11.0f), 1.6f, 0.52f, 0.76f, 0.84f);
+      float nb = ny + 20.0f;
+      ui.quad(nx, nb, nw, 46.0f, 0.012f, 0.020f, 0.030f, 0.96f);
+      ui.frame(nx, nb, nw, 46.0f, 2.0f, 0.44f, 0.93f, 1.0f, nameFocus ? 1.0f : 0.55f);
+      std::string nm = netPlayerName.empty() ? std::string("PLAYER") : netPlayerName;
+      ui.text(nx + 14.0f, nb + 13.0f, nm.c_str(), PXS(18.0f),
+              netPlayerName.empty() ? 0.55f : 0.95f, netPlayerName.empty() ? 0.60f : 0.97f, netPlayerName.empty() ? 0.65f : 1.0f);
+      if(nameFocus && std::fmod(timeSec, 1.0f) < 0.5f){
+        float cxp = nx + 14.0f + ui.textWidth(nm.c_str(), PXS(18.0f)) + 2.0f;
+        ui.quad(cxp, nb + 11.0f, 2.0f, 24.0f, 0.44f, 0.93f, 1.0f, 0.95f);
+      }
+      if(hit(nx, nb, nw, 46.0f)) nameFocus = true;
+      if(!nameFocus)
+        ui.textTrackedCentered(W * 0.5f, nb + 54.0f, "TAB OR CLICK THE BOX TO TYPE", PXS(10.0f), 1.6f, 0.45f, 0.62f, 0.70f);
+    }
   } else if(state == 21){
     titleBlock(W * 0.5f, H * 0.075f, "HOST", "KEEP THIS SCREEN OPEN WHILE THE TUNNEL STARTS");
     if(!hostAddr.empty() && (hostAddr.rfind("ws://127.", 0) == 0 || hostAddr.rfind("ws://0.0.0.0", 0) == 0)){
@@ -3917,11 +3968,12 @@ void Game::drawOnline(float W, float H){
       if(netLocalIp(ip, sizeof ip)) snprintf(lan, sizeof lan, "ws://%s:%d", ip, netPort);
     }
     bool haveAddr = !hostAddr.empty();
+    bool haveName = !netPlayerName.empty();
     bool wifiSeparate = haveAddr && lan[0] && hostAddr != std::string(lan);
     float row = PXS(11.0f) + 14.0f;                     // a text row plus its gap
     float btnH = 44.0f;
     float boxH = 86.0f;
-    float need = (haveAddr ? boxH + 10.0f + row : 0.0f)
+    float need = (haveName ? row : 0.0f) + (haveAddr ? boxH + 10.0f + row : 0.0f)
                + (hostReady ? row : 0.0f)
                + (haveAddr ? btnH + 14.0f : 0.0f)
                + (wifiSeparate ? row + 26.0f + btnH + 14.0f : 0.0f)
@@ -3930,6 +3982,11 @@ void Game::drawOnline(float W, float H){
     float titleTop = H * 0.075f, titleH = 156.0f;
     float y = titleTop + titleH;
     if(y + need > H - 16.0f) y = std::max(titleTop + 60.0f, H - 16.0f - need);
+    if(haveName){                                   // who I am, on its own row above the address
+      std::string you = "YOU ARE " + netPlayerName;
+      ui.textTrackedCentered(W * 0.5f, y, you.c_str(), PXS(12.0f), 1.6f, 0.60f, 0.90f, 0.95f);
+      y += row;
+    }
     if(haveAddr){
       float bw = std::min(760.0f, W - 48.0f), bx = W * 0.5f - bw * 0.5f;
       ui.quad(bx, y, bw, boxH, 0.012f, 0.020f, 0.030f, 0.96f);
@@ -3940,8 +3997,9 @@ void Game::drawOnline(float W, float H){
     }
     if(hostReady){
       int cc = g_netSrv ? g_netSrv->clientCount() : 0;
-      const char* st = cc > 0 ? "A PLAYER IS CONNECTED" : "WAITING - NOBODY HAS REACHED THIS PORT YET";
-      ui.textTrackedCentered(W * 0.5f, y, st, PXS(11.0f), 1.4f,
+      std::string st = cc > 0 ? ((netPeerName.empty() ? std::string("A PLAYER") : netPeerName) + " IS CONNECTED")
+                              : std::string("WAITING - NOBODY HAS REACHED THIS PORT YET");
+      ui.textTrackedCentered(W * 0.5f, y, st.c_str(), PXS(11.0f), 1.4f,
                              cc > 0 ? 0.55f : 0.86f, cc > 0 ? 0.95f : 0.62f, cc > 0 ? 0.60f : 0.36f);
       y += row;
     }
@@ -3970,6 +4028,11 @@ void Game::drawOnline(float W, float H){
     if(tunnelState == 2 && btn3(W * 0.5f, y, 300.0f, "START PLAYING", "", 1, false)) startHostSession();
   } else {
     titleBlock(W * 0.5f, H * 0.14f, "JOIN", "PASTE THE ADDRESS YOUR FRIEND SENT YOU");
+    {
+      std::string you = netPlayerName.empty() ? std::string("YOU ARE PLAYER") : ("YOU ARE " + netPlayerName);
+      if(!netHostName.empty()) you += "  -  HOST IS " + netHostName;
+      ui.textTrackedCentered(W * 0.5f, H * 0.14f + 168.0f, you.c_str(), PXS(12.0f), 1.6f, 0.60f, 0.90f, 0.95f);
+    }
     float bw = std::min(760.0f, W - 48.0f), bx = W * 0.5f - bw * 0.5f, by = H * 0.40f;
     ui.quad(bx, by, bw, 54.0f, 0.012f, 0.020f, 0.030f, 0.96f);
     ui.frame(bx, by, bw, 54.0f, 2.0f, 0.44f, 0.93f, 1.0f, 0.95f);
@@ -5802,6 +5865,8 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--net-dark")) g_darkShot = true;
     else if(!strcmp(argv[i], "--net-walk-phase") && i + 1 < argc) g_walkPhase = (float)atof(argv[++i]);
     else if(!strcmp(argv[i], "--yaw-deg") && i + 1 < argc) g_photoYaw = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--remote-away")) g_remoteAway = true;
+    else if(!strcmp(argv[i], "--my-name") && i + 1 < argc) g_nameOverride = argv[++i];
     else if(!strcmp(argv[i], "--hunter-shot")) g_hunterShot = true;
     else if(!strcmp(argv[i], "--tunnel-test") && i + 1 < argc) g_tunnelTest = argv[++i];
     else if(!strcmp(argv[i], "--online-screen") && i + 1 < argc) g_onlineScreen = argv[++i];
@@ -7882,6 +7947,8 @@ int gameRun(Platform* p, int argc, char** argv){
             placed = true;
           }
         if(!placed){ g.remotes[0].x = g.pos.x + fx * 2.2f; g.remotes[0].z = g.pos.z + fz * 2.2f; g.remotes[0].yaw = g.yaw + 3.14159265f; }
+        // --remote-away: his true facing is straight away from the camera, so a 180 error shows his face
+        if(g_remoteAway){ g.remotes[0].yaw = g.yaw; g.remotes[0].flags &= ~1u; }
       }
       g.loadT = 0.0f;                                           // no loading splash: the world is up
       // the session is a 60 Hz tick; a surfaceless render every 10th frame keeps the timing honest
@@ -8201,6 +8268,7 @@ int gameRun(Platform* p, int argc, char** argv){
       }
     }
     g.fps = (g.fps > 0.0f) ? (g.fps * 0.90f + (float)(1.0 / std::max(p->dt, 1e-4)) * 0.10f) : (float)(1.0 / std::max(p->dt, 1e-4));
+    { static bool nameApplied = false; if(!nameApplied){ nameApplied = true; if(!g_nameOverride.empty()) g.netPlayerName = g_nameOverride; } }
     if(g_onlineScreen){
       static bool placed = false;
       if(!placed){
