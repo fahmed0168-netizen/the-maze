@@ -1,4 +1,4 @@
-# MAZEBOUND v3.19.49 - Windows build
+# MAZEBOUND v3.19.50 - Windows build
 
 Unzip anywhere and run MAZEBOUND.exe. Keep the `assets` folder next to the exe; the intro cutscene
 lives in `assets/cutscene` (480 frames plus the audio), so do not move or trim that folder.
@@ -51,7 +51,7 @@ Also make sure Windows has the network set to Private (Settings, Network and Int
 network, Network profile: Private). On a Public profile Windows blocks incoming connections by
 default, and the rule above only covers the private profile.
 
-## What is new in v3.19.49
+## What is new in v3.19.50
 
 - The JOIN side now says which of four things went wrong instead of one vague line:
   the address could not be read, the address could not be resolved, the machine was reached but the

@@ -4537,7 +4537,7 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
-    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.49", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+    ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.50", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -8137,14 +8137,25 @@ int gameRun(Platform* p, int argc, char** argv){
           std::string k = netCli.failKind.empty() ? netCli.lastKind : netCli.failKind;
           // four different failures, four different causes. They used to share one message, which
           // told him nothing: "nothing answered" can be a wrong address, a closed port, or a firewall.
-          if(k == "resolve") why = "THE ADDRESS DID NOT RESOLVE. CHECK IT AND TRY AGAIN.";
+          // A loopback address can only ever mean this device. Saying so in words beats letting it
+          // come out as "nothing answered", which sends everyone looking at firewalls for nothing.
+          const std::string& ja = g.joinAddr;
+          bool loopback = ja.find("127.0.0.1") != std::string::npos || ja.find("localhost") != std::string::npos
+                          || ja.find("[::1]") != std::string::npos || ja.find("0.0.0.0") != std::string::npos;
+          if(loopback) why = "THAT ADDRESS IS THIS DEVICE ITSELF. COPY THE ADDRESS FROM THE OTHER MACHINE'S HOST SCREEN.";
+          else if(k == "resolve") why = "THE ADDRESS DID NOT RESOLVE. CHECK IT AND TRY AGAIN.";
           else if(k == "connect") why = "NOTHING ANSWERED AT THAT ADDRESS. THE HOST'S FIREWALL MAY BE BLOCKING THE PORT, OR THE ADDRESS IS WRONG.";
           else if(k == "noreply") why = "SOMETHING IS LISTENING THERE BUT IT IS NOT THE GAME. CHECK THE ADDRESS AND THE PORT.";
           else if(k == "refused") why = "THE OTHER SIDE ANSWERED AND REFUSED THE GAME. ASK YOUR FRIEND TO START HOSTING AGAIN.";
           else why = "THE CONNECTION CLOSED BEFORE THE GAME ANSWERED. TRY AGAIN.";
-          mazeGameLog("join: failed kind=%s reason=%s", k.c_str(), netCli.failReason.c_str());
+          mazeGameLog("join: failed kind=%s loopback=%d reason=%s", k.c_str(), (int)loopback, netCli.failReason.c_str());
         } else if(netNow() - g.joinT0 > 25.0){
-          why = "NO ANSWER IN 25 SECONDS. IF THE HOST IS A PC, ITS FIREWALL MAY BE BLOCKING THE PORT.";
+          const std::string& jb = g.joinAddr;
+          bool lb2 = jb.find("127.0.0.1") != std::string::npos || jb.find("localhost") != std::string::npos
+                     || jb.find("[::1]") != std::string::npos || jb.find("0.0.0.0") != std::string::npos;
+          if(lb2) why = "THAT ADDRESS IS THIS DEVICE ITSELF. COPY THE ADDRESS FROM THE OTHER MACHINE'S HOST SCREEN.";
+          else why = "NO ANSWER IN 25 SECONDS. IF THE HOST IS A PC, ITS FIREWALL MAY BE BLOCKING THE PORT.";
+          mazeGameLog("join: target loopback=%d", (int)lb2);
           mazeGameLog("join: gave up after 25s, connecting=%d resolving=%d open=%d kind=%s reason=%s",
                       (int)netCli.connecting, (int)netCli.resolving, (int)netCli.open,
                       netCli.lastKind.c_str(), netCli.failReason.c_str());
