@@ -115,3 +115,24 @@ models and sounds is the next version.
 - All textures, geometry and audio in the game are generated procedurally by the game's own
   code. There is no third-party art or audio in this build.
 - `lite.html` is the older mobile (WebGL1) build and is unchanged by this update.
+
+## Android build
+
+There is a native Android build of the desktop game (not the browser one). It is a separate,
+pre-release download:
+
+**https://github.com/fahmed0168-netizen/the-maze/releases/tag/v3.19.31-mobile-1**
+
+To install:
+
+1. Open that link on the phone.
+2. Download `mazebound-debug.apk`.
+3. Android will warn that the file is from an unknown source. Allow install from this source.
+4. Tap the downloaded file, install, then open **MAZEBOUND** from the app list.
+
+Requires Android 5.0 or newer on an armeabi-v7a device. The first start pauses for a few seconds
+while the game unpacks its assets. If the game cannot start, it shows a red error screen with a
+code instead of closing silently; the file `mazebound-log.txt` next to the app's data holds the
+details.
+
+The browser build above is unchanged and still needs no install.
