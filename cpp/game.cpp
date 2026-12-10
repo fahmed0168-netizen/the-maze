@@ -594,6 +594,9 @@ static const char* g_typeText = nullptr;      // --type-text STR: type into the 
 static const char* g_tunnelTest = nullptr;   // --tunnel-test CMD: prove the child-process pipe
 static bool g_onlineAuto = false;   // --online-auto: press the button the player would press
 static bool g_tunnelWait = false;   // --tunnel-wait: hold the host screen until the address is up
+static bool g_joinWait = false;     // --join-wait: hold the join screen until it says why it failed
+static float g_autoDelay = 1.0f;    // --auto-delay SECS: how long the photo harness stands on the host screen
+static bool g_serveNow = false;     // --serve-now: open the port without a tunnel (local capture)
 static float g_walkSecs = 0.0f;     // --walk-secs N: hold forward for N seconds after a join
 static bool g_hunterShot = false;   // --hunter-shot photo hook: hold hunter 0 four metres ahead
 static float g_photoYaw = 0.0f;  // --yaw-deg photo hook: turn the camera for a comparison shot
@@ -777,6 +780,8 @@ struct Game {
   int tunnelState = 0;             // 0 idle, 1 starting, 2 up, 3 failed
   int netPort = 47101;
   std::string hostAddr, joinAddr, onlineMsg, tunnelTail;
+  bool hostReady = false;          // the host's port is open and the run is live, screen or no screen
+  int tunnelBytes = 0;             // everything cloudflared has said, so a full pipe shows up as a stalled count
   bool joining = false;            // the join screen is waiting for the other side to answer
   double joinT0 = 0;
   int tunnelTries = 0;             // quick tunnels are rate limited, so a failure retries itself
@@ -827,7 +832,7 @@ struct Game {
   void drawOnline(float W, float H);
   void onlineInput();
   void tunnelStart(); void tunnelPoll(); void tunnelStop();
-  void startHostSession(); void startJoinSession();
+  void startHostSession(); void startJoinSession(); void hostOpen();
   void drawInventory(float W, float H);
 #ifdef MAZE_GLES2
   void drawTouchControls(float W, float H);
@@ -3641,12 +3646,17 @@ void Game::tunnelStart(){
 
 void Game::tunnelPoll(){
   if(!tunnel){ return; }
-  for(int i = 0; i < 8; i++){
+  // cloudflared logs for as long as it runs. If nobody reads that pipe it fills (64 KB) and the
+  // program blocks in write, which stops it forwarding traffic while the process still looks alive:
+  // the edge accepts the connection and nothing ever comes back. So drain it every frame, in every
+  // state, and keep only the last line.
+  for(int i = 0; i < 400; i++){
     char line[512];
     int r = tunnel->readLine(line, sizeof line);
     if(r < 0) break;
     if(r == 0) break;
     std::string ln(line);
+    tunnelBytes += (int)ln.size() + 1;
     if(ln.empty()) continue;
     tunnelTail = ln;
     size_t at = ln.find("trycloudflare.com");
@@ -3660,8 +3670,18 @@ void Game::tunnelPoll(){
         hostAddr = "wss://" + host;
         tunnelState = 2;
         fprintf(stderr, "TUNNEL-ADDR %s\n", hostAddr.c_str());
+        hostOpen();                       // serve now, not when he presses START PLAYING
         onlineMsg = "THE TUNNEL IS UP. SEND THIS ADDRESS TO YOUR FRIEND, THEN PRESS ENTER.";
       }
+    }
+  }
+  {
+    static double beatT = 0;
+    double now = netNow();
+    if(now - beatT > 5.0){
+      beatT = now;
+      fprintf(stderr, "tunnel: alive=%d bytes=%d state=%d last=%s\n",
+              (int)tunnel->running(), tunnelBytes, tunnelState, tunnelTail.c_str());
     }
   }
   if(tunnelState == 1 && tunnel && !tunnel->running()){
@@ -3689,13 +3709,28 @@ void Game::tunnelStop(){
   tunnelState = 0; hostAddr.clear();
 }
 
-void Game::startHostSession(){
+// the port and the world open the moment the tunnel is up: a friend can join while the host is
+// still reading the address off the screen, without anyone pressing anything
+void Game::hostOpen(){
+  if(hostReady) return;
   if(!g_netSrv){ onlineMsg = "THE NETWORK IS NOT READY IN THIS BUILD."; return; }
-  if(!g_netSrv->listen(netPort, true)){ onlineMsg = "THE GAME COULD NOT OPEN ITS PORT. CLOSE ANY OTHER COPY AND TRY AGAIN."; return; }
+  if(!g_netSrv->listening() && !g_netSrv->listen(netPort, true)){
+    onlineMsg = "THE GAME COULD NOT OPEN ITS PORT. CLOSE ANY OTHER COPY AND TRY AGAIN.";
+    return;
+  }
   netIsHost = true; netIsClient = false;
-  startRun(false);
-  state = 1;
+  int was = state;
+  startRun(false);                        // the world and the seed the guest will be told to build
+  state = was;                            // the HOST screen keeps its address until he presses ENTER
   pos = Vec3((maze.spawnX + 0.5f) * CELL, 1.62f, (maze.spawnZ + 0.5f) * CELL);
+  hostReady = true;
+  fprintf(stderr, "host: serving on port %d, the run is live\n", netPort);
+}
+
+void Game::startHostSession(){
+  hostOpen();
+  if(!hostReady) return;
+  state = 1;
 }
 
 void Game::startJoinSession(){
@@ -3731,7 +3766,7 @@ void Game::onlineInput(){
   }
   if(state == 21){
     tunnelPoll();
-    if(in.pressed[KEY_ESC]){ tunnelStop(); tunnelTries = 0; state = 20; return; }
+    if(in.pressed[KEY_ESC]){ tunnelStop(); tunnelTries = 0; hostReady = false; netIsHost = false; state = 20; return; }
     if(tunnelState == 3){
       bool retry = in.pressed[KEY_ENTER] || in.pressed[KEY_R];
       if(tunnelRetryAt > 0 && netNow() > tunnelRetryAt) retry = true;
@@ -5605,6 +5640,9 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--type-text") && i + 1 < argc) g_typeText = argv[++i];
     else if(!strcmp(argv[i], "--online-auto")) g_onlineAuto = true;
     else if(!strcmp(argv[i], "--tunnel-wait")) g_tunnelWait = true;
+    else if(!strcmp(argv[i], "--join-wait")) g_joinWait = true;
+    else if(!strcmp(argv[i], "--auto-delay") && i + 1 < argc) g_autoDelay = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i], "--serve-now")) g_serveNow = true;
     else if(!strcmp(argv[i], "--walk-secs") && i + 1 < argc) g_walkSecs = (float)atof(argv[++i]);
 #endif
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -7869,14 +7907,17 @@ int gameRun(Platform* p, int argc, char** argv){
     } else if(g.state == 20 || g.state == 21 || g.state == 22){
       if(g_typeText && frame >= 20){ p->in.textIn += g_typeText; g_typeText = nullptr; }
       g.onlineInput();
+      if(g.netIsHost || g.netIsClient) g.netStep(p->dt);   // serve and answer while the menu is up
       if(g_onlineAuto){
         static int aw = 0; aw++;
         static double walkT0 = -1.0;
         if(g.state == 1 && walkT0 < 0.0) walkT0 = netNow();
         if(g.state == 1 && g_walkSecs > 0.0f && netNow() - walkT0 < g_walkSecs)
           p->in.down[g.st.keys[A_FWD]] = true;
+        static double upT = 0.0;
+        if(g.state == 21 && g.tunnelState == 2 && upT == 0.0) upT = netNow();
         if(aw > 60){
-          if(g.state == 21 && g.tunnelState == 2) g.startHostSession();
+          if(g.state == 21 && g.tunnelState == 2 && netNow() - upT >= g_autoDelay) g.startHostSession();
           else if(g.state == 22 && !g.joinAddr.empty() && !g.joining) g.startJoinSession();
         }
       }
@@ -7944,8 +7985,9 @@ int gameRun(Platform* p, int argc, char** argv){
       bool paper = g.noteOpen;
       p->setCursorVisible(!playing || paper || g.state == 2);
     }
-    if(netOn) netSrv.poll();                 // fill the inboxes before the game reads them
+    if(netOn || g.netIsHost) netSrv.poll();  // fill the inboxes before the game reads them
     netCli.poll();
+    if(g.tunnel) g.tunnelPoll();             // in every state: an unread pipe stops the tunnel dead
     if(g.state == 22 && g.joining){
       // the join screen stays up until the other side answers, and says why when it does not
       if(g.netWelcomed > 0){
@@ -7976,7 +8018,12 @@ int gameRun(Platform* p, int argc, char** argv){
       if(!placed){
         placed = true;
         if(!strcmp(g_onlineScreen, "menu")) g.state = 20;
-        else if(!strcmp(g_onlineScreen, "host")){ g.state = 21; g.onlineMsg.clear(); g.tunnelStart(); }
+        else if(!strcmp(g_onlineScreen, "host")){
+          g.state = 21; g.onlineMsg.clear();
+          if(g_serveNow){ g.hostAddr = "ws://127.0.0.1:47101"; g.hostOpen(); g.tunnelState = 2;
+                          g.onlineMsg = "LOCAL CAPTURE: SERVING WITHOUT A TUNNEL."; }
+          else g.tunnelStart();
+        }
         else if(!strcmp(g_onlineScreen, "join")){ g.state = 22; g.onlineMsg = "TYPE OR PASTE THE ADDRESS YOUR FRIEND SENT YOU."; }
       }
     }
@@ -8008,11 +8055,24 @@ int gameRun(Platform* p, int argc, char** argv){
     if(g_onlineAuto && !shot.empty() && g.state == 1 && g.netWelcomed > 0 && !g.remotes.empty()){
       float dx = g.remotes[0].x - g.pos.x, dz = g.remotes[0].z - g.pos.z;
       static int oh = 0;
-      if(dx * dx + dz * dz > 2.25f && ++oh >= 20){
+      if(dx * dx + dz * dz > 2.25f && ++oh >= 160){
+        {   // photo framing only: turn the camera to where the friend actually is
+          float fdx = g.remotes[0].x - g.pos.x, fdz = g.remotes[0].z - g.pos.z;
+          if(fdx * fdx + fdz * fdz > 0.04f) g.yaw = std::atan2(-fdx, -fdz);
+        }
         for(int k = 0; k < 40; k++){ p->beginFrame(); g.render(); }
         p->screenshot(shot.c_str());
         fprintf(stderr, "online-auto: shot taken, friend %.2f m ahead, welcomed=%d snaps=%d/%d remotes=%d\n",
                 std::sqrt(dx * dx + dz * dz), g.netWelcomed, g.netSnapsSent, g.netSnapsRecv, (int)g.remotes.size());
+        break;
+      }
+    }
+    if(g_joinWait && !shot.empty() && g.state == 22 && !g.joining && (g.onlineMsg.find("DID NOT") != std::string::npos || g.onlineMsg.find("NOT THERE") != std::string::npos)){
+      static int jh = 0;
+      if(++jh >= 20){
+        for(int k = 0; k < 40; k++){ p->beginFrame(); g.render(); }
+        p->screenshot(shot.c_str());
+        fprintf(stderr, "join-wait: captured the join screen saying: %s\n", g.onlineMsg.c_str());
         break;
       }
     }
