@@ -121,7 +121,7 @@ models and sounds is the next version.
 There is a native Android build of the desktop game (not the browser one). It is a separate,
 pre-release download:
 
-**https://github.com/fahmed0168-netizen/the-maze/releases/tag/v3.19.31-mobile-7**
+**https://github.com/fahmed0168-netizen/the-maze/releases/tag/v3.19.31-mobile-8**
 
 To install:
 
