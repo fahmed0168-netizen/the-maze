@@ -3628,6 +3628,45 @@ void Game::drawTouchControls(float W, float H){
 
 
 // ---------------------------------------------------------------- the online menu
+// The address he pasted may be the bare address or a whole message around it, so take the token.
+static std::string netAddrFromText(const char* t){
+  if(!t) return std::string();
+  std::string s(t);
+  size_t at = s.find("wss://");
+  if(at == std::string::npos) at = s.find("ws://");
+  if(at == std::string::npos) return std::string();
+  s = s.substr(at);
+  while(!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+  size_t sp = s.find_first_of(" \t\r\n");
+  if(sp != std::string::npos) s = s.substr(0, sp);
+  return s;
+}
+
+// This machine's address on the local network: a UDP socket pointed at a public address tells us
+// which interface the system would use, without sending a single packet.
+static bool netLocalIp(char* out, int cap){
+  if(out && cap > 0) out[0] = 0;
+  net_sock sd = socket(NET_AF_INET, 2 /* SOCK_DGRAM */, 0);
+  if(sd == NET_BAD) return false;
+  NetAddr a = {};
+  a.family = NET_AF_INET;
+  a.port = netSwap16(53);
+  a.addr = netParseIp("8.8.8.8");
+  bool ok = connect(sd, NET_CAST_ADDR(&a), (int)sizeof a) == 0;
+  NetAddr b = {};
+#ifdef _WIN32
+  int bl = (int)sizeof b;
+#else
+  socklen_t bl = (socklen_t)sizeof b;
+#endif
+  if(ok) ok = getsockname(sd, NET_CAST_ADDR_MUT(&b), &bl) == 0;
+  netCloseSock(sd);
+  if(!ok || !b.addr) return false;
+  unsigned int ip = b.addr;
+  snprintf(out, (size_t)cap, "%u.%u.%u.%u", ip & 255u, (ip >> 8) & 255u, (ip >> 16) & 255u, (ip >> 24) & 255u);
+  return true;
+}
+
 void Game::tunnelStart(){
   if(tunnel) return;
   std::string exe = std::string(p->assetRoot()) + "cloudflared";
@@ -3807,7 +3846,11 @@ void Game::drawOnline(float W, float H){
   if(state == 20){
     titleBlock(W * 0.5f, H * 0.11f, "ONLINE", "PLAY OVER THE INTERNET WITH ONE FRIEND");
     const char* items[3] = { "HOST", "JOIN", "BACK" };
+#ifdef MAZE_GLES2
+    const char* subs[3] = { "NEEDS A PC: THE PHONE CANNOT OPEN A TUNNEL", "PASTE YOUR FRIEND'S ADDRESS", "" };
+#else
     const char* subs[3] = { "START A GAME AND GET AN ADDRESS TO SEND", "TYPE OR PASTE YOUR FRIEND'S ADDRESS", "" };
+#endif
     float by = H * 0.42f;
     for(int i = 0; i < 3; i++){
       float w2 = (i == 2) ? 230.0f : 460.0f;
@@ -3816,8 +3859,21 @@ void Game::drawOnline(float W, float H){
       if(hov) onlineSel = i;
       int kind = (i == 0) ? 1 : (i == 2 ? 2 : 0);
       if(btn3(W * 0.5f, y, w2, items[i], subs[i], kind, onlineSel == i && !hov)){
+#ifdef MAZE_GLES2
+        if(i == 0){ onlineMsg = "HOSTING NEEDS A PC. THE PHONE CAN JOIN A GAME, NOT START ONE."; }
+#else
         if(i == 0){ state = 21; onlineMsg.clear(); tunnelTries = 0; tunnelStart(); }
-        else if(i == 1){ state = 22; joinAddr.clear(); onlineMsg = "TYPE OR PASTE THE ADDRESS YOUR FRIEND SENT YOU."; }
+#endif
+        else if(i == 1){
+          state = 22; joinAddr.clear(); onlineMsg = "TYPE OR PASTE THE ADDRESS YOUR FRIEND SENT YOU.";
+#ifdef MAZE_GLES2
+          char cb[512];
+          if(p->clipboardText(cb, sizeof cb)){
+            std::string got = netAddrFromText(cb);
+            if(!got.empty()){ joinAddr = got; onlineMsg = "TAKEN FROM YOUR CLIPBOARD. PRESS CONNECT."; }
+          }
+#endif
+        }
         else state = 0;
       }
     }
@@ -3835,6 +3891,21 @@ void Game::drawOnline(float W, float H){
         onlineMsg = "ADDRESS COPIED. PASTE IT TO YOUR FRIEND.";
       }
     }
+    // The game already listens on every interface, so two devices in the same house reach each
+    // other by this address with no tunnel and no Cloudflare in the middle.
+    {
+      char ip[64];
+      if(netLocalIp(ip, sizeof ip)){
+        char lan[96];
+        snprintf(lan, sizeof lan, "ws://%s:%d", ip, netPort);
+        ui.textTrackedCentered(W * 0.5f, H * 0.578f, "SAME WIFI - NO TUNNEL NEEDED", PXS(11.0f), 1.6f, 0.52f, 0.76f, 0.84f);
+        ui.textTrackedCentered(W * 0.5f, H * 0.615f, lan, PXS(20.0f), 1.2f, 0.96f, 0.99f, 1.0f);
+        if(btn3(W * 0.5f, H * 0.645f, 250.0f, "COPY WIFI ADDRESS", "", 1, false)){
+          p->setClipboardText(lan);
+          onlineMsg = "WIFI ADDRESS COPIED. IT ONLY WORKS ON THE SAME NETWORK.";
+        }
+      }
+    }
     if(btn3(W * 0.5f, H * 0.72f, 230.0f, "BACK", "", 2, false)){ tunnelStop(); state = 20; }
     if(tunnelState == 2 && btn3(W * 0.5f, H * 0.80f, 300.0f, "START PLAYING", "", 1, false)) startHostSession();
   } else {
@@ -3850,8 +3921,23 @@ void Game::drawOnline(float W, float H){
       float cxp = bx + 14.0f + ui.textWidth(shown.c_str(), PXS(18.0f)) + 2.0f;
       ui.quad(cxp, by + 14.0f, 2.0f, 26.0f, 0.44f, 0.93f, 1.0f, 0.95f);
     }
+#ifdef MAZE_GLES2
+    if(btn3(W * 0.5f, by + 76.0f, 340.0f, "PASTE FROM CLIPBOARD", "", 0, false)){
+      char cb[512];
+      if(p->clipboardText(cb, sizeof cb)){
+        std::string got = netAddrFromText(cb);
+        if(got.empty()) onlineMsg = "THERE IS NO ADDRESS IN THE CLIPBOARD. COPY THE LINE YOUR FRIEND SENT.";
+        else { joinAddr = got; onlineMsg = "ADDRESS PASTED. PRESS CONNECT."; }
+      } else {
+        onlineMsg = "THE CLIPBOARD COULD NOT BE READ. COPY THE LINE YOUR FRIEND SENT.";
+      }
+    }
+    if(btn3(W * 0.5f, by + 140.0f, 300.0f, "CONNECT", "", 1, false) && !joinAddr.empty()) startJoinSession();
+    if(btn3(W * 0.5f, by + 204.0f, 230.0f, "BACK", "", 2, false)) state = 20;
+#else
     if(btn3(W * 0.5f, by + 84.0f, 300.0f, "CONNECT", "", 1, false) && !joinAddr.empty()) startJoinSession();
     if(btn3(W * 0.5f, by + 148.0f, 230.0f, "BACK", "", 2, false)) state = 20;
+#endif
   }
   if(!onlineMsg.empty())
     ui.textTrackedCentered(W * 0.5f, H - 74.0f, onlineMsg.c_str(), PXS(12.0f), 1.6f, 0.72f, 0.90f, 0.96f);
@@ -4393,16 +4479,9 @@ void Game::drawScreenState(float W, float H){
   } else if(state == 0){
     screenBg(W, H, 1.0f);
     titleBlock(W * 0.5f, H * 0.085f, "MAZEBOUND", "FIND THE KEYS - OPEN THE DOOR - DO NOT BE CAUGHT");
-#ifdef MAZE_GLES2
-    // the phone has no cloudflared and no co-op, so the menu offers only what works there
-    const int menuCount = 3;
-    const char* items[3] = { "PLAY", "SETTINGS", "QUIT" };
-    const char* subs[3] = { "PICK A MODE", "", "" };
-#else
     const int menuCount = 4;
     const char* items[4] = { "PLAY", "ONLINE", "SETTINGS", "QUIT" };
     const char* subs[4] = { "PICK A MODE", "HOST OR JOIN OVER THE INTERNET", "", "" };
-#endif
     float by = H * 0.375f;
     for(int i = 0; i < menuCount; i++){
       int kind = (i == 0) ? 1 : (i == menuCount - 1 ? 2 : 0);
@@ -4416,12 +4495,8 @@ void Game::drawScreenState(float W, float H){
           st.setupDone = true;      // no first-run setup any more: PLAY goes straight to the mode screen
           goScreen(9, true);
         }
-#ifdef MAZE_GLES2
-        else if(i == 1){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; goScreen(6, true); }
-#else
         else if(i == 1){ onlineSel = 0; onlineMsg.clear(); goScreen(20, true); }
         else if(i == 2){ setTab = 0; setRow = 0; rebindAction = -1; settingsReturn = 0; goScreen(6, true); }
-#endif
         else p->requestClose();
       }
     }

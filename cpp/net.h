@@ -38,6 +38,7 @@ extern "C" {
   __declspec(dllimport) int __stdcall setsockopt(net_sock s, int level, int name, const char* val, int len);
   __declspec(dllimport) int __stdcall getsockopt(net_sock s, int level, int name, char* val, int* len);
   __declspec(dllimport) int __stdcall ioctlsocket(net_sock s, long cmd, unsigned long* argp);
+  __declspec(dllimport) int __stdcall getsockname(net_sock s, void* name, int* namelen);
   struct NetTimeval { long sec; long usec; };
   struct NetFdSet { unsigned int count; net_sock socks[64]; };
   __declspec(dllimport) int __stdcall select(int nfds, NetFdSet* rd, NetFdSet* wr, NetFdSet* ex, const NetTimeval* tv);

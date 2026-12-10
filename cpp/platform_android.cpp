@@ -31,7 +31,7 @@
 #include <unistd.h>
 
 #ifndef MAZE_MOBILE_VERSION
-#define MAZE_MOBILE_VERSION "3.19.46-mobile-12"
+#define MAZE_MOBILE_VERSION "3.19.46-mobile-13"
 #endif
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "MAZEBOUND", __VA_ARGS__)
@@ -648,6 +648,39 @@ struct AndroidPlatform : Platform {
     fclose(f);
   }
 
+  // The phone has no keyboard for the JOIN field, so the address comes off the clipboard. Java
+  // owns the clipboard API; this asks it on the UI thread and waits for the answer.
+  bool clipboardText(char* out, int cap) override {
+    if(out && cap > 0) out[0] = 0;
+    if(!g_vm || !out || cap <= 0) return false;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if(g_vm->GetEnv((void**)&env, JNI_VERSION_1_6) != JNI_OK){
+      if(g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
+      attached = true;
+    }
+    bool got = false;
+    jclass cls = env->FindClass("net/fahmed/mazebound/MazeActivity");
+    if(cls){
+      jmethodID mid = env->GetStaticMethodID(cls, "clipboard", "()Ljava/lang/String;");
+      if(mid){
+        jstring js = (jstring)env->CallStaticObjectMethod(cls, mid);
+        if(env->ExceptionCheck()) env->ExceptionClear();
+        if(js){
+          const char* c = env->GetStringUTFChars(js, nullptr);
+          if(c){
+            snprintf(out, (size_t)cap, "%s", c);
+            env->ReleaseStringUTFChars(js, c);
+            got = out[0] != 0;
+          }
+          env->DeleteLocalRef(js);
+        }
+      }
+    }
+    if(attached) g_vm->DetachCurrentThread();
+    logLine("clipboard: %s", got ? "read ok" : "nothing to read");
+    return got;
+  }
   const char* assetRoot() override { return root.c_str(); }
 };
 
