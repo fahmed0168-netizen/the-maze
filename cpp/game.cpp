@@ -12,6 +12,7 @@
 #include "audio.h"
 #include "objmodel.h"
 #include "skelmodel.h"
+#include "humanmodel.h"
 #include "settings.h"
 #include "stb_image.h"
 #include "net.h"
@@ -402,6 +403,9 @@ static const char* WORLD_FS =
   "uniform float uTorchOn, uTorchRange, uFogNear, uFogFar, uAmbient, uTint, uFlashAmt;\n"
   "uniform vec3 uTintCol;\n"
   "uniform float uBright;\n"
+  // a small fill that follows the other player: one character, so the cost is one distance test.
+  // Zero gain everywhere else, so nothing else in the world changes.
+  "uniform vec3 uFillPos; uniform float uFillGain, uFillRadius;\n"
   "out vec4 FragColor;\n"
   "void main(){\n"
   "  vec3 N=normalize(vNrm);\n"
@@ -418,7 +422,10 @@ static const char* WORLD_FS =
   "  float pool=1.0/(1.0+2.30*dc*dc);\n"
   // the ultra flash is a light at the camera: it throws the room up, then falls off with distance
   "  float fl=uFlashAmt*(1.0/(1.0+0.09*dc*dc))*max(dot(N,normalize(uCam-vWorld)),0.15);\n"
-  "  vec3 col=base*(vec3(uAmbient*0.035)+vec3(0.55,0.66,0.85)*moon*0.05+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.34+vec3(1.00,0.97,0.93)*fl*3.0);\n"
+  "  float fd=length(vWorld-uFillPos); float fa=clamp(1.0-fd/uFillRadius,0.0,1.0); fa=fa*fa;\n"
+  "  float fdim=1.0/(1.0+spot*2.5);\n"
+  "  vec3 fillv=base*uFillGain*fa*fdim*(0.62+0.38*max(dot(N,vec3(0.0,1.0,0.0)),0.0));\n"
+  "  vec3 col=base*(vec3(uAmbient*0.035)+vec3(0.55,0.66,0.85)*moon*0.05+vec3(1.0,0.93,0.80)*spot+vec3(0.62,0.66,0.80)*pool*0.34+vec3(1.00,0.97,0.93)*fl*3.0)+fillv;\n"
   "  float f=clamp((dc-uFogNear)/(uFogFar-uFogNear),0.0,1.0);\n"
   "  col=col*1.18*uBright; col=col/(col+0.62);\n"
   "  FragColor=vec4(mix(col,uFogColor,f),1.0);\n"
@@ -580,6 +587,8 @@ static const Diff DIFFS[6] = {
 static float g_shotNoise = -1.0f;        // capture hook: hold the noise meter at a level
 static bool g_hudOff = false;   // --hud-off photo hook: skip the HUD pass
 static bool g_forceMap = false; // --map photo hook: keep the handheld raised in a session
+static bool g_darkShot = false; // --net-dark photo hook: keep the torch out for a whole session
+static float g_walkPhase = -1.0f; // --net-walk-phase photo hook: hold the friend mid-stride for a still
 static float g_flashHold = -1.0f;        // capture hook: hold the ultra flash at this age in seconds
 static bool g_aimAtMonster = false;      // capture hook: keep the camera on the nearest hunter
 static float g_shotBattery = -1.0f;      // capture hook: hold the torch charge at a level
@@ -767,6 +776,7 @@ struct Game {
   CutscenePlayer intro;          // the intro cutscene: streamed frames plus its own audio clock
   ObjMesh monMesh[3];
   SkelModel skelHunter, skelBat, skelSlime;   // CC0 rigged monsters, skinned on the CPU
+  SkelModel skelFriend;                       // the other player: built in code, not shipped as an asset
   GLuint hunterTex = 0, whiteTex = 0;
   ObjMesh mKey, mDoor, mBattery, mCan, mGrate, mKeypad, mNote;   // CC0 prop models
   // the item models built here, as lists of parts: every item is one object made of a few
@@ -2307,6 +2317,9 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
   glUniform1f(glGetUniformLocation(propProg, "uFlashAmt"), ultraFlashEnv());
   glUniform1f(glGetUniformLocation(propProg, "uBright"), st.brightness);
   glUniform1i(glGetUniformLocation(propProg, "uTex"), 0);
+  glUniform3f(glGetUniformLocation(propProg, "uFillPos"), 0.0f, -1000.0f, 0.0f);
+  glUniform1f(glGetUniformLocation(propProg, "uFillGain"), 0.0f);
+  glUniform1f(glGetUniformLocation(propProg, "uFillRadius"), 2.6f);
   glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
   GLint uTintCol = glGetUniformLocation(propProg, "uTintCol");
   glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
@@ -2380,6 +2393,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
     for(auto& q : remoteViews) if(q.id == rp.id) v = &q;
     float at = v ? v->animT : 0.0f;
     bool walking = v && v->moving;
+    if(g_walkPhase >= 0.0f){ walking = true; at = g_walkPhase; rp.yaw = yaw + 1.5707963f; }   // photo: a held stride, seen from the side
     glBindTexture(GL_TEXTURE_2D, 0);
     {
       Mat4 sh = modelFor(rp.x, 0.02f, rp.z, 0.95f, 0.005f, 0.95f);
@@ -2389,12 +2403,34 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glDrawArrays(GL_TRIANGLES, 0, 36);
     }
     glBindTexture(GL_TEXTURE_2D, wallTex);
-    if(skelHunter.ok){
+    if(skelFriend.ok){
       // clip slot 0 is idle, 1 is a walk: walking when the host's snapshots moved him, idle when not
+      int ai = walking ? 1 : 0;
+      float rate = walking ? 1.15f : 1.0f;
+      skelSkin(skelFriend, ai, at * rate);
+      float target = 1.78f;                       // a person, a head shorter than a hunter
+      float sc = target / skelFriend.height;
+      float baseY = -skelFriend.minY * sc;
+      Mat4 m = modelForRot(rp.x, baseY, rp.z, sc, rp.yaw);
+      glUniformMatrix4fv(uModel, 1, GL_FALSE, m.m);
+      glBindTexture(GL_TEXTURE_2D, whiteTex);     // no texture of its own: the model carries its own colours
+      glUniform1f(glGetUniformLocation(propProg, "uVC"), 1.0f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.00f);
+      glUniform3f(glGetUniformLocation(propProg, "uFillPos"), rp.x, 1.15f, rp.z);   // his own small fill
+      glUniform1f(glGetUniformLocation(propProg, "uFillGain"), 0.85f);
+      glUniform3f(uTintCol, 1.00f, 1.00f, 1.00f); // the lamp is warm; the man is himself
+      glBindVertexArray(skelFriend.vao);
+      glDrawElements(GL_TRIANGLES, skelFriend.indexCount, skelFriend.idx16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, (void*)0);
+      glBindVertexArray(cubeVao);
+      glUniform1f(glGetUniformLocation(propProg, "uVC"), 0.0f);
+      glUniform3f(uTintCol, 1.0f, 1.0f, 1.0f);
+      glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
+      glUniform1f(glGetUniformLocation(propProg, "uFillGain"), 0.0f);
+    } else if(skelHunter.ok){
       int ai = walking ? 1 : 0;
       float rate = walking ? 1.05f : 1.0f;
       skelSkin(skelHunter, ai, at * rate);
-      float target = 1.86f;                       // a touch shorter than a hunter, so the two read apart
+      float target = 1.86f;
       float sc = target / skelHunter.height;
       float baseY = -skelHunter.minY * sc;
       Mat4 m = modelForRot(rp.x, baseY, rp.z, sc, rp.yaw);
@@ -2402,7 +2438,7 @@ void Game::drawProps(const Mat4& vp, const Vec3& fwd){
       glBindTexture(GL_TEXTURE_2D, hunterTex);
       glUniform1f(glGetUniformLocation(propProg, "uVC"), 0.0f);
       glUniform1f(glGetUniformLocation(propProg, "uTint"), 1.0f);
-      glUniform3f(uTintCol, 1.00f, 0.84f, 0.58f); // warm, like the lamp: a friend, not a hunter
+      glUniform3f(uTintCol, 1.00f, 0.84f, 0.58f);
       glBindVertexArray(skelHunter.vao);
       glDrawElements(GL_TRIANGLES, skelHunter.indexCount, skelHunter.idx16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, (void*)0);
       glBindVertexArray(cubeVao);
@@ -4757,6 +4793,8 @@ void Game::init(Platform* pl){
             skelHunter.animCount, names, skelHunter.height);
     CrashLog::note("asset hunter.skel ok=%d anims=%d", (int)skelHunter.ok, skelHunter.animCount);
   }
+  if(!humanBuild(skelFriend)) fprintf(stderr, "[human] build failed: the friend falls back to boxes\n");
+  crumb("init friend model done");
   skelLoad(g_assetRoot + "assets/models/bat.skel", skelBat);
   crumb("init bat skeleton done");
   skelLoad(g_assetRoot + "assets/models/slime.skel", skelSlime);
@@ -5311,9 +5349,14 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--net-effect-test")) netEffectTest = true;
     else if(!strcmp(argv[i], "--net-win-test")) netWinTest = true;
     else if(!strcmp(argv[i], "--net-near-hunter") && i + 1 < argc) netNearHunter = (float)atof(argv[++i]);
+#ifndef MAZE_NO_TEST_HOOKS
+    // photo hooks: never compiled into a shipped build (see -DMAZE_NO_TEST_HOOKS in the release build)
     else if(!strcmp(argv[i], "--net-shot-remote")) netShotRemote = true;
     else if(!strcmp(argv[i], "--no-device")) netNoDevice = true;
     else if(!strcmp(argv[i], "--hud-off")) g_hudOff = true;
+    else if(!strcmp(argv[i], "--net-dark")) g_darkShot = true;
+    else if(!strcmp(argv[i], "--net-walk-phase") && i + 1 < argc) g_walkPhase = (float)atof(argv[++i]);
+#endif
     else if(!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--diff") && i + 1 < argc){ g.diffSel = atoi(argv[++i]); diffOverride = g.diffSel; }
     else if(!strcmp(argv[i], "--run")) autorun = true;
@@ -5401,7 +5444,11 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--at-note")) atNoteShot = true;
     else if(!strcmp(argv[i], "--at-door")) atDoorShot = true;
     else if(!strcmp(argv[i], "--door-open")) doorOpenShot = true;
+#ifndef MAZE_NO_TEST_HOOKS
     else if(!strcmp(argv[i], "--map")){ mapShot = true; g_forceMap = true; }
+#else
+    else if(!strcmp(argv[i], "--map")) mapShot = true;
+#endif
     else if(!strcmp(argv[i], "--inv")) invShot = true;
     else if(!strcmp(argv[i], "--verify-keys")) verifyKeys = true;
     else if(!strcmp(argv[i], "--verify-bob")) verifyBob = true;
@@ -7321,17 +7368,35 @@ int gameRun(Platform* p, int argc, char** argv){
         g.doorOpen = true;
         fprintf(stderr, "net-poke: host searched item %d, took key 0, opened the door\n", netPoke);
       }
+      if(netShotRemote){ g.pitch = -0.26f; }                    // photo: tip the view down so his feet are in frame
+      if(g_darkShot){ g.torchOn = false; }                       // photo: the corridor really is unlit
       if(netNoDevice){ g.mapOpen = false; g.devAnim = 0.0f; }
       if(g_forceMap){ g.mapOpen = true; g.devAnim = 1.0f; }
       if(netShotRemote && g.netIsHost && !g.remotes.empty()){
         // photo hook: stand the remote ahead and to the right of the camera, facing it, in open floor
         float fx = -std::sin(g.yaw), fz = -std::cos(g.yaw);     // camera forward
         float rx = -fz, rz = fx;                                 // camera right
-        const float angs[4] = { 0.40f, 0.30f, -0.40f, 0.55f };   // just off centre
-        const float distNear[3] = { 2.20f, 2.80f, 3.40f };
+        const float angs[4] = { 0.14f, -0.14f, 0.30f, -0.30f };   // square to the torch, clear of the slot bar
+        const float distNear[3] = { 2.60f, 2.20f, 3.40f };
         const float distFar[3]  = { 6.20f, 7.60f, 4.80f };   // --map: a few cells apart, so his patch reaches past mine
         const float* dist = g_forceMap ? distFar : distNear;
         bool placed = false;
+        if(g_forceMap){
+          // --map proof: two patch-widths out, so a band of cells exists only in his patch. No line of
+          // sight needed: the map does not care whether the camera can see him.
+          int hx = (int)(g.pos.x / CELL), hz = (int)(g.pos.z / CELL);
+          for(int off = 22; off <= 28 && !placed; off++)
+            for(int sz = -3; sz <= 3 && !placed; sz++){
+              int tx = hx + off, tz = hz + sz;
+              if(tx < 0 || tz < 0 || tx >= g.maze.W || tz >= g.maze.H) continue;
+              if(g.maze.isWall(tx, tz)) continue;
+              g.remotes[0].x = (tx + 0.5f) * CELL; g.remotes[0].z = (tz + 0.5f) * CELL;
+              g.remotes[0].yaw = g.yaw + 3.14159265f;
+              g.remotes[0].flags &= ~1u;
+              placed = true;
+              fprintf(stderr, "map-shot: friend pinned at cell %d,%d (mine %d,%d, %d cells out)\n", tx, tz, hx, hz, off);
+            }
+        }
         for(int ai = 0; ai < 4 && !placed; ai++)
           for(int di = 0; di < 3 && !placed; di++){
             float ca = std::cos(angs[ai]), sa = std::sin(angs[ai]);
@@ -7339,6 +7404,19 @@ int gameRun(Platform* p, int argc, char** argv){
             float pz = g.pos.z + (fz * ca + rz * sa) * dist[di];
             if(g.maze.isWall((int)(px / CELL), (int)(pz / CELL))) continue;
             if(!g.seesPoint(px, pz, 34.0f)) continue;
+            {   // open floor all round him, so no wall corner cuts the photo in half
+              int cx = (int)(px / CELL), cz = (int)(pz / CELL);
+              if(g.maze.isWall(cx+1,cz) || g.maze.isWall(cx-1,cz) || g.maze.isWall(cx,cz+1) || g.maze.isWall(cx,cz-1)) continue;
+            }
+            {   // a wall corner between camera and friend cuts him in half: reject that ray
+              bool clear = true;
+              for(int fi = 1; fi <= 3; fi++){
+                float f2 = fi * 0.25f;
+                float qx = g.pos.x + (px - g.pos.x) * f2, qz = g.pos.z + (pz - g.pos.z) * f2;
+                if(g.maze.isWall((int)(qx / CELL), (int)(qz / CELL))) clear = false;
+              }
+              if(!clear) continue;
+            }
             g.remotes[0].x = px; g.remotes[0].z = pz;
             g.remotes[0].yaw = g.yaw + 3.14159265f;              // face the camera
             g.remotes[0].flags &= ~1u;                           // stand still: idle pose
@@ -7357,6 +7435,13 @@ int gameRun(Platform* p, int argc, char** argv){
             p->screenshot(shot.c_str());
             float rdx = g.remotes.empty() ? 0.0f : g.remotes[0].x - g.pos.x;
             float rdz = g.remotes.empty() ? 0.0f : g.remotes[0].z - g.pos.z;
+            if(g.skelFriend.ok){
+              float mnx=1e9f,mny=1e9f,mnz=1e9f,mxx=-1e9f,mxy=-1e9f,mxz=-1e9f;
+              for(int v=0;v<g.skelFriend.vertCount;v++){ const float* q=&g.skelFriend.buf[(size_t)v*11];
+                if(q[0]<mnx)mnx=q[0]; if(q[1]<mny)mny=q[1]; if(q[2]<mnz)mnz=q[2];
+                if(q[0]>mxx)mxx=q[0]; if(q[1]>mxy)mxy=q[1]; if(q[2]>mxz)mxz=q[2]; }
+              fprintf(stderr, "friend bbox x=%.2f..%.2f y=%.2f..%.2f z=%.2f..%.2f\n", mnx,mxx,mny,mxy,mnz,mxz);
+            }
             fprintf(stderr, "net-shot: %s at frame %d pos=%.2f,%.2f yaw=%.2f aimYaw=%.2f pitch=%.2f fwd=%.2f,%.2f cell=%d,%d remote=%.2f,%.2f cell=%d,%d dist=%.2f los=%d\n",
                     shot.c_str(), sessFrame, g.pos.x, g.pos.z, g.yaw, g.aimYaw, g.pitch,
                     -std::sin(g.yaw), -std::cos(g.yaw), (int)(g.pos.x / CELL), (int)(g.pos.z / CELL),

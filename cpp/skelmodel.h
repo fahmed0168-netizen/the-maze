@@ -164,7 +164,8 @@ static void skelSkin(SkelModel& m, int anim, float t){
   if(anim == m.lastAnim && fr == m.lastFrame) return;
   m.lastAnim = anim;
   m.lastFrame = fr;
-  const float* mats = &m.animMats[(size_t)m.anims[anim].offset + (size_t)fr * (size_t)m.jointCount * 16];
+  // the clip offset is in joint slots, so it is scaled by 16 with the frame, not before it
+  const float* mats = &m.animMats[((size_t)m.anims[anim].offset + (size_t)fr * (size_t)m.jointCount) * 16];
   for(int v = 0; v < m.vertCount; v++){
     const float* o = &m.orig[(size_t)v * 11];
     const unsigned char* j = &m.jw[(size_t)v * 8];
