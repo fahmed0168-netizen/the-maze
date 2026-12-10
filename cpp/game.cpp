@@ -4,6 +4,9 @@
 #include "platform.h"
 #include "math3d.h"
 #include "ui.h"
+#ifdef MAZE_GLES2
+#include "mobileui.h"
+#endif
 #include "cutscene.h"
 #include <chrono>
 #include "audio.h"
@@ -673,6 +676,7 @@ struct Game {
   std::vector<Battery> batteries;
   std::vector<Note> notes;
   bool noteOpen = false, mapOpen = false;
+  bool showPack = true;   // mobile: the pack bar is on screen unless INV hides it
   // four slot pack, one item per slot
   int inv[4] = { -1, -1, -1, -1 };
   int invSel = 0;
@@ -785,6 +789,9 @@ struct Game {
   int lookKey = -1, lookBatt = -1;
   void drawDevice(float W, float H);
   void drawInventory(float W, float H);
+#ifdef MAZE_GLES2
+  void drawTouchControls(float W, float H);
+#endif
   int roomAt(float x, float z);
   void spawnRoomItems(bool all);
   void spawnOneRoom(int r);
@@ -3383,32 +3390,80 @@ void Game::updateRoomItems(float dt){
 
 void Game::drawInventory(float W, float H){
   if(g_itemCard >= 0) return;   // capture only: no pack bar over the item card
+#ifdef MAZE_GLES2
+  if(!showPack) return;          // the INV button on the glass hides it for a clean view
+#endif
   // 74 px was too big on screen: 58 px a slot, 6 px between them, so the whole bar is 250 px
   // wide instead of 320, and every label still fits inside its slot.
+#ifdef MAZE_GLES2
+  // On the phone the bar is sized from the screen instead of from a fixed pixel count, so it stays a
+  // narrow strip along the bottom edge whatever the render scale is.
+  float cw = mobileui::packSlot * W, chh = cw, gap = mobileui::packGap * W;
+  float total = cw * 4.0f + gap * 3.0f;
+  float x0 = (W - total) * 0.5f, y0 = H - mobileui::packBottom * H - chh;
+  const float k = cw / 58.0f;                 // the desktop design was drawn at 58 px a slot
+#else
   float cw = 58.0f, chh = 58.0f, gap = 6.0f;
   float total = cw * 4.0f + gap * 3.0f;
   float x0 = (W - total) * 0.5f, y0 = H - 132.0f;
+  const float k = 1.0f;
+#endif
   for(int i = 0; i < 4; i++){
     float x = x0 + (float)i * (cw + gap);
     bool sel = (i == invSel);
     ui.quad(x, y0, cw, chh, 0.075f, 0.088f, 0.105f, 0.97f);
-    ui.frame(x, y0, cw, chh, sel ? 2.5f : 2.0f, sel ? 1.00f : 0.70f, sel ? 0.86f : 0.78f, sel ? 0.40f : 0.88f, 1.0f);
+    ui.frame(x, y0, cw, chh, (sel ? 2.5f : 2.0f) * k, sel ? 1.00f : 0.70f, sel ? 0.86f : 0.78f, sel ? 0.40f : 0.88f, 1.0f);
     char nb[8]; snprintf(nb, sizeof nb, "%d", i + 1);
-    ui.text(x + 4.0f, y0 + 3.0f, nb, PXS(8.5f), 0.80f, 0.86f, 0.94f);
+    ui.text(x + 4.0f * k, y0 + 3.0f * k, nb, PXS(8.5f * k), 0.80f, 0.86f, 0.94f);
     int it = inv[i];
     if(it < 0) continue;
     const char* nm = ITEM_NAME[it];
     float tr = (it == IT_FLASH) ? 0.78f : (it == IT_ENERGY ? 0.55f : (it == IT_BOTTLE ? 0.55f : 0.85f));
     float tg = (it == IT_FLASH) ? 0.42f : (it == IT_ENERGY ? 0.85f : (it == IT_BOTTLE ? 0.75f : 0.85f));
     float tb = (it == IT_FLASH) ? 1.00f : (it == IT_ENERGY ? 0.35f : (it == IT_BOTTLE ? 0.55f : 0.55f));
-    ui.disc(x + cw * 0.5f, y0 + 19.0f, 9.5f, tr, tg, tb, 0.95f, 16);
-    ui.textTrackedCentered(x + cw * 0.5f, y0 + 33.0f, ITEM_SHORT[it], PXS(9.5f), 1.0f, 1.00f, 1.00f, 1.00f);
+    ui.disc(x + cw * 0.5f, y0 + 19.0f * k, 9.5f * k, tr, tg, tb, 0.95f, 16);
+    ui.textTrackedCentered(x + cw * 0.5f, y0 + 33.0f * k, ITEM_SHORT[it], PXS(9.5f * k), 1.0f, 1.00f, 1.00f, 1.00f);
   }
   if(boostT > 0.0f){
     char bb[32]; snprintf(bb, sizeof bb, "ENERGY %ds", (int)(boostT + 0.5f));
-    ui.textTrackedCentered(W * 0.5f, y0 - 20.0f, bb, PXS(12.0f), 1.4f, 0.55f, 0.95f, 0.60f);
+    ui.textTrackedCentered(W * 0.5f, y0 - 20.0f * k, bb, PXS(12.0f * k), 1.4f, 0.55f, 0.95f, 0.60f);
   }
 }
+
+#ifdef MAZE_GLES2
+// The phone has no keyboard, so the controls are on the glass. The table lives in mobileui.h and the
+// platform hit-tests the same entries, so what is drawn is exactly what answers a finger.
+void Game::drawTouchControls(float W, float H){
+  const float R = H;   // radii are a fraction of the height, the same numbers the platform uses
+  auto discAt = [&](float cx, float cy, float r, float cr, float cg, float cb, float ca){
+    ui.disc(cx, cy, r, cr, cg, cb, ca, 40);
+  };
+  for(int i = 0; i < mobileui::buttonCount; i++){
+    const mobileui::Btn& b = mobileui::buttons[i];
+    float cx = b.x * W, cy = b.y * H, r = b.r * R;
+    bool lit = false;
+    if(b.action == mobileui::A_LIGHT) lit = torchOn;
+    else if(b.action == mobileui::A_MAP) lit = mapOpen;
+    else if(b.action == mobileui::A_INV) lit = showPack;
+    discAt(cx, cy, r, lit ? 0.92f : 0.62f, lit ? 0.96f : 0.70f, lit ? 1.00f : 0.80f, 0.26f);
+    discAt(cx, cy, r * 0.86f, 0.05f, 0.06f, 0.08f, 0.62f);
+    discAt(cx, cy, r * 0.78f, 0.08f, 0.10f, 0.13f, 0.55f);
+    ui.textTrackedCentered(cx, cy - PXS(9.0f) * 0.55f, b.label, PXS(9.0f), 1.0f, 0.94f, 0.97f, 1.00f);
+  }
+  {
+    float cx = mobileui::stick.x * W, cy = mobileui::stick.y * H, r = mobileui::stick.r * R;
+    discAt(cx, cy, r, 0.62f, 0.70f, 0.80f, 0.22f);
+    discAt(cx, cy, r * 0.94f, 0.05f, 0.06f, 0.08f, 0.42f);
+    float kx = (p->in.down['D'] ? 1.0f : 0.0f) - (p->in.down['A'] ? 1.0f : 0.0f);
+    float ky = (p->in.down['S'] ? 1.0f : 0.0f) - (p->in.down['W'] ? 1.0f : 0.0f);
+    float len = std::sqrt(kx * kx + ky * ky);
+    if(len > 0.01f){ kx /= len; ky /= len; } else { kx = 0.0f; ky = 0.0f; }
+    float hx = cx + kx * r * 0.42f, hy = cy + ky * r * 0.42f;
+    discAt(hx, hy, r * 0.40f, 0.80f, 0.86f, 0.92f, 0.26f);
+    discAt(hx, hy, r * 0.32f, 0.88f, 0.92f, 0.96f, 0.48f);
+  }
+}
+#endif
 
 void Game::drawDevice(float W, float H){
   // Layout taken from the reference shot: a dark translucent tablet with a cyan rim light,
@@ -3787,6 +3842,7 @@ void Game::drawHud(){
   ui.setScale(uis);
   ui.totalVerts = 0;
   mouseX = (float)p->in.mx / uis; mouseY = (float)p->in.my / uis; clickNow = p->in.mousePressed[0];
+  if(p->in.packToggle){ p->in.packToggle = false; showPack = !showPack; }
   float udt = clampf((float)p->dt, 0.0f, 0.1f);
   if(!uiTimeFreeze) uiTime += udt;
   if(loadT > 0.0f) loadT -= udt; else if(fadeT > 0.0f) fadeT -= udt;   // #fader: opacity 1.1s
@@ -3832,6 +3888,10 @@ void Game::drawHud(){
   }
   ui.offX = 0.0f; ui.offY = 0.0f; ui.mulA = 1.0f;
   drawBootLayers(W, H);
+#ifdef MAZE_GLES2
+  // on the glass, above the effect pass, so a finger can see what it is about to press
+  if(state == 1 && loadT <= 0.0f) drawTouchControls(W, H);
+#endif
   ui.flush(p->width, p->height);
 }
 

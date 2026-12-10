@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 #include "font3x5.h"
+#include "mobileui.h"
 #include <sys/stat.h>
 #include <signal.h>
 #include <dlfcn.h>
@@ -29,7 +30,7 @@
 #include <unistd.h>
 
 #ifndef MAZE_MOBILE_VERSION
-#define MAZE_MOBILE_VERSION "3.19.31-mobile-8"
+#define MAZE_MOBILE_VERSION "3.19.31-mobile-9"
 #endif
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "MAZEBOUND", __VA_ARGS__)
@@ -246,6 +247,7 @@ struct AndroidPlatform : Platform {
   std::string root;
   double lastT = 0;
   bool windowReady = false;
+  bool firstFrameSizeLogged = false;
   bool closeRequested = false;
 
   // touch state: the left half is a stick, the right half is the look area
@@ -338,20 +340,88 @@ struct AndroidPlatform : Platform {
   }
 
   // Android reports touches in pixels with the origin at the top left, which is what the game expects.
+  // The on-screen controls are drawn by the game from the table in mobileui.h and hit-tested here from
+  // that same table, so a button is exactly where it looks.
+  enum { BTN_NONE = 0, BTN_SLOT = 900 };
+  int btnForPointer[8] = {};
+  int slotForPointer[8] = {};
+  bool latched[32] = {};        // toggle buttons (run, zoom) keep their state between taps
+
+  static bool inCircle(const mobileui::Circle& c, float x, float y, float W, float H){
+    float dx = x - c.x * W, dy = y - c.y * H, r = c.r * H;
+    return dx * dx + dy * dy <= r * r;
+  }
+
+  int controlAt(float x, float y, int& slot){
+    const float W = (float)width, H = (float)height;
+    slot = -1;
+    for(int i = 0; i < mobileui::buttonCount; i++){
+      const mobileui::Btn& b = mobileui::buttons[i];
+      mobileui::Circle c = { b.x, b.y, b.r };
+      if(inCircle(c, x, y, W, H)) return b.action;
+    }
+    // the pack bar: a tap on a slot picks that slot
+    const float sz = mobileui::packSlot * W, gap = mobileui::packGap * W;
+    const float x0 = mobileui::packLeft() * W, y0 = H - mobileui::packBottom * H - sz;
+    if(y >= y0 && y <= y0 + sz){
+      for(int i = 0; i < 4; i++){
+        float bx = x0 + (float)i * (sz + gap);
+        if(x >= bx && x <= bx + sz){ slot = i; return BTN_SLOT; }
+      }
+    }
+    return BTN_NONE;
+  }
+
+  // Every key that matters in play has a touch equivalent. The numbers are the game's own defaults:
+  // 32 SPACE, 67 C, 69 E, 70 F, 81 Q, 256 ESC, 258 TAB, 340 LSHIFT, 341 LCTRL, 49..52 the four slots.
+  void setControl(int ctl, int slot, bool down){
+    switch(ctl){
+      case mobileui::A_USE:    in.mouse[0] = down; if(down) in.mousePressed[0] = true; break;
+      case mobileui::A_THROW:  in.mouse[1] = down; if(down) in.mousePressed[1] = true; break;
+      case mobileui::A_JUMP:   if(down) in.pressed[32] = true; break;
+      case mobileui::A_CROUCH: in.down[341] = down; break;
+      case mobileui::A_RUN:
+        if(down){ latched[mobileui::A_RUN] = !latched[mobileui::A_RUN]; in.down[340] = latched[mobileui::A_RUN]; }
+        break;
+      case mobileui::A_ZOOM:
+        if(down){ latched[mobileui::A_ZOOM] = !latched[mobileui::A_ZOOM]; in.down[67] = latched[mobileui::A_ZOOM]; }
+        break;
+      case mobileui::A_LIGHT:  if(down) in.pressed[70] = true; break;
+      case mobileui::A_MAP:    if(down) in.pressed[258] = true; break;
+      case mobileui::A_PAUSE:  if(down) in.pressed[256] = true; break;
+      case mobileui::A_PEEK_L: in.down[81] = down; break;
+      case mobileui::A_PEEK_R: in.down[69] = down; break;
+      case mobileui::A_INV:    if(down) in.packToggle = true; break;
+      case BTN_SLOT:           if(down && slot >= 0 && slot < 4) in.pressed[49 + slot] = true; break;
+      default: break;
+    }
+  }
+
   void handleTouch(int32_t action, int32_t pointerIndex, float x, float y, int32_t pointerId){
-    // the game hit-tests its UI against this, so it has to follow the finger
+    // the game hit-tests its own UI against this, so it has to follow the finger
     in.mx = x; in.my = y;
-    const float halfW = (float)width * 0.45f;
+    const float W = (float)width, H = (float)height;
     int32_t a = action & AMOTION_EVENT_ACTION_MASK;
+    int pidx = pointerId & 7;
     if(a == AMOTION_EVENT_ACTION_DOWN || a == AMOTION_EVENT_ACTION_POINTER_DOWN){
-      if(x < halfW && stickId < 0){ stickId = pointerId; stickX = x; stickY = y; }
-      else if(lookId < 0){ lookId = pointerId; lookLX = x; lookLY = y; in.mouse[0] = true; }
+      int slot = -1;
+      int ctl = controlAt(x, y, slot);
+      if(ctl != BTN_NONE){
+        btnForPointer[pidx] = ctl;
+        slotForPointer[pidx] = slot;
+        setControl(ctl, slot, true);
+        return;
+      }
+      if(inCircle(mobileui::stick, x, y, W, H) && stickId < 0){ stickId = pointerId; return; }
+      if(lookId < 0){ lookId = pointerId; lookLX = x; lookLY = y; in.mouse[0] = true; }
     } else if(a == AMOTION_EVENT_ACTION_MOVE){
       if(pointerId == stickId){
-        float dx = (x - stickX) / (halfW * 0.6f);
-        float dy = (y - stickY) / (halfW * 0.6f);
-        if(dx < -1) dx = -1; if(dx > 1) dx = 1;
-        if(dy < -1) dy = -1; if(dy > 1) dy = 1;
+        float dx = (x - mobileui::stick.x * W) / (mobileui::stick.r * H);
+        float dy = (y - mobileui::stick.y * H) / (mobileui::stick.r * H);
+        if(dx < -1.0f) dx = -1.0f;
+        if(dx > 1.0f) dx = 1.0f;
+        if(dy < -1.0f) dy = -1.0f;
+        if(dy > 1.0f) dy = 1.0f;
         const float dead = 0.22f;
         in.down['W'] = dy < -dead;
         in.down['S'] = dy > dead;
@@ -364,11 +434,17 @@ struct AndroidPlatform : Platform {
       }
     } else if(a == AMOTION_EVENT_ACTION_UP || a == AMOTION_EVENT_ACTION_POINTER_UP ||
               a == AMOTION_EVENT_ACTION_CANCEL){
+      if(btnForPointer[pidx]){
+        setControl(btnForPointer[pidx], slotForPointer[pidx], false);
+        btnForPointer[pidx] = 0;
+        slotForPointer[pidx] = -1;
+        return;
+      }
       if(pointerId == stickId){
         stickId = -1;
         in.down['W'] = in.down['S'] = in.down['A'] = in.down['D'] = false;
       } else if(pointerId == lookId){
-        // a tap that did not drag is a use/interact press
+        // a tap on the look area that did not drag is a use/interact press, same as the USE button
         in.mouse[0] = false;
         if(a != AMOTION_EVENT_ACTION_CANCEL) in.mousePressed[0] = true;
         lookId = -1;
@@ -421,6 +497,10 @@ struct AndroidPlatform : Platform {
         if(sw > 0 && sh > 0 && (sw != width || sh != height)){
           width = sw; height = sh;
           logLine("surface resized to %dx%d", width, height);
+        }
+        if(!firstFrameSizeLogged){
+          firstFrameSizeLogged = true;
+          logLine("first frame surface %dx%d", width, height);
         }
       }
     }

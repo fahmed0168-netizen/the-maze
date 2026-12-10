@@ -9,6 +9,7 @@ struct Input {
   bool mousePressed[3] = {};
   double mx = 0, my = 0, dx = 0, dy = 0;
   int wheel = 0;
+  bool packToggle = false;   // mobile only: the INV button was tapped this frame
   void newFrame(){ for(int i=0;i<512;i++) pressed[i]=false; for(int i=0;i<3;i++) mousePressed[i]=false; dx=dy=0; wheel=0; }
 };
 
