@@ -99,3 +99,76 @@ static bool objLoad(const std::string& path, ObjMesh& m){
   m.ok = true;
   return true;
 }
+
+// A surface of revolution from a 2D profile, for the item models. The profile is (radius, y)
+// pairs from the bottom up; the mesh gets a normal per band and a UV, in the same interleaved
+// layout objLoad produces, so it draws through exactly the same path.
+static bool latheBuild(const float* prof, int n, int slices, ObjMesh& m){
+  if(!prof || n < 2 || slices < 3) return false;
+  std::vector<float> out;
+  float minY = 1e9f, maxY = -1e9f, maxR = 0.0f;
+  for(int i = 0; i < n; i++){
+    if(prof[i * 2 + 1] < minY) minY = prof[i * 2 + 1];
+    if(prof[i * 2 + 1] > maxY) maxY = prof[i * 2 + 1];
+    if(prof[i * 2] > maxR) maxR = prof[i * 2];
+  }
+  auto push = [&](float x, float y, float z, float nx, float ny, float nz, float u, float v){
+    out.push_back(x); out.push_back(y); out.push_back(z);
+    out.push_back(nx); out.push_back(ny); out.push_back(nz);
+    out.push_back(u); out.push_back(v);
+  };
+  for(int i = 0; i + 1 < n; i++){
+    float r0 = prof[i * 2], y0 = prof[i * 2 + 1];
+    float r1 = prof[(i + 1) * 2], y1 = prof[(i + 1) * 2 + 1];
+    float dr = r1 - r0, dy = y1 - y0;
+    float nl = std::sqrt(dr * dr + dy * dy);
+    float nr = (nl > 1e-6f) ? (dy / nl) : 0.0f, ny = (nl > 1e-6f) ? (-dr / nl) : 1.0f;
+    if(nr == 0.0f && ny == 0.0f) ny = 1.0f;
+    float v0 = (float)i / (float)(n - 1), v1 = (float)(i + 1) / (float)(n - 1);
+    for(int j = 0; j < slices; j++){
+      float a0 = 6.2831853f * (float)j / (float)slices;
+      float a1 = 6.2831853f * (float)(j + 1) / (float)slices;
+      float c0 = std::cos(a0), s0 = std::sin(a0), c1 = std::cos(a1), s1 = std::sin(a1);
+      float u0 = (float)j / (float)slices, u1 = (float)(j + 1) / (float)slices;
+      push(r0 * c0, y0, r0 * s0, nr * c0, ny, nr * s0, u0, v0);
+      push(r0 * c1, y0, r0 * s1, nr * c1, ny, nr * s1, u1, v0);
+      push(r1 * c1, y1, r1 * s1, nr * c1, ny, nr * s1, u1, v1);
+      push(r0 * c0, y0, r0 * s0, nr * c0, ny, nr * s0, u0, v0);
+      push(r1 * c1, y1, r1 * s1, nr * c1, ny, nr * s1, u1, v1);
+      push(r1 * c0, y1, r1 * s0, nr * c0, ny, nr * s0, u0, v1);
+    }
+  }
+  for(int e = 0; e < 2; e++){
+    float r = prof[e == 0 ? 0 : (n - 1) * 2], y = prof[e == 0 ? 1 : (n - 1) * 2 + 1];
+    if(r <= 1e-4f) continue;
+    float ny2 = (e == 0) ? -1.0f : 1.0f;
+    for(int j = 0; j < slices; j++){
+      float a0 = 6.2831853f * (float)j / (float)slices, a1 = 6.2831853f * (float)(j + 1) / (float)slices;
+      float c0 = std::cos(a0), s0 = std::sin(a0), c1 = std::cos(a1), s1 = std::sin(a1);
+      push(0, y, 0, 0, ny2, 0, 0.5f, 0.5f);
+      if(e == 0){
+        push(r * c0, y, r * s0, 0, ny2, 0, 0.5f + c0 * 0.5f, 0.5f + s0 * 0.5f);
+        push(r * c1, y, r * s1, 0, ny2, 0, 0.5f + c1 * 0.5f, 0.5f + s1 * 0.5f);
+      } else {
+        push(r * c1, y, r * s1, 0, ny2, 0, 0.5f + c1 * 0.5f, 0.5f + s1 * 0.5f);
+        push(r * c0, y, r * s0, 0, ny2, 0, 0.5f + c0 * 0.5f, 0.5f + s0 * 0.5f);
+      }
+    }
+  }
+  if(out.empty()) return false;
+  glGenVertexArrays(1, &m.vao);
+  glGenBuffers(1, &m.vbo);
+  glBindVertexArray(m.vao);
+  glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+  glBufferData(GL_ARRAY_BUFFER, out.size() * sizeof(float), out.data(), GL_STATIC_DRAW);
+  glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)0);
+  glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)(3 * sizeof(float)));
+  glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)(6 * sizeof(float)));
+  glBindVertexArray(0);
+  m.count = (int)(out.size() / 8);
+  m.height = (maxY > minY) ? (maxY - minY) : 1.0f;
+  m.radius = (maxR > 0.01f) ? maxR : 1.0f;
+  m.minY = minY;
+  m.ok = true;
+  return true;
+}
