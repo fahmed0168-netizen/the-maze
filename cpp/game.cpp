@@ -8,6 +8,9 @@
 #include "mobileui.h"
 #endif
 #include "cutscene.h"
+#ifndef MAZE_GLES2
+#include "update.h"
+#endif
 #include <chrono>
 #include "audio.h"
 #include "objmodel.h"
@@ -39,7 +42,7 @@ static const float PLAYER_R = 0.42f;
 enum { KEY_A=65, KEY_D=68, KEY_F=70, KEY_S=83, KEY_W=87, KEY_Q=81, KEY_E=69,
        KEY_M=77, KEY_C=67, KEY_1=49, KEY_2=50, KEY_3=51, KEY_4=52, KEY_TAB=258, KEY_SPACE=32, KEY_ESC=256, KEY_ENTER=257, KEY_RIGHT=262, KEY_LEFT=263, KEY_DOWN=264, KEY_UP=265, KEY_LSHIFT=340,
        KEY_R=82, KEY_F1=290, KEY_F11=300, KEY_LALT=342,
-       KEY_V=86, KEY_BACKSPACE=259, KEY_DELETE=261, KEY_LCTRL=341 };
+       KEY_V=86, KEY_BACKSPACE=259, KEY_DELETE=261, KEY_LCTRL=341, KEY_U=85 };
 
 struct Rng {
   uint32_t s;
@@ -856,6 +859,13 @@ struct Game {
   void drawInventory(float W, float H);
 #ifdef MAZE_GLES2
   void drawTouchControls(float W, float H, float uis);
+#endif
+#ifndef MAZE_GLES2
+  // in-game updates: the panel is drawn over the title menu, the work happens off the main thread
+  bool updPanel = false;
+  void drawUpdatePanel(float W, float H);
+  bool updatePanelInput();
+#endif
 #ifdef MAZE_GLES2
   // the layout editor (state 23)
   int edSel = -1;
@@ -867,7 +877,6 @@ struct Game {
   void layoutEditorInput();
   void drawLayoutEditor();
   void fixPauseOverlap();
-#endif
 #endif
   int roomAt(float x, float z);
   void spawnRoomItems(bool all);
@@ -4836,7 +4845,12 @@ void Game::drawScreenState(float W, float H){
     const char* items[4] = { "PLAY", "ONLINE", "SETTINGS", "QUIT" };
     const char* subs[4] = { "PICK A MODE", "HOST OR JOIN OVER THE INTERNET", "", "" };
     float by = std::max(H * 0.30f, (H - (float)menuCount * TITLE_PITCH) * 0.5f);
-    for(int i = 0; i < menuCount; i++){
+#ifndef MAZE_GLES2
+    bool menuHidden = updPanel;
+#else
+    bool menuHidden = false;
+#endif
+    for(int i = 0; i < menuCount && !menuHidden; i++){
       int kind = (i == 0) ? 1 : (i == menuCount - 1 ? 2 : 0);
       float w2 = (kind == 2) ? 230.0f : 330.0f;
       float y = by + (float)i * TITLE_PITCH;
@@ -4854,7 +4868,29 @@ void Game::drawScreenState(float W, float H){
         else p->requestClose();
       }
     }
+#ifndef MAZE_GLES2
+    {
+      char vl[64];
+      snprintf(vl, sizeof vl, "MAZEBOUND  v%s %s", upd::version(), upd::build());
+      float vw = ui.trackedWidth(vl, PXS(9.5f), 1.6f);
+      ui.textTracked(W - 34.0f - vw, H - 26, vl, PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+      if(upd::available()){
+        // one quiet amber line, nothing that interrupts him
+        upd::State us = upd::state();
+        char ul[96];
+        if(us.phase == upd::PH_READY) snprintf(ul, sizeof ul, "UPDATE v%s %s IS DOWNLOADED - U", us.version.c_str(), us.build.c_str());
+        else snprintf(ul, sizeof ul, "UPDATE v%s %s IS READY - U", us.version.c_str(), us.build.c_str());
+        float tw = ui.trackedWidth(ul, PXS(10.0f), 1.6f);
+        ui.textTracked(W - 34.0f - tw, H - 46, ul, PXS(10.0f), 1.6f, AMB_R, AMB_G, AMB_B, 0.95f);
+        if(hit(W - 24.0f - tw - 4, H - 50, tw + 8, 18) && clickNow) updPanel = true;
+      }
+    }
+#else
     ui.textTracked(W - 186, H - 26, "MAZEBOUND  v3.19.52", PXS(9.5f), 1.6f, 0.239f, 0.286f, 0.322f);
+#endif
+#ifndef MAZE_GLES2
+    if(updPanel) drawUpdatePanel(W, H);
+#endif
   } else if(state == 9){
     screenBg(W, H, 1.0f);
     ui.textTrackedCentered(W * 0.5f, 54.0f, "SELECT MODE", PXS(10.0f), 4.6f, 0.435f, 0.490f, 0.533f);
@@ -5441,6 +5477,10 @@ void Game::init(Platform* pl){
     glBindBuffer(GL_ARRAY_BUFFER, 0);
   }
   g_assetRoot = p->assetRoot();
+#ifndef MAZE_GLES2
+  upd::init(g_assetRoot.empty() ? std::string(".") : g_assetRoot);
+  if(!p->headless() && !getenv("MAZE_NO_UPDATE_CHECK")) upd::startCheck(false);      // never on the path to the menu
+#endif
   crumb(("init asset root " + g_assetRoot).c_str());
   floorTex = texFromFile("assets/textures/floor.jpg", makeFloorTexture());
   wallTex = texFromFile("assets/textures/wall.jpg", makeWallTexture());
@@ -5618,7 +5658,11 @@ static int tabRows(int tab){
 #else
     case 2: return A_COUNT + 2;   // bindings, sensitivity, invert
 #endif
+#ifdef MAZE_GLES2
     case 3: return 4;  // bob, crosshair, fps, reset
+#else
+    case 3: return 5;  // bob, crosshair, fps, reset, check for updates
+#endif
     default: return 9; // the eight screen effects, then reset
   }
 }
@@ -5710,6 +5754,9 @@ void Game::settingsInput(){
     else if(setRow == 1 && (enter || dir)){ pend.crosshair = !pend.crosshair;  }
     else if(setRow == 2 && (enter || dir)){ pend.showFps = !pend.showFps;  }
     else if(setRow == 3 && enter){ pend.defaults();  }
+#ifndef MAZE_GLES2
+    else if(setRow == 4 && enter){ upd::startCheck(true);  }
+#endif
   }
 }
 
@@ -5754,6 +5801,89 @@ void Game::setupFinish(bool commit){
   settingsInit = false;
   goScreen(9, true);
 }
+
+#ifndef MAZE_GLES2
+void Game::drawUpdatePanel(float W, float H){
+  upd::State us = upd::state();
+  float pw = std::min(640.0f, W * 0.84f);
+  float ph = std::min(250.0f, H * 0.56f);
+  float px = (W - pw) * 0.5f, py = (H - ph) * 0.5f;
+  ui.quad(0, 0, W, H, 0.0f, 0.0f, 0.0f, 0.55f);
+  panelBox(px, py, pw, ph);
+  ui.textTracked(px + 22, py + 16, "UPDATE", PXS(15.0f), 5.0f, 0.871f, 0.827f, 0.784f);
+  ui.quad(px + 1, py + 46, pw - 2, 1, 0.165f, 0.141f, 0.165f, 1.0f);
+
+  char l1[128] = "", l2[160] = "", l3[200] = "";
+  snprintf(l1, sizeof l1, "YOUR BUILD   v%s %s", upd::version(), upd::build());
+  if(us.phase == upd::PH_OFFER || us.phase == upd::PH_DOWNLOADING || us.phase == upd::PH_READY || us.phase == upd::PH_FAILED){
+    double mb = (double)us.size / (1024.0 * 1024.0);
+    snprintf(l2, sizeof l2, "NEW BUILD    v%s %s   -   %.1f MB%s", us.version.c_str(), us.build.c_str(), mb,
+             us.exeOnly ? "  (the exe only)" : "");
+    snprintf(l3, sizeof l3, "%s", us.title.c_str());
+  } else if(us.phase == upd::PH_CHECKING){
+    snprintf(l2, sizeof l2, "CHECKING FOR A NEWER BUILD");
+  } else if(us.phase == upd::PH_UPTODATE){
+    snprintf(l2, sizeof l2, "YOU ARE ON THE NEWEST BUILD");
+  } else {
+    snprintf(l2, sizeof l2, "NO UPDATE INFORMATION YET");
+  }
+  ui.textTracked(px + 22, py + 66, l1, PXS(11.0f), 1.6f, 0.780f, 0.741f, 0.702f);
+  ui.textTracked(px + 22, py + 88, l2, PXS(11.0f), 1.6f, us.phase == upd::PH_OFFER || us.phase == upd::PH_READY ? AMB_R : 0.780f,
+                 us.phase == upd::PH_OFFER || us.phase == upd::PH_READY ? AMB_G : 0.741f,
+                 us.phase == upd::PH_OFFER || us.phase == upd::PH_READY ? AMB_B : 0.702f);
+  if(l3[0]) ui.textTracked(px + 22, py + 110, l3, PXS(9.5f), 1.2f, 0.482f, 0.459f, 0.435f);
+
+  if(us.phase == upd::PH_DOWNLOADING){
+    float bx = px + 22, bw = pw - 44, byy = py + 150;
+    double tot = (double)(us.total > 0 ? us.total : us.size);
+    float t = tot > 0 ? (float)((double)us.done / tot) : 0.0f;
+    ui.quad(bx, byy, bw, 10.0f, 0.08f, 0.10f, 0.12f, 0.9f);
+    ui.quad(bx, byy, bw * clampf(t, 0.0f, 1.0f), 10.0f, AMB_R, AMB_G, AMB_B, 1.0f);
+    char pr[160];
+    double dm = (double)us.done / (1024.0 * 1024.0), tm = tot / (1024.0 * 1024.0);
+    int secs = us.kbps > 1.0f ? (int)((tot - (double)us.done) / ((double)us.kbps * 1024.0)) : -1;
+    if(secs >= 0) snprintf(pr, sizeof pr, "%.1f of %.1f MB   -   %.0f KB/s   -   about %d s left", dm, tm, us.kbps, secs);
+    else snprintf(pr, sizeof pr, "%.1f of %.1f MB   -   %.0f KB/s", dm, tm, us.kbps);
+    ui.textTracked(bx, byy + 18, pr, PXS(10.0f), 1.4f, 0.741f, 0.702f, 0.663f);
+  } else if(us.phase == upd::PH_READY){
+    ui.textTracked(px + 22, py + 148, "DOWNLOADED AND CHECKED AGAINST THE PUBLISHED SHA-256", PXS(10.0f), 1.4f, 0.545f, 0.851f, 0.604f);
+    ui.textTracked(px + 22, py + 168, "THE GAME WILL CLOSE AND REOPEN ON THE NEW BUILD", PXS(10.0f), 1.4f, 0.741f, 0.702f, 0.663f);
+  } else if(us.phase == upd::PH_FAILED){
+    ui.textTracked(px + 22, py + 148, us.msg.c_str(), PXS(10.0f), 1.4f, 0.878f, 0.361f, 0.302f);
+    ui.textTracked(px + 22, py + 168, "YOUR BUILD IS UNCHANGED", PXS(10.0f), 1.4f, 0.741f, 0.702f, 0.663f);
+  }
+
+  float fy = py + ph - 62.0f;
+  const bool canDownload = us.phase == upd::PH_OFFER;
+  const bool canInstall = us.phase == upd::PH_READY;
+  const bool canCancel = us.phase == upd::PH_DOWNLOADING;
+  if(canDownload){
+    if(btn3(px + pw * 0.5f - 110, fy, 200, "DOWNLOAD", "", 1)) upd::startDownload();
+    if(btn3(px + pw * 0.5f + 110, fy, 200, "LATER", "", 2)) updPanel = false;
+  } else if(canInstall){
+    if(btn3(px + pw * 0.5f - 110, fy, 200, "INSTALL NOW", "", 1)){
+      std::string why;
+      if(upd::installNow(why)){ p->requestClose(); }
+      else {
+        upd::State e2 = upd::state();
+        (void)e2;
+        updPanel = true;
+      }
+    }
+    if(btn3(px + pw * 0.5f + 110, fy, 200, "LATER", "", 2)) updPanel = false;
+  } else if(canCancel){
+    if(btn3(px + pw * 0.5f, fy, 220, "CANCEL", "", 2)) upd::cancelDownload();
+  } else {
+    if(btn3(px + pw * 0.5f - 110, fy, 200, "CHECK AGAIN", "", 1)) upd::startCheck(true);
+    if(btn3(px + pw * 0.5f + 110, fy, 200, "CLOSE", "", 2)) updPanel = false;
+  }
+}
+
+bool Game::updatePanelInput(){
+  if(p->in.pressed[KEY_ESC] || p->in.pressed[KEY_U]){ updPanel = false; return false; }
+  return true;
+}
+#endif
 
 void Game::drawSettings(){
   int RW = p->width, RH = p->height;
@@ -5914,11 +6044,21 @@ void Game::drawSettings(){
         else snprintf(val, sizeof val, "OFF");
       } else snprintf(val, sizeof val, "ENTER TO RESET");
     } else {
-      const char* lb[4] = { "HEAD BOB", "CROSSHAIR", "SHOW FPS", "RESET DEFAULTS" };
-      label = lb[r];
+      const char* lb[5] = { "HEAD BOB", "CROSSHAIR", "SHOW FPS", "RESET DEFAULTS", "CHECK FOR UPDATES" };
+      label = lb[r < 5 ? r : 4];
       if(r == 0){ toggle = true; snprintf(val, sizeof val, "%s", pend.bob ? "ON" : "OFF"); }
       else if(r == 1){ toggle = true; snprintf(val, sizeof val, "%s", pend.crosshair ? "ON" : "OFF"); }
       else if(r == 2){ toggle = true; snprintf(val, sizeof val, "%s", pend.showFps ? "ON" : "OFF"); }
+#ifndef MAZE_GLES2
+      else if(r == 4){
+        upd::State us = upd::state();
+        if(us.phase == upd::PH_CHECKING) snprintf(val, sizeof val, "CHECKING...");
+        else if(us.phase == upd::PH_OFFER) snprintf(val, sizeof val, "v%s %s READY", us.version.c_str(), us.build.c_str());
+        else if(us.phase == upd::PH_READY) snprintf(val, sizeof val, "DOWNLOADED, INSTALL");
+        else if(us.phase == upd::PH_UPTODATE) snprintf(val, sizeof val, "UP TO DATE");
+        else snprintf(val, sizeof val, "CHECK NOW");
+      }
+#endif
       else snprintf(val, sizeof val, "ENTER TO RESET");
     }
     ui.textTracked(rowL + 10, y + 4, label, PXS(11.5f), 1.6f, sel ? 0.910f : 0.659f, sel ? 0.875f : 0.620f, sel ? 0.839f : 0.580f);
@@ -6379,6 +6519,7 @@ int gameRun(Platform* p, int argc, char** argv){
   int presetShot = -1;
   bool controlsShot = false;
   bool edLayoutShot = false; int edSelShot = -1; bool layoutCustom = false;
+  int updPanelShot = -1;
   bool crouchHold = false, canShot = false, verifyStage4 = false, inVent = false, encounterShot = false, batteryShot = false;
   bool verifyFurniture = false, underBedShot = false, verifyBed = false, toastShot = false;
   bool verifyZoom = false, verifyUse = false, verifyPack = false;
@@ -6532,6 +6673,7 @@ int gameRun(Platform* p, int argc, char** argv){
     else if(!strcmp(argv[i], "--modes")) modesShot = true;
     else if(!strcmp(argv[i], "--controls")) controlsShot = true;
     else if(!strcmp(argv[i], "--edit-layout")) edLayoutShot = true;
+    else if(!strcmp(argv[i], "--upd-panel") && i + 1 < argc) updPanelShot = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--edit-select") && i + 1 < argc) edSelShot = atoi(argv[++i]);
     else if(!strcmp(argv[i], "--layout-custom")) layoutCustom = true;
     else if(!strcmp(argv[i], "--verify-preview")) verifyPreview = true;
@@ -6778,6 +6920,16 @@ int gameRun(Platform* p, int argc, char** argv){
             L.x[0], L.y[0], L.r[0], L.x[mobileui::slotOfAction(mobileui::A_USE)], L.y[mobileui::slotOfAction(mobileui::A_USE)], L.r[mobileui::slotOfAction(mobileui::A_USE)]);
   }
   if(edLayoutShot){ g.openLayoutEditor(); if(edSelShot >= 0) g.edSel = edSelShot; }
+#endif
+#ifndef MAZE_GLES2
+  if(updPanelShot >= 0){
+    // capture only: 0 offer, 1 downloading, 2 ready
+    if(updPanelShot == 0) upd::debugFakeOffer(upd::PH_OFFER, "3.19.54", "b1", 1557316, true, "MAZEBOUND v3.19.54 Windows - build b1 - footsteps and a fix");
+    else if(updPanelShot == 1) upd::debugFakeOffer(upd::PH_DOWNLOADING, "3.19.54", "b1", 36458011, false, "MAZEBOUND v3.19.54 Windows - build b1");
+    else if(updPanelShot == 3){ upd::debugFakeOffer(upd::PH_OFFER, "3.19.54", "b1", 1557316, true, "MAZEBOUND v3.19.54 Windows - build b1"); g.updPanel = false; }
+    else upd::debugFakeOffer(upd::PH_READY, "3.19.54", "b1", 1557316, true, "MAZEBOUND v3.19.54 Windows - build b1 - footsteps and a fix");
+    if(updPanelShot != 3) g.updPanel = true;
+  }
 #endif
   if(battSizeOverride > 0.0f) g.st.battScale = battSizeOverride;
   if(rebindShot >= 0){ g.state = 6; g.setTab = 2; g.setRow = 0; g.settingsReturn = 0; g.rebindAction = rebindShot; }
@@ -8712,6 +8864,9 @@ int gameRun(Platform* p, int argc, char** argv){
   if(p->headless() && frames <= 0) frames = 4;
   int frame = 0;
   while(p->alive()){
+#ifndef MAZE_GLES2
+    upd::tick();          // prunes the update backups once the new build has proved it starts
+#endif
 #ifdef MAZE_GLES2
     // the on-screen buttons write whatever key the game is bound to, so the table goes in before the
     // touch events for this frame are read
@@ -8730,6 +8885,13 @@ int gameRun(Platform* p, int argc, char** argv){
       p->in.pressed[KEY_ENTER] = false;
     }
     if(g.state == 0){
+#ifndef MAZE_GLES2
+      if(g.updPanel) g.updatePanelInput();
+      else if(p->in.pressed[KEY_U] && upd::available()) g.updPanel = true;
+      // while the panel is up the menu behind it takes no input. No `continue` here: that would skip
+      // the rest of the frame, including the present, and the window would freeze.
+      if(!g.updPanel){
+#endif
       if(p->in.pressed[KEY_DOWN] || p->in.pressed[KEY_S]) g.menuSel = (g.menuSel + 1) % 4;
       if(p->in.pressed[KEY_UP] || p->in.pressed[KEY_W]) g.menuSel = (g.menuSel + 3) % 4;
       if(p->in.pressed[KEY_ENTER]){
@@ -8744,6 +8906,9 @@ int gameRun(Platform* p, int argc, char** argv){
       }
       if(p->in.pressed[KEY_F1]) g.goScreen(8, true);
       if(p->in.pressed[KEY_ESC] && !p->headless()) break;
+#ifndef MAZE_GLES2
+      }
+#endif
     } else if(g.state == 20 || g.state == 21 || g.state == 22){
       if(g_typeText && frame >= 20){ p->in.textIn += g_typeText; g_typeText = nullptr; }
       g.onlineInput();

@@ -2,6 +2,9 @@
 // main() only sets up the platform and GL, then hands over to the game.
 #include "platform.h"
 #include "crashlog.h"
+#ifndef MAZE_GLES2
+#include "update.h"
+#endif
 #include <glad/gl.h>
 #include <cstdio>
 #include <cstring>
@@ -10,6 +13,13 @@
 int gameRun(Platform* p, int argc, char** argv);
 
 int main(int argc, char** argv){
+#ifndef MAZE_GLES2
+  // the update helper runs before any window, GL or asset: it only waits for the old game to go and
+  // swaps the files. Nothing of the game is loaded in that pass.
+  for(int i = 1; i + 2 < argc; i++){
+    if(!strcmp(argv[i], "--apply-update")) return upd::runApply(argv[i + 1], atoi(argv[i + 2]));
+  }
+#endif
   CrashLog::open("");
   CrashLog::install();
   CrashLog::note("MAZEBOUND starting, %d arguments", argc);

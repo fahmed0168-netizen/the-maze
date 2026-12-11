@@ -1,0 +1,8 @@
+miniz 3.0.2 - https://github.com/richgel999/miniz
+Used by src/update.cpp to open the update package, which is a zip.
+
+Licence: MIT (third_party/miniz.LICENSE.txt). The file also carries the authors' public-domain
+(unlicense) statement. Both are compatible with shipping this in the game; nothing is required of us
+beyond keeping the notice, which this file and the licence beside it do.
+
+miniz.c and miniz.h are unmodified. Upstream release: 3.0.2, dated 2023-01-15.
