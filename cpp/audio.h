@@ -7,7 +7,7 @@ struct Audio {
   bool muted = false;
   void init(const char* assetDir);
   void shutdown();
-  void footstep(int mode = 0);   // 0 walk, 1 run, 2 crouch
+  void footstep(int mode = 0, float speed = 0.0f);   // 0 walk, 1 run, 2 crouch; speed in m/s for the rate
   bool dumpFootsteps(const char* path);   // writes a wav with three walk, three run and three crouch steps
   bool dumpCues(const char* path);        // writes one hit of every other cue, for a listen and a measurement
   void zoom();                   // the lens motor, one whirr per zoom in or out

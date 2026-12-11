@@ -36,7 +36,62 @@ static Sample g_smp[SMP_COUNT];
 static Sample g_movie;
 static std::atomic<float> g_moviePos{-1.0f};
 static std::atomic<bool> g_movieOn{false};
-static std::vector<Sample> g_steps;   // the recorded step pack: six stone steps, used for walk, run and crouch
+static std::vector<Sample> g_steps;   // the CC0 stone steps: the hunters walk on these
+// his own footsteps, sliced one step per file at build time and packed into one bank per take
+static std::vector<Sample> g_stepsWalk, g_stepsRun, g_stepsCrouch;
+static int g_lastWalk = -1, g_lastRun = -1, g_lastCrouch = -1;
+
+// ---------------------------------------------------------------- the footstep banks
+// One file per take holds every footstep he recorded: "MZST", version, sample rate, count, then a
+// pair of (offset, length) in samples per step, then the 16-bit PCM. Slicing lives in the build, so
+// the game only has to read three small files and pick one step at a time.
+static bool loadSliceBank(const std::string& path, std::vector<Sample>& out){
+  FILE* f = fopen(path.c_str(), "rb");
+  if(!f) return false;
+  unsigned char h[20];
+  if(fread(h, 1, 20, f) != 20 || memcmp(h, "MZST", 4)){ fclose(f); return false; }
+  unsigned rate  = h[8]  | (h[9] << 8)  | (h[10] << 16) | ((unsigned)h[11] << 24);
+  unsigned count = h[12] | (h[13] << 8) | (h[14] << 16) | ((unsigned)h[15] << 24);
+  if(count == 0 || count > 4096 || rate < 8000 || rate > 96000){ fclose(f); return false; }
+  std::vector<unsigned> off(count), len(count);
+  for(unsigned i = 0; i < count; i++){
+    unsigned char e[8];
+    if(fread(e, 1, 8, f) != 8){ fclose(f); return false; }
+    off[i] = e[0] | (e[1] << 8) | (e[2] << 16) | ((unsigned)e[3] << 24);
+    len[i] = e[4] | (e[5] << 8) | (e[6] << 16) | ((unsigned)e[7] << 24);
+  }
+  long dataStart = ftell(f);
+  fseek(f, 0, SEEK_END);
+  long end = ftell(f);
+  fseek(f, dataStart, SEEK_SET);
+  size_t total = (size_t)(end - dataStart) / 2;
+  std::vector<short> pcm(total);
+  size_t got = fread(pcm.data(), 2, total, f);
+  fclose(f);
+  if(got < total) total = got;
+  out.clear();
+  for(unsigned i = 0; i < count; i++){
+    if((size_t)off[i] + len[i] > total) continue;
+    Sample s;
+    s.rate = (float)rate;
+    s.pcm.resize(len[i]);
+    for(unsigned k = 0; k < len[i]; k++) s.pcm[k] = (float)pcm[off[i] + k] / 32768.0f;
+    s.ok = len[i] > 0;
+    if(s.ok) out.push_back(std::move(s));
+  }
+  return !out.empty();
+}
+
+// never the same take twice in a row: with his own feet the variation is the point
+static int pickSlice(const std::vector<Sample>& bank, int& last){
+  int n = (int)bank.size();
+  if(n <= 0) return -1;
+  if(n == 1) return 0;
+  int i = rand() % n;
+  if(i == last) i = (i + 1 + rand() % (n - 1)) % n;
+  last = i;
+  return i;
+}
 
 // ---------------------------------------------------------------- wav loading
 static bool loadWav(const std::string& path, Sample& s){
@@ -336,6 +391,10 @@ void Audio::loadAssets(const char* assetDir){
       if(loadWav(g_dir + stepNames[i], st)) g_steps.push_back(st);
     }
   }
+  // his own recordings, one bank per take: see assets/audio/steps/CREDITS-ahmed-steps.txt
+  loadSliceBank(g_dir + "steps/ahmed-walk.bin", g_stepsWalk);
+  loadSliceBank(g_dir + "steps/ahmed-run.bin", g_stepsRun);
+  loadSliceBank(g_dir + "steps/ahmed-crouch.bin", g_stepsCrouch);
 
 }
 
@@ -348,6 +407,8 @@ void Audio::init(const char* assetDir){
       fprintf(stderr, "[audio] %s: %s (%d frames @ %.0f Hz)\n", nm[i], g_smp[i].ok ? "loaded" : "synthesised",
               (int)g_smp[i].pcm.size(), g_smp[i].rate);
     fprintf(stderr, "[audio] step pack: %d recorded steps loaded\n", (int)g_steps.size());
+    fprintf(stderr, "[audio] his steps: walk %d, run %d, crouch %d slices\n",
+            (int)g_stepsWalk.size(), (int)g_stepsRun.size(), (int)g_stepsCrouch.size());
   }
   ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
   cfg.playback.format = ma_format_f32;
@@ -389,10 +450,30 @@ static void oneShotStep(int cue, const Sample* smp, float vol, float rate, float
   v->smp = smp; v->pos = 0.0f; v->rate = rate; v->vol = vol; v->lpc = lp; v->dur = 2.0f;
 }
 
-void Audio::footstep(int mode){
+void Audio::footstep(int mode, float speed){
   if(muted) return;
-  // the recorded CC0 pack, a different take every step so it never sounds like a loop
   float jitter = ((float)(rand() % 1000) / 1000.0f - 0.5f) * 0.03f;   // a little, not a chipmunk
+  // his own footsteps first: one real step from the matching take, never the same one twice running,
+  // and the playback rate follows how fast he is actually moving against the speed that mode is for
+  {
+    const float nominal[3] = { 3.3f, 5.6f, 1.7f };     // walk, run, crouch, m/s
+    std::vector<Sample>* bank = (mode == 2) ? &g_stepsCrouch : (mode == 1 ? &g_stepsRun : &g_stepsWalk);
+    int* last = (mode == 2) ? &g_lastCrouch : (mode == 1 ? &g_lastRun : &g_lastWalk);
+    int idx = pickSlice(*bank, *last);
+    if(idx >= 0){
+      float sp = speed > 0.05f ? speed : nominal[mode < 0 ? 0 : (mode > 2 ? 2 : mode)];
+      float rate = sp / nominal[mode < 0 ? 0 : (mode > 2 ? 2 : mode)];
+      if(rate < 0.85f) rate = 0.85f;
+      if(rate > 1.15f) rate = 1.15f;
+      rate += jitter;
+      const Sample& sm = (*bank)[(size_t)idx];
+      if(mode == 2)      oneShotStep(CUE_STEP_CROUCH, &sm, 0.34f, rate, 0.30f);   // quietest and dullest
+      else if(mode == 1) oneShotStep(CUE_STEP_RUN, &sm, 0.92f, rate, 1.0f);
+      else               oneShotStep(CUE_STEP_WALK, &sm, 0.76f, rate, 1.0f);
+      return;
+    }
+  }
+  // no banks on disk: the CC0 stone pack
   if(!g_steps.empty()){
     const Sample& sm = g_steps[(size_t)(rand() % (int)g_steps.size())];
     if(mode == 2)      oneShotStep(CUE_STEP_CROUCH, &sm, 0.34f, 0.86f + jitter * 0.5f, 0.30f);
@@ -411,38 +492,37 @@ void Audio::footstep(int mode){
 }
 
 bool Audio::dumpFootsteps(const char* path){
-  // offline render of three walk, three run and three crouch steps, so the difference can be
-  // listened to and measured. Uses the recorded pack when it is loaded, the synth otherwise.
+  // offline render of three walk, three run and three crouch steps, at the gains and rates the game
+  // actually uses, so the mix can be listened to and measured without a device
   const int SR = 22050;
-  const float seg = 0.55f, gap = 0.28f;
+  const float gap = 0.25f;
   std::vector<float> out;
-  int cues[3] = { CUE_STEP_WALK, CUE_STEP_RUN, CUE_STEP_CROUCH };
-  float gains[3] = { 0.72f, 0.95f, 0.34f };
-  float rates[3] = { 1.00f, 1.12f, 0.90f };
+  const char* nm[3] = { "walk", "run", "crouch" };
+  const std::vector<Sample>* banks[3] = { &g_stepsWalk, &g_stepsRun, &g_stepsCrouch };
+  float gains[3] = { 0.76f, 0.92f, 0.34f };
+  float rates[3] = { 1.00f, 1.00f, 1.00f };
   for(int c = 0; c < 3; c++){
+    const std::vector<Sample>& bank = *banks[c];
+    fprintf(stderr, "[audio] %s: %d slices loaded from his recording\n", nm[c], (int)bank.size());
     for(int rep = 0; rep < 3; rep++){
-      int n = (int)(seg * SR);
-      if(false){
-        const Sample& st = g_steps[0];
-        float pos = 0.0f, lpS = 0.0f;
-        for(int i = 0; i < n; i++){
-          float val = 0.0f;
-          size_t i0 = (size_t)pos;
-          if(i0 + 1 < st.pcm.size()){
-            float frac = pos - (float)i0;
-            val = st.pcm[i0] * (1.0f - frac) + st.pcm[i0 + 1] * frac;
-          }
-          pos += rates[c] * (st.rate / (float)SR);
-          if(c == 2){ lpS += (val - lpS) * 0.12f; val = lpS; }
-          out.push_back(val * gains[c]);
-        }
-      } else {
-        Voice v; v.cue = cues[c]; v.seed = 22222u + c * 131u + rep;
-        for(int i = 0; i < n; i++){
-          v.t = (float)i / SR;
-          out.push_back(synth(v, 1.0f / SR) * gains[c] * 0.9f);
-        }
+      if(bank.empty()){ fprintf(stderr, "[audio] %s: EMPTY, nothing to render\n", nm[c]); break; }
+      const Sample& st = bank[(size_t)(rep % (int)bank.size())];
+      float pos = 0.0f, lpS = 0.0f;
+      float peak = 0.0f;
+      size_t n0 = out.size();
+      for(size_t i = 0; i + 1 < st.pcm.size(); i++){
+        size_t i0 = (size_t)pos;
+        if(i0 + 1 >= st.pcm.size()) break;
+        float frac = pos - (float)i0;
+        float val = st.pcm[i0] * (1.0f - frac) + st.pcm[i0 + 1] * frac;
+        pos += rates[c] * (st.rate / (float)SR);
+        if(c == 2){ lpS += (val - lpS) * 0.30f; val = lpS; }
+        val *= gains[c];
+        if(std::fabs(val) > peak) peak = std::fabs(val);
+        out.push_back(val);
       }
+      fprintf(stderr, "[audio] %s step %d: slice %d of %d, %.0f Hz, %d frames, gain %.2f, peak %.3f\n",
+              nm[c], rep + 1, rep % (int)bank.size(), (int)bank.size(), st.rate, (int)(out.size() - n0), gains[c], peak);
       for(int i = 0; i < (int)(gap * SR); i++) out.push_back(0.0f);
     }
   }

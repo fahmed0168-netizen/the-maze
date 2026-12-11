@@ -1474,7 +1474,7 @@ void Game::updatePlayer(float dt){
     stepT -= dt;
     if(stepT <= 0.0f){
       stepT = wantSprint ? 0.31f : (crouching ? 0.62f : 0.46f);
-      audio.footstep(crouching ? 2 : (wantSprint ? 1 : 0));
+      audio.footstep(crouching ? 2 : (wantSprint ? 1 : 0), moved);   // his own step, pitched to his speed
       emitNoise(pos.x, pos.z, crouching ? NOISE_CROUCH : (wantSprint ? NOISE_RUN : NOISE_WALK));
     }
   } else stepT = 0.0f;
